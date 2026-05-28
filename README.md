@@ -1,31 +1,59 @@
 # Gosmopolitan
 
-This is an **experimental fork** of the [Go programming language](https://github.com/golang/go) that adds support for building **Actually Portable Executables (APE)** using [Cosmopolitan Libc](https://github.com/jart/cosmopolitan).
+This is a fork of the [Go programming language](https://github.com/golang/go) that adds support for building **Actually Portable Executables (APE)** using [Cosmopolitan Libc](https://github.com/jart/cosmopolitan).
 
 ## What are APE binaries?
 
-APE binaries are single executables that run natively on multiple operating systems—Linux, macOS, and Windows—without modification or recompilation. Build once, run anywhere.
+APE binaries are single executables that run natively on multiple operating systems—Linux, macOS, Windows, FreeBSD, OpenBSD, and NetBSD—without modification or recompilation. Build once, run anywhere.
 
 ## Building APE Binaries
 
 ```bash
+# x86_64 (supports Linux, macOS, Windows, FreeBSD, OpenBSD, NetBSD)
 GOOS=cosmo GOARCH=amd64 go build -o program.com main.go
-```
 
-The resulting `.com` file runs on Linux, macOS, and Windows.
+# ARM64 (supports Linux, macOS, FreeBSD)
+GOOS=cosmo GOARCH=arm64 go build -o program.com main.go
+```
 
 ## Building the Toolchain
 
-Build from the `src/` directory. Requires a Go 1.24+ bootstrap toolchain.
+Build from the `src/` directory. Requires a Go 1.24.6+ bootstrap toolchain.
 
 ```bash
 cd src && ./make.bash    # Unix
 cd src && make.bat       # Windows
 ```
 
-## Status
+## Platform Support
 
-This is an experimental project. Use at your own risk.
+| Platform | x86_64 (amd64) | ARM64 (arm64) |
+|----------|:-:|:-:|
+| Linux | ✅ | ✅ |
+| macOS | ✅ | ✅ |
+| Windows | ✅ | ❌ |
+| FreeBSD | ✅ | ✅ |
+| OpenBSD | ✅ | ❌ |
+| NetBSD | ✅ | ❌ |
+
+Windows ARM64 is not supported by Cosmopolitan Libc. See `WINDOWS_ARM64_ANALYSIS.md` for details.
+
+## Current Status
+
+This fork extends the Go standard library with `GOOS=cosmo` support:
+
+- **Runtime detection** of host OS via Cosmopolitan's `__hostos` variable (`internal/cosmo`)
+- **Syscall layer** with full Linux ABI syscall numbers for both amd64 and arm64
+- **Network interfaces** via `getifaddrs()` with netlink fallback on Linux
+- **Certificate loading** per platform:
+  - Linux: `/etc/ssl/certs/` paths
+  - macOS: Security.framework via `dlopen` (ARM64) or file paths + `/usr/bin/security` fallback
+  - Windows: CryptoAPI via `crypt32.dll` dynamic loading
+  - BSD: platform-specific paths
+- **Windows NT API** access via `internal/nt` package (amd64 only)
+- **Full stdlib compilation** with zero errors for `GOOS=cosmo`
+
+Third-party packages that depend on `golang.org/x/sys/unix` are not yet supported. See `AGENTS.md` for development guidelines.
 
 ## Related Projects
 

@@ -12,6 +12,7 @@ package syscall
 const (
 	AF_INET      = 0x2
 	AF_INET6     = 0xa
+	AF_NETLINK   = 0x10
 	AF_UNIX      = 0x1
 	AF_UNSPEC    = 0x0
 
@@ -46,6 +47,13 @@ const (
 	FD_CLOEXEC = 0x1
 	FD_SETSIZE = 0x400
 
+	IFF_BROADCAST   = 0x2
+	IFF_LOOPBACK    = 0x8
+	IFF_MULTICAST   = 0x1000
+	IFF_POINTOPOINT = 0x10
+	IFF_RUNNING     = 0x40
+	IFF_UP          = 0x1
+
 	F_DUPFD         = 0x0
 	F_DUPFD_CLOEXEC = 0x406
 	F_GETFD         = 0x1
@@ -68,9 +76,15 @@ const (
 	IPPROTO_TCP  = 0x6
 	IPPROTO_UDP  = 0x11
 
-	IPV6_V6ONLY = 0x1a
+	IPV6_JOIN_GROUP     = 0x14
+	IPV6_MULTICAST_IF   = 0x11
+	IPV6_MULTICAST_LOOP = 0x13
+	IPV6_V6ONLY         = 0x1a
 
-	IP_TOS = 0x1
+	IP_ADD_MEMBERSHIP = 0x23
+	IP_MULTICAST_IF   = 0x20
+	IP_MULTICAST_LOOP = 0x22
+	IP_TOS            = 0x1
 	IP_TTL = 0x2
 
 	O_ACCMODE   = 0x3
@@ -92,6 +106,15 @@ const (
 	O_TRUNC     = 0x200
 	O_WRONLY    = 0x1
 
+	MAP_ANON    = 0x20
+	MAP_PRIVATE = 0x2
+	MAP_SHARED  = 0x1
+
+	PROT_EXEC  = 0x4
+	PROT_NONE  = 0x0
+	PROT_READ  = 0x1
+	PROT_WRITE = 0x2
+
 	RLIMIT_AS     = 0x9
 	RLIMIT_CORE   = 0x4
 	RLIMIT_CPU    = 0x0
@@ -100,6 +123,8 @@ const (
 	RLIMIT_NOFILE = 0x7
 	RLIMIT_STACK  = 0x3
 	RLIM_INFINITY = -0x1
+
+	RUSAGE_SELF = 0x0
 
 	R_OK = 0x4
 
@@ -132,10 +157,23 @@ const (
 	SO_RCVTIMEO   = 0x14
 	SO_REUSEADDR  = 0x2
 	SO_REUSEPORT  = 0xf
+	SOMAXCONN     = 0x1000
 	SO_SNDBUF     = 0x7
 	SO_SNDLOWAT   = 0x13
 	SO_SNDTIMEO   = 0x15
 	SO_TYPE       = 0x3
+
+	MSG_CMSG_CLOEXEC = 0x40000000
+	MSG_OOB          = 0x1
+
+	NETLINK_ROUTE = 0x0
+
+	NLMSG_ALIGNTO = 0x4
+	NLMSG_DONE    = 0x3
+	NLMSG_ERROR   = 0x2
+	NLMSG_HDRLEN  = 0x10
+	NLM_F_DUMP    = 0x300
+	NLM_F_REQUEST = 0x1
 
 	SCM_RIGHTS = 0x1
 
@@ -166,10 +204,25 @@ const (
 	S_IXOTH  = 0x1
 	S_IXUSR  = 0x40
 
-	TCP_NODELAY = 0x1
+	TCP_KEEPCNT   = 0x6
+	TCP_KEEPIDLE  = 0x4
+	TCP_KEEPINTVL = 0x5
+	TCP_NODELAY   = 0x1
 
-	TIOCNOTTY = 0x5422
-	TIOCSCTTY = 0x540e
+	RTM_DELADDR  = 0x15
+	RTM_DELLINK  = 0x11
+	RTM_DELROUTE = 0x19
+	RTM_GETADDR  = 0x16
+	RTM_GETLINK  = 0x12
+	RTM_NEWADDR  = 0x14
+	RTM_NEWLINK  = 0x10
+	RTM_NEWROUTE = 0x18
+
+	RTA_ALIGNTO = 0x4
+
+	TIOCGWINSZ = 0x5413
+	TIOCNOTTY  = 0x5422
+	TIOCSCTTY  = 0x540e
 
 	WNOHANG    = 0x1
 	WUNTRACED  = 0x2
@@ -218,6 +271,7 @@ const (
 	EFBIG           = Errno(0x1b)
 	EHOSTDOWN       = Errno(0x70)
 	EHOSTUNREACH    = Errno(0x71)
+	EHWPOISON       = Errno(0x85)
 	EIDRM           = Errno(0x2b)
 	EILSEQ          = Errno(0x54)
 	EINPROGRESS     = Errno(0x73)
@@ -277,6 +331,7 @@ const (
 	ENOTDIR         = Errno(0x14)
 	ENOTEMPTY       = Errno(0x27)
 	ENOTNAM         = Errno(0x76)
+	ENOTRECOVERABLE = Errno(0x83)
 	ENOTSOCK        = Errno(0x58)
 	ENOTSUP         = Errno(0x5f)
 	ENOTTY          = Errno(0x19)
@@ -284,6 +339,7 @@ const (
 	ENXIO           = Errno(0x6)
 	EOPNOTSUPP      = Errno(0x5f)
 	EOVERFLOW       = Errno(0x4b)
+	EOWNERDEAD      = Errno(0x82)
 	EPERM           = Errno(0x1)
 	EPFNOSUPPORT    = Errno(0x60)
 	EPIPE           = Errno(0x20)
@@ -295,6 +351,7 @@ const (
 	EREMOTE         = Errno(0x42)
 	EREMOTEIO       = Errno(0x79)
 	ERESTART        = Errno(0x55)
+	ERFKILL         = Errno(0x84)
 	EROFS           = Errno(0x1e)
 	ESHUTDOWN       = Errno(0x6c)
 	ESOCKTNOSUPPORT = Errno(0x5e)
@@ -485,6 +542,8 @@ var errors = [...]string{
 	129: "key was rejected by service",
 	130: "owner died",
 	131: "state not recoverable",
+	132: "operation not possible due to RF-kill",
+	133: "memory page has hardware error",
 }
 
 // Signal table

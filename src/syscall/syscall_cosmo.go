@@ -85,20 +85,16 @@ func Creat(path string, mode uint32) (fd int, err error) {
 	return Open(path, O_CREAT|O_WRONLY|O_TRUNC, mode)
 }
 
-//sys	faccessat(dirfd int, path string, mode uint32) (err error)
+//sys	faccessat(dirfd int, path string, mode uint32, flags int) (err error) = SYS_FACCESSAT
 
 func Faccessat(dirfd int, path string, mode uint32, flags int) (err error) {
-	if flags == 0 {
-		return faccessat(dirfd, path, mode)
-	}
-	// Fall back to faccessat without flags
-	return faccessat(dirfd, path, mode)
+	return faccessat(dirfd, path, mode, flags)
 }
 
-//sys	fchmodat(dirfd int, path string, mode uint32) (err error)
+//sys	fchmodat(dirfd int, path string, mode uint32, flags int) (err error) = SYS_FCHMODAT
 
 func Fchmodat(dirfd int, path string, mode uint32, flags int) error {
-	return fchmodat(dirfd, path, mode)
+	return fchmodat(dirfd, path, mode, flags)
 }
 
 //sys	linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flags int) (err error)
@@ -508,5 +504,33 @@ func ReadDirent(fd int, buf []byte) (n int, err error) {
 
 func Shutdown(s int, how int) (err error) {
 	return shutdown(s, how)
+}
+
+func Listen(s int, backlog int) (err error) {
+	return listen(s, backlog)
+}
+
+func Getrusage(who int, rusage *Rusage) (err error) {
+	_, _, e1 := Syscall(SYS_GETRUSAGE, uintptr(who), uintptr(unsafe.Pointer(rusage)), 0)
+	if e1 != 0 {
+		err = e1
+	}
+	return
+}
+
+type SockaddrNetlink struct {
+	Family uint16
+	Pad    uint16
+	Pid    uint32
+	Groups uint32
+	raw    RawSockaddrNetlink
+}
+
+func (sa *SockaddrNetlink) sockaddr() (unsafe.Pointer, _Socklen, error) {
+	sa.raw.Family = AF_NETLINK
+	sa.raw.Pad = sa.Pad
+	sa.raw.Pid = sa.Pid
+	sa.raw.Groups = sa.Groups
+	return unsafe.Pointer(&sa.raw), SizeofSockaddrNetlink, nil
 }
 
