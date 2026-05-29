@@ -67,6 +67,7 @@ const (
 	F_SETLK         = 0x6
 	F_SETLKW        = 0x7
 	F_SETOWN        = 0x8
+	F_SETPIPE_SZ    = 0x407
 	F_UNLCK         = 0x2
 	F_WRLCK         = 0x1
 
@@ -175,7 +176,8 @@ const (
 	NLM_F_DUMP    = 0x300
 	NLM_F_REQUEST = 0x1
 
-	SCM_RIGHTS = 0x1
+	SCM_CREDENTIALS = 0x2
+	SCM_RIGHTS      = 0x1
 
 	S_IEXEC  = 0x40
 	S_IFBLK  = 0x6000
@@ -223,6 +225,7 @@ const (
 	TIOCGWINSZ = 0x5413
 	TIOCNOTTY  = 0x5422
 	TIOCSCTTY  = 0x540e
+	TIOCSPGRP  = 0x5410
 
 	WNOHANG    = 0x1
 	WUNTRACED  = 0x2

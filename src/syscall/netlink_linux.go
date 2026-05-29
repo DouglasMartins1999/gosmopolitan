@@ -4,6 +4,8 @@
 
 // Netlink sockets and messages
 
+//go:build !cosmo
+
 package syscall
 
 import (

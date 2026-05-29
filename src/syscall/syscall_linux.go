@@ -4,10 +4,8 @@
 
 // Linux system calls.
 // This file is compiled as ordinary Go code,
-// but it is also input to mksyscall,
-// which parses the //sys lines and generates system call stubs.
-// Note that sometimes we use a lowercase //sys name and
-// wrap it in our own nicer implementation.
+
+//go:build !cosmo
 
 package syscall
 

@@ -426,6 +426,10 @@ var mapper = &mmapper{
 //sys	getpeername(fd int, rsa *RawSockaddrAny, addrlen *_Socklen) (err error)
 //sys	getsockname(fd int, rsa *RawSockaddrAny, addrlen *_Socklen) (err error)
 
+func SetsockoptIPMreqn(fd, level, opt int, mreq *IPMreqn) (err error) {
+	return setsockopt(fd, level, opt, unsafe.Pointer(mreq), unsafe.Sizeof(*mreq))
+}
+
 func Accept(fd int) (nfd int, sa Sockaddr, err error) {
 	var rsa RawSockaddrAny
 	var len _Socklen = SizeofSockaddrAny
@@ -487,7 +491,15 @@ func direntNamlen(buf []byte) (uint64, bool) {
 }
 
 //sys	getrlimit(resource int, rlim *Rlimit) (err error) = SYS_GETRLIMIT
-//sys	prlimit(pid int, resource int, newlimit *Rlimit, old *Rlimit) (err error) = SYS_PRLIMIT64
+//sysnb	prlimit1(pid int, resource int, newlimit *Rlimit, old *Rlimit) (err error) = SYS_PRLIMIT64
+
+// golang.org/x/sys linknames prlimit.
+// Do not remove or change the type signature.
+//
+//go:linkname prlimit
+func prlimit(pid int, resource int, newlimit *Rlimit, old *Rlimit) (err error) {
+	return prlimit1(pid, resource, newlimit, old)
+}
 
 func Getrlimit(resource int, rlim *Rlimit) (err error) {
 	return prlimit(0, resource, nil, rlim)

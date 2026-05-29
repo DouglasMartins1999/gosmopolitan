@@ -311,7 +311,7 @@ TEXT runtime·sigreturn__sigaction(SB),NOSPLIT,$0
 	INT $3	// not reached
 
 // func mmap(addr unsafe.Pointer, n uintptr, prot, flags, fd int32, off uint32) (p unsafe.Pointer, err int)
-TEXT runtime·mmap(SB),NOSPLIT,$0
+TEXT runtime·sysMmap(SB),NOSPLIT,$0
 	MOVQ	addr+0(FP), DI
 	MOVQ	n+8(FP), SI
 	MOVL	prot+16(FP), DX
@@ -334,7 +334,7 @@ mmap_ok:
 	RET
 
 // func munmap(addr unsafe.Pointer, n uintptr)
-TEXT runtime·munmap(SB),NOSPLIT,$0
+TEXT runtime·sysMunmap(SB),NOSPLIT,$0
 	MOVQ	addr+0(FP), DI
 	MOVQ	n+8(FP), SI
 	MOVQ	$SYS_munmap, AX
@@ -511,4 +511,15 @@ TEXT runtime·sbrk0(SB),NOSPLIT,$0-8
 	MOVL	$SYS_brk, AX
 	SYSCALL
 	MOVQ	AX, ret+0(FP)
+	RET
+
+// callCgoMmap/callCgoMunmap are only called when cgo is enabled.
+// With CGO_ENABLED=0, _cgo_mmap is nil and these are never reached.
+// Stub implementations that trap if somehow called.
+TEXT runtime·callCgoMmap(SB),NOSPLIT,$0
+	INT	$3
+	RET
+
+TEXT runtime·callCgoMunmap(SB),NOSPLIT,$0
+	INT	$3
 	RET

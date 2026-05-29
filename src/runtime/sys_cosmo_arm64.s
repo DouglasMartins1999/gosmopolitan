@@ -551,3 +551,13 @@ TEXT runtime·sbrk0(SB),NOSPLIT,$0-8
 // ARM64 doesn't use settls - TLS is set differently
 TEXT runtime·settls(SB),NOSPLIT,$0
 	RET
+
+// callCgoMmap/callCgoMunmap are only called when cgo is enabled.
+// With CGO_ENABLED=0, _cgo_mmap is nil and these are never reached.
+TEXT runtime·callCgoMmap(SB),NOSPLIT,$0
+	BREAK
+	RET
+
+TEXT runtime·callCgoMunmap(SB),NOSPLIT,$0
+	BREAK
+	RET

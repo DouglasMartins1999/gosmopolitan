@@ -11,6 +11,14 @@ import (
 	"unsafe"
 )
 
+// These directives tell the Go linker about Cosmopolitan libc symbols
+// that the assembly trampolines (asm_cosmo_amd64.s / asm_cosmo_arm64.s) call.
+//
+//go:cgo_import_static getifaddrs
+//go:cgo_import_static freeifaddrs
+//go:cgo_import_static if_nametoindex
+//go:cgo_import_static ioctl
+
 // Cosmopolitan C struct layouts matching libc/sock/ifaddrs.h
 // and libc/sock/struct/sockaddr.h.
 
@@ -61,7 +69,7 @@ type cosmoSockaddrIn6 struct {
 	Sin6_scope_id uint32
 }
 
-// Assembly trampolines (defined in asm_cosmo_amd64.s).
+// Assembly trampolines (defined in asm_cosmo_amd64.s / asm_cosmo_arm64.s).
 
 func cosmoGetifaddrs(ifap **cosmoIfaddrs) int32
 func cosmoFreeifaddrs(ifap *cosmoIfaddrs)

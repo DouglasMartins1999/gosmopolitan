@@ -4,6 +4,8 @@
 
 // Socket control messages
 
+//go:build !cosmo
+
 package syscall
 
 import "unsafe"
