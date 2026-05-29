@@ -13,12 +13,3 @@ TEXT _rt0_arm64_cosmo(SB),NOSPLIT|NOFRAME,$0
 
 TEXT _rt0_arm64_cosmo_lib(SB),NOSPLIT,$0
 	B	_rt0_arm64_lib(SB)
-
-TEXT main(SB),NOSPLIT|NOFRAME,$0
-	MOVD	$runtime·rt0_go(SB), R2
-	BL	(R2)
-exit:
-	MOVD	$0, R0
-	MOVD	$94, R8	// SYS_exit_group
-	SVC
-	B	exit

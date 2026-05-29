@@ -362,7 +362,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME,$176
 TEXT runtime·cgoSigtramp(SB),NOSPLIT|NOFRAME,$0
 	B	runtime·sigtramp(SB)
 
-TEXT runtime·mmap(SB),NOSPLIT|NOFRAME,$0
+TEXT runtime·sysMmap(SB),NOSPLIT|NOFRAME,$0
 	MOVD	addr+0(FP), R0
 	MOVD	n+8(FP), R1
 	MOVW	prot+16(FP), R2
@@ -383,7 +383,7 @@ ok:
 	MOVD	$0, err+40(FP)
 	RET
 
-TEXT runtime·munmap(SB),NOSPLIT|NOFRAME,$0
+TEXT runtime·sysMunmap(SB),NOSPLIT|NOFRAME,$0
 	MOVD	addr+0(FP), R0
 	MOVD	n+8(FP), R1
 	MOVD	$SYS_munmap, R8
@@ -555,9 +555,9 @@ TEXT runtime·settls(SB),NOSPLIT,$0
 // callCgoMmap/callCgoMunmap are only called when cgo is enabled.
 // With CGO_ENABLED=0, _cgo_mmap is nil and these are never reached.
 TEXT runtime·callCgoMmap(SB),NOSPLIT,$0
-	BREAK
+	BRK
 	RET
 
 TEXT runtime·callCgoMunmap(SB),NOSPLIT,$0
-	BREAK
+	BRK
 	RET
