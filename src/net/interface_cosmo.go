@@ -20,7 +20,7 @@ func interfaceTable(ifindex int) ([]Interface, error) {
 	if cosmo.IsLinux() {
 		return interfaceTableLinux(ifindex)
 	}
-	return interfaceTableGetifaddrs(ifindex)
+	return interfaceTableIOCTL(ifindex)
 }
 
 // interfaceTableLinux uses netlink to enumerate interfaces (Linux only).
@@ -56,85 +56,130 @@ loop:
 	return ift, nil
 }
 
-// interfaceTableGetifaddrs uses getifaddrs to enumerate interfaces
-// (macOS, FreeBSD, OpenBSD, NetBSD, Windows).
-func interfaceTableGetifaddrs(ifindex int) ([]Interface, error) {
-	ifap, err := cosmoGetifaddrsWrapper()
+// interfaceTableIOCTL uses ioctl(SIOCGIFCONF) to enumerate interfaces.
+// This is how Cosmopolitan's getifaddrs works internally.
+// Works on macOS, FreeBSD, OpenBSD, NetBSD, and Windows (via Cosmopolitan).
+func interfaceTableIOCTL(ifindex int) ([]Interface, error) {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
 	if err != nil {
-		return nil, os.NewSyscallError("getifaddrs", err)
+		return nil, os.NewSyscallError("socket", err)
 	}
-	defer cosmoFreeifaddrs(ifap)
+	defer syscall.Close(fd)
 
+	// First call to SIOCGIFCONF to get the required buffer size.
+	var ifconf struct {
+		IfcLen  int32
+		_pad    [4]byte
+		IfcBuf  unsafe.Pointer
+	}
+	_, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), _SIOCGIFCONF, uintptr(unsafe.Pointer(&ifconf)), 0, 0, 0)
+	if errno != 0 {
+		return nil, os.NewSyscallError("ioctl(SIOCGIFCONF-size)", errno)
+	}
+
+	// Allocate buffer and call again.
+	bufSize := ifconf.IfcLen
+	if bufSize < 1024 {
+		bufSize = 4096
+	}
+	buf := make([]byte, bufSize)
+	ifconf.IfcBuf = unsafe.Pointer(&buf[0])
+	ifconf.IfcLen = bufSize
+
+	_, _, errno = syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), _SIOCGIFCONF, uintptr(unsafe.Pointer(&ifconf)), 0, 0, 0)
+	if errno != 0 {
+		return nil, os.NewSyscallError("ioctl(SIOCGIFCONF)", errno)
+	}
+
+	// Parse ifreq entries from the buffer.
+	// struct ifreq is 40 bytes on amd64/arm64:
+	//   offset 0-15: ifr_name[16]
+	//   offset 16-39: union (sockaddr, flags, etc.)
+	const ifreqSize = 40
 	var ift []Interface
-	seen := make(map[int]bool)
+	seen := make(map[string]int) // name -> index
 
-	for ifa := ifap; ifa != nil; ifa = ifa.Ifa_next {
-		name := cStringToGo(ifa.Ifa_name)
+	for off := 0; off+ifreqSize <= int(ifconf.IfcLen); off += ifreqSize {
+		ifr := buf[off : off+ifreqSize]
+
+		// Extract interface name (null-terminated, up to 16 bytes).
+		name := cBytesToGo(ifr[:16])
 		if name == "" {
 			continue
 		}
 
-		// Get interface index from name.
-		nameBytes, _ := syscall.BytePtrFromString(name)
-		idx := int(cosmoIfNametoindex(nameBytes))
-		if idx == 0 {
-			continue
-		}
+		// Get or create interface entry.
+		idx, exists := seen[name]
+		if !exists {
+			// Get interface index via ioctl(SIOCGIFINDEX).
+			idx = getIfIndex(fd, name)
+			if idx == 0 {
+				continue
+			}
+			seen[name] = idx
 
-		// Filter by index if requested.
-		if ifindex != 0 && ifindex != idx {
-			continue
-		}
+			// Get interface flags.
+			flags := getIfFlags(fd, name)
 
-		// Skip duplicates (getifaddrs may return multiple entries per interface).
-		if seen[idx] {
-			continue
-		}
-		seen[idx] = true
+			ifi := Interface{
+				Index: idx,
+				Name:  name,
+				Flags: linkFlags(flags),
+				MTU:   getMTU(fd, name),
+			}
 
-		ifi := Interface{
-			Index: idx,
-			Name:  name,
-			Flags: linkFlags(ifa.Ifa_flags),
-		}
-
-		// Extract hardware address from AF_LINK sockaddr if available.
-		// On macOS/BSD, getifaddrs returns AF_LINK entries with sockaddr_dl.
-		if ifa.Ifa_addr != nil {
-			hwAddr := extractHardwareAddr(ifa.Ifa_addr)
+			// Get hardware address.
+			hwAddr := getIfHWAddr(fd, name)
 			if hwAddr != nil {
 				ifi.HardwareAddr = hwAddr
 			}
+
+			if ifindex == 0 || ifindex == idx {
+				ift = append(ift, ifi)
+			}
 		}
-
-		ift = append(ift, ifi)
 	}
 
-	// Get MTU for each interface via ioctl.
-	for i := range ift {
-		ift[i].MTU = getMTU(ift[i].Name)
-	}
+	// Also read IPv6 addresses from /proc/net/if_inet6.
+	readProcNetIfInet6(&ift, ifindex)
 
 	return ift, nil
 }
 
-// extractHardwareAddr extracts a hardware address from a sockaddr.
-// Returns nil if the sockaddr is not AF_LINK or has no hardware address.
-func extractHardwareAddr(sa *cosmoSockaddr) []byte {
-	// AF_LINK = 0 on macOS/BSD (not available on Linux/Windows).
-	// On Linux, getifaddrs doesn't return AF_LINK entries.
-	// We check for non-zero sa_data that looks like a MAC address.
-	if sa == nil {
+// getIfIndex gets the interface index via ioctl(SIOCGIFINDEX).
+func getIfIndex(fd int, name string) int {
+	var ifreq [40]byte
+	copy(ifreq[:16], name)
+	r := ioctl(fd, _SIOCGIFINDEX, unsafe.Pointer(&ifreq[0]))
+	if r < 0 {
+		return 0
+	}
+	return int(*(*int32)(unsafe.Pointer(&ifreq[16])))
+}
+
+// getIfFlags gets interface flags via ioctl(SIOCGIFFLAGS).
+func getIfFlags(fd int, name string) uint32 {
+	var ifreq [40]byte
+	copy(ifreq[:16], name)
+	r := ioctl(fd, _SIOCGIFFLAGS, unsafe.Pointer(&ifreq[0]))
+	if r < 0 {
+		return 0
+	}
+	return uint32(*(*uint16)(unsafe.Pointer(&ifreq[16])))
+}
+
+// getIfHWAddr gets the hardware address via ioctl(SIOCGIFHWADDR).
+func getIfHWAddr(fd int, name string) []byte {
+	var ifreq [40]byte
+	copy(ifreq[:16], name)
+	r := ioctl(fd, _SIOCGIFHWADDR, unsafe.Pointer(&ifreq[0]))
+	if r < 0 {
 		return nil
 	}
-
-	// Try to extract a 6-byte MAC address from sa_data.
-	// This is a heuristic: if the first 6 bytes of sa_data are non-zero,
-	// assume it's a hardware address.
-	var hwAddr [6]byte
-	copy(hwAddr[:], sa.Sa_data[:6])
-
-	// Check if it looks like a valid MAC address (not all zeros).
+	// Hardware address is at offset 18 (sa_family at 16, sa_data at 18).
+	hwAddr := make([]byte, 6)
+	copy(hwAddr, ifreq[18:24])
+	// Check if it's all zeros.
 	allZero := true
 	for _, b := range hwAddr {
 		if b != 0 {
@@ -145,47 +190,127 @@ func extractHardwareAddr(sa *cosmoSockaddr) []byte {
 	if allZero {
 		return nil
 	}
-
-	return hwAddr[:]
+	return hwAddr
 }
 
-// getMTU gets the MTU of an interface via ioctl.
-func getMTU(name string) int {
-	// We need to call Cosmopolitan's C ioctl() (not raw syscall)
-	// because SIOCGIFMTU is a runtime variable with platform-specific values.
-	// cosmoIoctl calls the C ioctl() function which handles the translation.
-
-	// Create a temporary socket for ioctl.
-	// We use AF_INET SOCK_DGRAM which works on all platforms.
-	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
-	if err != nil {
-		return 0
-	}
-	defer syscall.Close(fd)
-
-	// Build ifreq struct with interface name.
-	var ifreq [40]byte // sizeof(struct ifreq) = 40 on amd64
+// getMTU gets the MTU of an interface via ioctl(SIOCGIFMTU).
+func getMTU(fd int, name string) int {
+	var ifreq [40]byte
 	copy(ifreq[:16], name)
-	ifreq[len(name)] = 0
-
-	// Call ioctl(SIOCGIFMTU).
-	// cosmoIoctl calls the C ioctl() which reads the runtime SIOCGIFMTU constant.
-	r := cosmoIoctl(int32(fd), _SIOCGIFMTU, unsafe.Pointer(&ifreq[0]))
+	r := ioctl(fd, _SIOCGIFMTU, unsafe.Pointer(&ifreq[0]))
 	if r < 0 {
 		return 0
 	}
-
-	// MTU is at offset 16 in struct ifreq (after ifr_name[16]).
 	return int(*(*uint32)(unsafe.Pointer(&ifreq[16])))
 }
 
-// _SIOCGIFMTU is the platform-specific SIOCGIFMTU constant.
-// We read it from Cosmopolitan's runtime variable via linkname.
+// ioctl performs a raw ioctl syscall.
+func ioctl(fd int, req uintptr, arg unsafe.Pointer) int32 {
+	r, _, _ := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), req, uintptr(arg), 0, 0, 0)
+	return int32(r)
+}
+
+// cBytesToGo converts a null-terminated byte slice to a Go string.
+func cBytesToGo(b []byte) string {
+	for i, c := range b {
+		if c == 0 {
+			return string(b[:i])
+		}
+	}
+	return string(b)
+}
+
+// readProcNetIfInet6 reads /proc/net/if_inet6 for IPv6 addresses.
+func readProcNetIfInet6(ift *[]Interface, ifindex int) {
+	fd, err := open("/proc/net/if_inet6")
+	if err != nil {
+		return
+	}
+	defer fd.close()
+
+	for l, ok := fd.readLine(); ok; l, ok = fd.readLine() {
+		// Format: address if_number prefixlen scope flags interface_name
+		// Example: 00000000000000000000000000000001 01 80 10 80 lo
+		f := splitAtBytes(l, " \r\t\n")
+		if len(f) < 6 {
+			continue
+		}
+
+		idx := 0
+		for i := 0; i+1 < len(f[1]); i += 2 {
+			b, _ := xtoi2(f[1][i:i+2], 0)
+			idx = idx*256 + int(b)
+		}
+		if ifindex != 0 && ifindex != idx {
+			continue
+		}
+
+		name := f[5]
+
+		// Parse 32-char hex IPv6 address.
+		var ip [16]byte
+		for i := 0; i+1 < len(f[0]); i += 2 {
+			b, _ := xtoi2(f[0][i:i+2], 0)
+			ip[i/2] = b
+		}
+
+		// Find or create interface entry.
+		found := false
+		for i := range *ift {
+			if (*ift)[i].Index == idx {
+				found = true
+				break
+			}
+		}
+		if !found {
+			*ift = append(*ift, Interface{
+				Index: idx,
+				Name:  name,
+			})
+		}
+	}
+}
+
+// Ioctl constants accessed via linkname from Cosmopolitan's runtime variables.
 //
+//go:linkname _cosmoSIOCGIFCONF SIOCGIFCONF
+var _cosmoSIOCGIFCONF uint64
+
+//go:linkname _cosmoSIOCGIFFLAGS SIOCGIFFLAGS
+var _cosmoSIOCGIFFLAGS uint64
+
+//go:linkname _cosmoSIOCGIFADDR SIOCGIFADDR
+var _cosmoSIOCGIFADDR uint64
+
+//go:linkname _cosmoSIOCGIFNETMASK SIOCGIFNETMASK
+var _cosmoSIOCGIFNETMASK uint64
+
+//go:linkname _cosmoSIOCGIFINDEX SIOCGIFINDEX
+var _cosmoSIOCGIFINDEX uint64
+
+//go:linkname _cosmoSIOCGIFBRDADDR SIOCGIFBRDADDR
+var _cosmoSIOCGIFBRDADDR uint64
+
+//go:linkname _cosmoSIOCGIFDSTADDR SIOCGIFDSTADDR
+var _cosmoSIOCGIFDSTADDR uint64
+
+//go:linkname _cosmoSIOCGIFHWADDR SIOCGIFHWADDR
+var _cosmoSIOCGIFHWADDR uint64
+
 //go:linkname _cosmoSIOCGIFMTU SIOCGIFMTU
 var _cosmoSIOCGIFMTU uint64
 
-var _SIOCGIFMTU = _cosmoSIOCGIFMTU
+var (
+	_SIOCGIFCONF    = uintptr(_cosmoSIOCGIFCONF)
+	_SIOCGIFFLAGS   = uintptr(_cosmoSIOCGIFFLAGS)
+	_SIOCGIFADDR    = uintptr(_cosmoSIOCGIFADDR)
+	_SIOCGIFNETMASK = uintptr(_cosmoSIOCGIFNETMASK)
+	_SIOCGIFINDEX   = uintptr(_cosmoSIOCGIFINDEX)
+	_SIOCGIFBRDADDR = uintptr(_cosmoSIOCGIFBRDADDR)
+	_SIOCGIFDSTADDR = uintptr(_cosmoSIOCGIFDSTADDR)
+	_SIOCGIFHWADDR  = uintptr(_cosmoSIOCGIFHWADDR)
+	_SIOCGIFMTU     = uintptr(_cosmoSIOCGIFMTU)
+)
 
 // linkFlags converts raw interface flags to Go Flags.
 func linkFlags(rawFlags uint32) Flags {
@@ -218,7 +343,7 @@ func interfaceAddrTable(ifi *Interface) ([]Addr, error) {
 	if cosmo.IsLinux() {
 		return interfaceAddrTableLinux(ifi)
 	}
-	return interfaceAddrTableGetifaddrs(ifi)
+	return interfaceAddrTableIOCTL(ifi)
 }
 
 // interfaceAddrTableLinux uses netlink to enumerate addresses (Linux only).
@@ -286,83 +411,114 @@ func newAddr(ifam *syscall.IfAddrmsg, attrs []syscall.NetlinkRouteAttr) Addr {
 	return nil
 }
 
-// interfaceAddrTableGetifaddrs uses getifaddrs to enumerate addresses
-// (macOS, FreeBSD, OpenBSD, NetBSD, Windows).
-func interfaceAddrTableGetifaddrs(ifi *Interface) ([]Addr, error) {
-	ifap, err := cosmoGetifaddrsWrapper()
+// interfaceAddrTableIOCTL uses ioctl to enumerate addresses.
+func interfaceAddrTableIOCTL(ifi *Interface) ([]Addr, error) {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
 	if err != nil {
-		return nil, os.NewSyscallError("getifaddrs", err)
+		return nil, os.NewSyscallError("socket", err)
 	}
-	defer cosmoFreeifaddrs(ifap)
+	defer syscall.Close(fd)
 
 	var ifat []Addr
-	for ifa := ifap; ifa != nil; ifa = ifa.Ifa_next {
-		name := cStringToGo(ifa.Ifa_name)
+
+	// Get interface list via SIOCGIFCONF.
+	var ifconf struct {
+		IfcLen  int32
+		_pad    [4]byte
+		IfcBuf  unsafe.Pointer
+	}
+	buf := make([]byte, 4096)
+	ifconf.IfcBuf = unsafe.Pointer(&buf[0])
+	ifconf.IfcLen = int32(len(buf))
+
+	_, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), _SIOCGIFCONF, uintptr(unsafe.Pointer(&ifconf)), 0, 0, 0)
+	if errno != 0 {
+		return nil, os.NewSyscallError("ioctl(SIOCGIFCONF)", errno)
+	}
+
+	const ifreqSize = 40
+	seen := make(map[string]bool)
+
+	for off := 0; off+ifreqSize <= int(ifconf.IfcLen); off += ifreqSize {
+		ifr := buf[off : off+ifreqSize]
+		name := cBytesToGo(ifr[:16])
 		if name == "" {
 			continue
 		}
-
-		// Filter by interface if specified.
 		if ifi != nil && ifi.Name != name {
 			continue
 		}
 
-		// Extract IP address from sockaddr.
-		ip := cosmoSockaddrToIP(ifa.Ifa_addr)
-		if ip == nil {
-			continue
-		}
+		// Get IPv4 address.
+		var ifreq [40]byte
+		copy(ifreq[:16], name)
+		r := ioctl(fd, _SIOCGIFADDR, unsafe.Pointer(&ifreq[0]))
+		if r >= 0 {
+			sa := (*syscall.RawSockaddrInet4)(unsafe.Pointer(&ifreq[16]))
+			if sa.Family == syscall.AF_INET {
+				ip := IPv4(byte(sa.Addr[0]), byte(sa.Addr[1]), byte(sa.Addr[2]), byte(sa.Addr[3]))
 
-		// Extract netmask.
-		mask := cosmoSockaddrToIPMask(ifa.Ifa_netmask)
-		if mask == nil {
-			// Default mask if not available.
-			if len(ip) == IPv4len {
-				mask = CIDRMask(32, 32)
-			} else {
-				mask = CIDRMask(128, 128)
+				// Get netmask.
+				copy(ifreq[:16], name)
+				r = ioctl(fd, _SIOCGIFNETMASK, unsafe.Pointer(&ifreq[0]))
+				var mask IPMask
+				if r >= 0 {
+					sa2 := (*syscall.RawSockaddrInet4)(unsafe.Pointer(&ifreq[16]))
+					mask = IPv4Mask(byte(sa2.Addr[0]), byte(sa2.Addr[1]), byte(sa2.Addr[2]), byte(sa2.Addr[3]))
+				} else {
+					mask = CIDRMask(32, 32)
+				}
+
+				ifat = append(ifat, &IPNet{IP: ip, Mask: mask})
+				seen[name] = true
 			}
 		}
-
-		ifat = append(ifat, &IPNet{IP: ip, Mask: mask})
 	}
+
+	// Read IPv6 addresses from /proc/net/if_inet6.
+	readProcNetIfInet6Addrs(&ifat, ifi)
+
 	return ifat, nil
 }
 
-// cosmoSockaddrToIP converts a cosmoSockaddr to an IP address.
-func cosmoSockaddrToIP(sa *cosmoSockaddr) IP {
-	if sa == nil {
-		return nil
+// readProcNetIfInet6Addrs reads IPv6 addresses from /proc/net/if_inet6.
+func readProcNetIfInet6Addrs(ifat *[]Addr, ifi *Interface) {
+	fd, err := open("/proc/net/if_inet6")
+	if err != nil {
+		return
 	}
-	switch sa.Sa_family {
-	case syscall.AF_INET:
-		sin := (*cosmoSockaddrIn)(unsafe.Pointer(sa))
-		return IPv4(sin.Sin_addr[0], sin.Sin_addr[1], sin.Sin_addr[2], sin.Sin_addr[3])
-	case syscall.AF_INET6:
-		sin6 := (*cosmoSockaddrIn6)(unsafe.Pointer(sa))
-		ip := make(IP, IPv6len)
-		copy(ip, sin6.Sin6_addr[:])
-		return ip
-	}
-	return nil
-}
+	defer fd.close()
 
-// cosmoSockaddrToIPMask converts a cosmoSockaddr to an IP mask.
-func cosmoSockaddrToIPMask(sa *cosmoSockaddr) IPMask {
-	if sa == nil {
-		return nil
+	for l, ok := fd.readLine(); ok; l, ok = fd.readLine() {
+		f := splitAtBytes(l, " \r\t\n")
+		if len(f) < 6 {
+			continue
+		}
+
+		name := f[5]
+		if ifi != nil && ifi.Name != name {
+			continue
+		}
+
+		// Parse prefix length.
+		prefixLen := 0
+		for i := 0; i+1 < len(f[2]); i += 2 {
+			b, _ := xtoi2(f[2][i:i+2], 0)
+			prefixLen = prefixLen*256 + int(b)
+		}
+
+		// Parse 32-char hex IPv6 address.
+		var ip [16]byte
+		for i := 0; i+1 < len(f[0]); i += 2 {
+			b, _ := xtoi2(f[0][i:i+2], 0)
+			ip[i/2] = b
+		}
+
+		*ifat = append(*ifat, &IPNet{
+			IP:   IP(ip[:]),
+			Mask: CIDRMask(prefixLen, 8*IPv6len),
+		})
 	}
-	switch sa.Sa_family {
-	case syscall.AF_INET:
-		sin := (*cosmoSockaddrIn)(unsafe.Pointer(sa))
-		return IPv4Mask(sin.Sin_addr[0], sin.Sin_addr[1], sin.Sin_addr[2], sin.Sin_addr[3])
-	case syscall.AF_INET6:
-		sin6 := (*cosmoSockaddrIn6)(unsafe.Pointer(sa))
-		mask := make(IPMask, IPv6len)
-		copy(mask, sin6.Sin6_addr[:])
-		return mask
-	}
-	return nil
 }
 
 const (

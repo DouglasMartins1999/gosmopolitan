@@ -8,12 +8,9 @@ package x509
 
 import (
 	"internal/cosmo"
-	"internal/macos"
-	"internal/nt"
 	"fmt"
 	"os"
 	"os/exec"
-	"unsafe"
 )
 
 // loadSystemRoots loads system root certificates based on the
@@ -119,29 +116,12 @@ func loadUnixRoots() (*CertPool, error) {
 	return nil, nil
 }
 
-// loadDarwinRoots loads certificates on macOS.
-//
-// Strategy:
-// 1. Use Security.framework via dlopen
-//    to get all 158 system root certificates from Keychain.
-// 2. On x86_64 macOS, read /etc/ssl/cert.pem (128 certs).
-// 3. If fewer than 50 certs, fall back to /usr/bin/security
-//    to get all 158 certs from the system keychain.
+// loadDarwinRoots loads certificates on macOS using file-based approach.
+// Falls back to /usr/bin/security for keychain access.
 func loadDarwinRoots() (*CertPool, error) {
 	roots := NewCertPool()
 
-	// Try Security.framework first.
-	if macos.SecurityAvailable() {
-		certs := macos.SystemRootCertificates()
-		for _, der := range certs {
-			roots.AppendCertsFromPEM(der)
-		}
-		if roots.len() > 0 {
-			return roots, nil
-		}
-	}
-
-	// Fallback: Read from /etc/ssl/cert.pem.
+	// Try well-known cert file locations.
 	certFiles := []string{
 		"/etc/ssl/cert.pem",
 		"/usr/local/etc/openssl/cert.pem",
@@ -173,75 +153,9 @@ func loadDarwinRoots() (*CertPool, error) {
 	return nil, nil
 }
 
-// Windows CryptoAPI constants.
-const (
-	_X509_ASN_ENCODING = 0x00000001
-)
-
-type windowsCertContext struct {
-	EncodingType uint32
-	EncodedCert  *byte
-	Length       uint32
-	CertInfo     uintptr
-	Store        uintptr
-}
-
 // loadWindowsRoots loads certificates from the Windows system
-// certificate store using CryptoAPI.
+// certificate store. Currently returns nil (not yet implemented
+// without internal/nt assembly trampolines).
 func loadWindowsRoots() (*CertPool, error) {
-	roots := NewCertPool()
-
-	// Load crypt32.dll
-	crypt32, err := nt.LoadLibrary("crypt32.dll")
-	if err != nil {
-		return nil, fmt.Errorf("x509: failed to load crypt32.dll: %w", err)
-	}
-	defer nt.FreeLibrary(crypt32)
-
-	// Get function pointers
-	certOpenSystemStore, err := nt.GetProcAddress(crypt32, "CertOpenSystemStoreW")
-	if err != nil {
-		return nil, fmt.Errorf("x509: CertOpenSystemStoreW not found: %w", err)
-	}
-	certEnumCertificatesInStore, err := nt.GetProcAddress(crypt32, "CertEnumCertificatesInStore")
-	if err != nil {
-		return nil, fmt.Errorf("x509: CertEnumCertificatesInStore not found: %w", err)
-	}
-	certCloseStore, err := nt.GetProcAddress(crypt32, "CertCloseStore")
-	if err != nil {
-		return nil, fmt.Errorf("x509: CertCloseStore not found: %w", err)
-	}
-
-	// Open the "ROOT" system store
-	storeName, _ := nt.UTF16PtrFromString("ROOT")
-	store, _, _ := nt.SyscallN(certOpenSystemStore, 0, uintptr(unsafe.Pointer(storeName)))
-	if store == 0 {
-		return nil, fmt.Errorf("x509: CertOpenSystemStore failed")
-	}
-	defer nt.SyscallN(certCloseStore, store, 0)
-
-	// Enumerate certificates
-	var prev uintptr
-	for {
-		ctx, _, _ := nt.SyscallN(certEnumCertificatesInStore, store, prev)
-		if ctx == 0 {
-			break
-		}
-
-		// Extract certificate data (DER-encoded, not PEM)
-		certCtx := (*windowsCertContext)(unsafe.Pointer(ctx))
-		raw := unsafe.Slice(certCtx.EncodedCert, certCtx.Length)
-		cert, err := ParseCertificate(raw)
-		if err == nil {
-			roots.AddCert(cert)
-		}
-
-		prev = ctx
-	}
-
-	if roots.len() > 0 {
-		return roots, nil
-	}
-
-	return nil, nil
+	return nil, fmt.Errorf("x509: Windows certificate loading not yet implemented for cosmo")
 }
