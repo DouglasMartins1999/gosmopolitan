@@ -10,8 +10,20 @@ package nt
 
 import (
 	"fmt"
+	"internal/cosmo"
 	"unsafe"
 )
+
+// ntIsWindows is 1 if running on Windows, 0 otherwise.
+// Set by init() and readable from assembly.
+var ntIsWindows uint32
+
+func init() {
+	if cosmo.IsWindows() {
+		ntIsWindows = 1
+	}
+	resolveWindowsAPIs()
+}
 
 // LoadLibrary loads a DLL into the process address space.
 func LoadLibrary(name string) (uintptr, error) {
@@ -102,15 +114,6 @@ func errno() error {
 func GetLastError() uint32 {
 	return getLastError()
 }
-
-// These directives tell the Go linker about Cosmopolitan libc symbols
-// that the assembly trampolines (nt_amd64.s) call.
-//
-//go:cgo_import_static libc_LoadLibraryA
-//go:cgo_import_static libc_FreeLibrary
-//go:cgo_import_static libc_GetProcAddress
-//go:cgo_import_static libc_GetLastError
-//go:cgo_import_static libc___hostos
 
 //go:nosplit
 func loadlibrary(name unsafe.Pointer) (uintptr, uintptr, uintptr)

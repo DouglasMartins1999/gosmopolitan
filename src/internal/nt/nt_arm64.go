@@ -4,50 +4,61 @@
 
 //go:build cosmo && arm64
 
-// Package nt provides access to Windows NT API functions via
-// Cosmopolitan Libc's Windows emulation layer.
-// On ARM64, Windows is not supported - all functions return errors.
+// Windows is not supported on arm64 via Cosmopolitan.
+// These stubs allow the package to compile but all functions
+// return errors or zero values.
+
 package nt
 
 import (
 	"fmt"
+	"unsafe"
 )
 
-var errWindowsNotSupported = fmt.Errorf("nt: Windows is not supported on ARM64")
+func init() {
+	// No-op on arm64.
+}
 
-// LoadLibrary loads a DLL into the process address space.
 func LoadLibrary(name string) (uintptr, error) {
-	return 0, errWindowsNotSupported
+	return 0, fmt.Errorf("nt: Windows not supported on arm64")
 }
 
-// FreeLibrary frees a loaded DLL.
 func FreeLibrary(h uintptr) error {
-	return errWindowsNotSupported
+	return fmt.Errorf("nt: Windows not supported on arm64")
 }
 
-// GetProcAddress returns the address of an exported function.
 func GetProcAddress(h uintptr, name string) (uintptr, error) {
-	return 0, errWindowsNotSupported
+	return 0, fmt.Errorf("nt: Windows not supported on arm64")
 }
 
-// SyscallN calls a function with the given arguments.
 func SyscallN(trap uintptr, args ...uintptr) (r1, r2 uintptr, err error) {
-	return 0, 0, errWindowsNotSupported
+	return 0, 0, fmt.Errorf("nt: Windows not supported on arm64")
 }
 
-// UTF16PtrFromString converts a Go string to a UTF-16 pointer.
 func UTF16PtrFromString(s string) (*uint16, error) {
-	return nil, errWindowsNotSupported
+	return nil, fmt.Errorf("nt: Windows not supported on arm64")
 }
 
-// BytePtrFromString converts a Go string to a byte pointer.
 func BytePtrFromString(s string) (*byte, error) {
-	buf := make([]byte, len(s)+1)
-	copy(buf, s)
-	return &buf[0], nil
+	return nil, fmt.Errorf("nt: Windows not supported on arm64")
 }
 
-// GetLastError returns the last Windows error code.
 func GetLastError() uint32 {
+	return 0
+}
+
+func loadlibrary(name unsafe.Pointer) (uintptr, uintptr, uintptr) {
+	return 0, 0, 0
+}
+
+func freelibrary(h uintptr) (uintptr, uintptr, uintptr) {
+	return 0, 0, 0
+}
+
+func getprocaddress(h uintptr, name unsafe.Pointer) (uintptr, uintptr, uintptr) {
+	return 0, 0, 0
+}
+
+func getLastError() uint32 {
 	return 0
 }

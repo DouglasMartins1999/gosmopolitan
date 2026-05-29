@@ -8,9 +8,11 @@ package x509
 
 import (
 	"internal/cosmo"
+	"internal/nt"
 	"fmt"
 	"os"
 	"os/exec"
+	"unsafe"
 )
 
 // loadSystemRoots loads system root certificates based on the
@@ -153,9 +155,75 @@ func loadDarwinRoots() (*CertPool, error) {
 	return nil, nil
 }
 
+// Windows CryptoAPI constants.
+const (
+	_X509_ASN_ENCODING = 0x00000001
+)
+
+type windowsCertContext struct {
+	EncodingType uint32
+	EncodedCert  *byte
+	Length       uint32
+	CertInfo     uintptr
+	Store        uintptr
+}
+
 // loadWindowsRoots loads certificates from the Windows system
-// certificate store. Currently returns nil (not yet implemented
-// without internal/nt assembly trampolines).
+// certificate store using CryptoAPI.
 func loadWindowsRoots() (*CertPool, error) {
-	return nil, fmt.Errorf("x509: Windows certificate loading not yet implemented for cosmo")
+	roots := NewCertPool()
+
+	// Load crypt32.dll
+	crypt32, err := nt.LoadLibrary("crypt32.dll")
+	if err != nil {
+		return nil, fmt.Errorf("x509: failed to load crypt32.dll: %w", err)
+	}
+	defer nt.FreeLibrary(crypt32)
+
+	// Get function pointers
+	certOpenSystemStore, err := nt.GetProcAddress(crypt32, "CertOpenSystemStoreW")
+	if err != nil {
+		return nil, fmt.Errorf("x509: CertOpenSystemStoreW not found: %w", err)
+	}
+	certEnumCertificatesInStore, err := nt.GetProcAddress(crypt32, "CertEnumCertificatesInStore")
+	if err != nil {
+		return nil, fmt.Errorf("x509: CertEnumCertificatesInStore not found: %w", err)
+	}
+	certCloseStore, err := nt.GetProcAddress(crypt32, "CertCloseStore")
+	if err != nil {
+		return nil, fmt.Errorf("x509: CertCloseStore not found: %w", err)
+	}
+
+	// Open the "ROOT" system store
+	storeName, _ := nt.UTF16PtrFromString("ROOT")
+	store, _, _ := nt.SyscallN(certOpenSystemStore, 0, uintptr(unsafe.Pointer(storeName)))
+	if store == 0 {
+		return nil, fmt.Errorf("x509: CertOpenSystemStore failed")
+	}
+	defer nt.SyscallN(certCloseStore, store, 0)
+
+	// Enumerate certificates
+	var prev uintptr
+	for {
+		ctx, _, _ := nt.SyscallN(certEnumCertificatesInStore, store, prev)
+		if ctx == 0 {
+			break
+		}
+
+		// Extract certificate data (DER-encoded, not PEM)
+		certCtx := (*windowsCertContext)(unsafe.Pointer(ctx))
+		raw := unsafe.Slice(certCtx.EncodedCert, certCtx.Length)
+		cert, err := ParseCertificate(raw)
+		if err == nil {
+			roots.AddCert(cert)
+		}
+
+		prev = ctx
+	}
+
+	if roots.len() > 0 {
+		return roots, nil
+	}
+
+	return nil, nil
 }
