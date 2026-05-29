@@ -70,6 +70,10 @@ const (
 	F_SETPIPE_SZ    = 0x407
 	F_UNLCK         = 0x2
 	F_WRLCK         = 0x1
+	LOCK_EX         = 0x2
+	LOCK_NB         = 0x4
+	LOCK_SH         = 0x1
+	LOCK_UN         = 0x8
 
 	IPPROTO_IP   = 0x0
 	IPPROTO_IPV6 = 0x29
@@ -206,10 +210,20 @@ const (
 	S_IXOTH  = 0x1
 	S_IXUSR  = 0x40
 
-	TCP_KEEPCNT   = 0x6
-	TCP_KEEPIDLE  = 0x4
-	TCP_KEEPINTVL = 0x5
-	TCP_NODELAY   = 0x1
+	TCP_NODELAY      = 0x1
+	TCP_MAXSEG       = 0x2
+	TCP_CORK         = 0x3
+	TCP_KEEPIDLE     = 0x4
+	TCP_KEEPINTVL    = 0x5
+	TCP_KEEPCNT      = 0x6
+	TCP_SYNCNT       = 0x7
+	TCP_LINGER2      = 0x8
+	TCP_DEFER_ACCEPT = 0x9
+	TCP_WINDOW_CLAMP = 0xa
+	TCP_INFO         = 0xb
+	TCP_QUICKACK     = 0xc
+	TCP_CONGESTION   = 0xd
+	TCP_MD5SIG       = 0xe
 
 	RTM_DELADDR  = 0x15
 	RTM_DELLINK  = 0x11

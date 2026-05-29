@@ -962,3 +962,11 @@ func Splice(rfd int, roff *int64, wfd int, woff *int64, len int, flags int) (n i
 	}
 	return
 }
+
+func Flock(fd int, how int) (err error) {
+	_, _, e1 := Syscall(SYS_FLOCK, uintptr(fd), uintptr(how), 0)
+	if e1 != 0 {
+		err = errnoErr(e1)
+	}
+	return
+}
