@@ -887,21 +887,69 @@ func schedinit() {
 	stackinit()
 	randinit() // must run before mallocinit, alginit, mcommoninit
 	mallocinit()
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'E'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	cpuinit(godebug) // must run before alginit
 	alginit()        // maps, hash, rand must not be used before this call
 	mcommoninit(gp.m, -1)
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'I'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	modulesinit()   // provides activeModules
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'Q'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	typelinksinit() // uses maps, activeModules
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'R'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	itabsinit()     // uses activeModules
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'V'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	stkobjinit()    // must run before GC starts
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'X'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 
 	sigsave(&gp.m.sigmask)
 	initSigmask = gp.m.sigmask
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'Y'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 
 	goargs()
 	goenvs()
 	secure()
 	checkfds()
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'Z'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	if !parsedGodebug {
 		// Some platforms, e.g., Windows, didn't make env vars available "early",
 		// so try again now.
@@ -909,6 +957,12 @@ func schedinit() {
 	}
 	finishDebugVarsSetup()
 	gcinit()
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'J'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 
 	// Allocate stack space that can be used when crashing due to bad stack
 	// conditions, e.g. morestack on g0.
@@ -948,10 +1002,22 @@ func schedinit() {
 	if procresize(procs) != nil {
 		throw("unknown runnable goroutine during bootstrap")
 	}
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'P'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	unlock(&sched.lock)
 
 	// World is effectively started now, as P's can run.
 	worldStarted()
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'W'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 
 	if buildVersion == "" {
 		// Condition should never trigger. This code just serves

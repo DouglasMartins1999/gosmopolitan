@@ -1074,9 +1074,15 @@ int main(int argc, char **argv, char **envp) {
        power to change argv[0] or omit it entirely. most operating
        systems don't permit the omission of argv[0] but we do, b/c
        it's specified by ANSI X3.159-1988. */
+    long delta;
     prog = (char *)sp[3];
-    argc = sp[3] = sp[0] - 3;
-    argv = (char **)((sp += 3) + 1);
+    delta = 3;
+    argc = sp[0] - delta;
+    memmove(sp + 1, sp + 1 + delta, (auxv - (sp + 1 + delta)) * sizeof(long));
+    sp[0] = argc;
+    argv = (char **)(sp + 1);
+    envp = (char **)(sp + 1 + argc + 1);
+    auxv -= delta;
   } else if (argc < 2) {
     Emit("usage: ape   PROG [ARGV1,ARGV2,...]\n"
          "       ape - PROG [ARGV0,ARGV1,...]\n"
@@ -1086,9 +1092,15 @@ int main(int argc, char **argv, char **envp) {
          "https://justine.lol/ape.html\n");
     _exit(1);
   } else {
+    long delta;
     prog = (char *)sp[2];
-    argc = sp[1] = sp[0] - 1;
-    argv = (char **)((sp += 1) + 1);
+    delta = 1;
+    argc = sp[0] - delta;
+    memmove(sp + 1, sp + 1 + delta, (auxv - (sp + 1 + delta)) * sizeof(long));
+    sp[0] = argc;
+    argv = (char **)(sp + 1);
+    envp = (char **)(sp + 1 + argc + 1);
+    auxv -= delta;
   }
 
   /* allocate ephemeral memory for reading file */

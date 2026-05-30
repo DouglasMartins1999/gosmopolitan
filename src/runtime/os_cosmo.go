@@ -342,6 +342,35 @@ func rtsigprocmask(how int32, new, old *sigset, size int32)
 //go:nosplit
 //go:nowritebarrierrec
 func sigprocmask(how int32, new, old *sigset) {
+	if cosmoIsDarwin() {
+		var dbg [2]byte
+		dbg[0] = 'k'
+		dbg[1] = '\n'
+		write1(2, unsafe.Pointer(&dbg[0]), 2)
+		var dnew, dold uint32
+		var pnew, pold *uint32
+		if new != nil {
+			dnew = (*new)[0]
+			pnew = &dnew
+		}
+		if old != nil {
+			pold = &dold
+		}
+		if pthreadSigmaskDarwinHost(how+1, pnew, pold) != 0 {
+			systemstack(func() {
+				throw("pthread_sigmask failed")
+			})
+		}
+		dbg[0] = 'l'
+		write1(2, unsafe.Pointer(&dbg[0]), 2)
+		if old != nil {
+			(*old)[0] = dold
+			(*old)[1] = 0
+		}
+		dbg[0] = 'r'
+		write1(2, unsafe.Pointer(&dbg[0]), 2)
+		return
+	}
 	rtsigprocmask(how, new, old, int32(unsafe.Sizeof(*new)))
 }
 
@@ -359,11 +388,8 @@ func osyield_no_g() {
 
 func pipe2(flags int32) (r, w int32, errno int32)
 
-//go:nosplit
-func fcntl(fd, cmd, arg int32) (ret int32, errno int32) {
-	r, _, err := cosmo.Syscall6(cosmo.SYS_FCNTL, uintptr(fd), uintptr(cmd), uintptr(arg), 0, 0, 0)
-	return int32(r), int32(err)
-}
+//go:noescape
+func fcntl(fd, cmd, arg int32) (ret int32, errno int32)
 
 //go:nosplit
 //go:nowritebarrierrec
@@ -420,6 +446,28 @@ func (c *sigctxt) fixsigcode(sig uint32) {
 //
 //go:nosplit
 func sysSigaction(sig uint32, new, old *sigactiont) {
+	if cosmoIsDarwin() {
+		var dnew, dold darwinUsigactiont
+		var pnew, pold *darwinUsigactiont
+		if new != nil {
+			cosmoSigactionToDarwin(&dnew, new)
+			pnew = &dnew
+		}
+		if old != nil {
+			pold = &dold
+		}
+		if sigactionDarwinHost(sig, pnew, pold) != 0 {
+			if sig != 32 && sig != 33 && sig != 64 {
+				systemstack(func() {
+					throw("sigaction failed")
+				})
+			}
+		}
+		if old != nil {
+			cosmoSigactionFromDarwin(old, &dold)
+		}
+		return
+	}
 	if rt_sigaction(uintptr(sig), new, old, unsafe.Sizeof(sigactiont{}.sa_mask)) != 0 {
 		if sig != 32 && sig != 33 && sig != 64 {
 			systemstack(func() {
@@ -496,11 +544,8 @@ func (c *sigctxt) sigFromSeccomp() bool {
 	return false
 }
 
-//go:nosplit
-func mprotect(addr unsafe.Pointer, n uintptr, prot int32) (ret int32, errno int32) {
-	r, _, err := cosmo.Syscall6(cosmo.SYS_MPROTECT, uintptr(addr), n, uintptr(prot), 0, 0, 0)
-	return int32(r), int32(err)
-}
+//go:noescape
+func mprotect(addr unsafe.Pointer, n uintptr, prot int32) (ret int32, errno int32)
 
 // perThreadSyscallArgs contains the system call number, arguments, and
 // expected return values for a system call to be executed on all threads.

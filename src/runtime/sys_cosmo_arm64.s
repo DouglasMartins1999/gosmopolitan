@@ -29,6 +29,7 @@
 #define SYS_pipe2		59
 #define SYS_nanosleep		101
 #define SYS_mmap		222
+#define SYS_mprotect		226
 #define SYS_munmap		215
 #define SYS_setitimer		103
 #define SYS_clone		220
@@ -80,6 +81,7 @@
 #define SYS_darwin_ioctl			54
 #define SYS_darwin_sigaltstack	53
 #define SYS_darwin_dup2			90
+#define SYS_darwin_fcntl		92
 #define SYS_darwin_socket		97
 #define SYS_darwin_connect		98
 #define SYS_darwin_bind			104
@@ -105,6 +107,13 @@
 
 // Host OS values (from libc/dce.h)
 #define _HOSTXNU 8
+
+// Offsets within the Apple Silicon loader Syslib table.
+#define SYSLIB_CLOCK_GETTIME	24
+#define SYSLIB_NANOSLEEP	32
+#define SYSLIB_PTHREAD_SIGMASK	96
+#define SYSLIB_SIGACTION	272
+#define SYSLIB_SIGALTSTACK	296
 
 
 
@@ -233,6 +242,41 @@ read_done:
 	MOVW	R0, ret+24(FP)
 	RET
 
+TEXT runtime·fcntl(SB),NOSPLIT|NOFRAME,$0-20
+	MOVW	fd+0(FP), R0
+	MOVW	cmd+4(FP), R1
+	MOVW	arg+8(FP), R2
+	MOVW	runtime·libc___hostos(SB), R10
+	CMP	$_HOSTXNU, R10
+	BNE	linux_fcntl
+	MOVD	$SYS_darwin_fcntl, R16
+	WORD	$0xd4001001
+	BCS	darwin_fcntl_err
+	MOVW	R0, ret+12(FP)
+	MOVW	$0, R11
+	MOVW	R11, errno+16(FP)
+	RET
+darwin_fcntl_err:
+	MOVW	$-1, R11
+	MOVW	R11, ret+12(FP)
+	MOVW	R0, errno+16(FP)
+	RET
+linux_fcntl:
+	MOVD	$25, R8
+	SVC
+	CMN	$4095, R0
+	BCC	linux_fcntl_ok
+	NEG	R0, R0
+	MOVW	$-1, R11
+	MOVW	R11, ret+12(FP)
+	MOVW	R0, errno+16(FP)
+	RET
+linux_fcntl_ok:
+	MOVW	R0, ret+12(FP)
+	MOVW	$0, R11
+	MOVW	R11, errno+16(FP)
+	RET
+
 // func pipe2(flags int32) (r, w int32, errno int32)
 TEXT runtime·pipe2(SB),NOSPLIT|NOFRAME,$0-20
 	MOVW	runtime·libc___hostos(SB), R10
@@ -270,9 +314,10 @@ TEXT runtime·usleep(SB),NOSPLIT,$24-4
 	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_usleep
-	// macOS: nanosleep via raw syscall
-	MOVD	$SYS_darwin_nanosleep, R16
-	WORD	$0xd4001001
+	// macOS: nanosleep via loader Syslib
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_NANOSLEEP(R12), R11
+	BL	(R11)
 	RET
 linux_usleep:
 	MOVD	$SYS_nanosleep, R8
@@ -402,11 +447,12 @@ noswitch:
 	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_walltime
-	// macOS: clock_gettime via raw syscall
+	// macOS: clock_gettime via loader Syslib
 	MOVW	$CLOCK_REALTIME, R0
 	MOVD	RSP, R1
-	MOVD	$SYS_darwin_clock_gettime, R16
-	WORD	$0xd4001001
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_CLOCK_GETTIME(R12), R11
+	BL	(R11)
 	B	walltime_done
 linux_walltime:
 	// Use syscall directly - Cosmopolitan supports clock_gettime
@@ -468,11 +514,12 @@ noswitch:
 	MOVD	$4, R16
 	WORD	$0xd4001001
 	MOVD	R19, R0		// restore R0
-	// macOS: clock_gettime via raw syscall
+	// macOS: clock_gettime via loader Syslib
 	MOVW	$CLOCK_MONOTONIC, R0
 	MOVD	RSP, R1
-	MOVD	$SYS_darwin_clock_gettime, R16
-	WORD	$0xd4001001
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_CLOCK_GETTIME(R12), R11
+	BL	(R11)
 	B	nanotime_done
 
 DATA	nanotime_msg+0(SB)/4, $"N\n\x00"
@@ -509,15 +556,40 @@ TEXT runtime·rtsigprocmask(SB),NOSPLIT|NOFRAME,$0-28
 	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_sigprocmask
-	// macOS: use pthread_sigmask (not in Syslib, but available)
-	// For now, use a simple approach - this needs proper implementation
-	MOVD	$0, R0
+	// macOS: pthread_sigmask uses Darwin's constants and a 32-bit sigset_t.
+	// Translate the Linux-style Cosmopolitan contract at the boundary.
+	SUB	$32, RSP
+	MOVD	old+16(FP), R19
+	ADD	$1, R0	// cosmo 0/1/2 -> darwin 1/2/3
+	CBZ	R1, sigprocmask_no_new
+	MOVW	(R1), R3
+	MOVW	R3, 24(RSP)
+	ADD	$24, RSP, R1
+sigprocmask_no_new:
+	CBZ	R19, sigprocmask_no_old
+	ADD	$28, RSP, R2
+	B	sigprocmask_call
+sigprocmask_no_old:
+	MOVD	$0, R2
+sigprocmask_call:
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_PTHREAD_SIGMASK(R12), R11
+	BL	(R11)
+	CBZ	R19, sigprocmask_done
+	MOVW	28(RSP), R3
+	MOVW	R3, (R19)
+	MOVW	$0, R3
+	MOVW	R3, 4(R19)
+sigprocmask_done:
+	ADD	$32, RSP
+	CBNZ	R0, sigprocmask_fail
 	RET
 linux_sigprocmask:
 	MOVD	$SYS_rt_sigprocmask, R8
 	SVC
 	CMN	$4095, R0
 	BCC	done
+sigprocmask_fail:
 	MOVD	$0, R0
 	MOVD	R0, (R0)	// crash
 done:
@@ -543,6 +615,26 @@ linux_sigaction:
 	SVC
 sigaction_done:
 	MOVW	R0, ret+32(FP)
+	RET
+
+TEXT runtime·sigactionDarwinHost(SB),NOSPLIT|NOFRAME,$0-28
+	MOVW	sig+0(FP), R0
+	MOVD	new+8(FP), R1
+	MOVD	old+16(FP), R2
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_SIGACTION(R12), R11
+	BL	(R11)
+	MOVW	R0, ret+24(FP)
+	RET
+
+TEXT runtime·pthreadSigmaskDarwinHost(SB),NOSPLIT|NOFRAME,$0-28
+	MOVW	how+0(FP), R0
+	MOVD	new+8(FP), R1
+	MOVD	old+16(FP), R2
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_PTHREAD_SIGMASK(R12), R11
+	BL	(R11)
+	MOVW	R0, ret+24(FP)
 	RET
 
 TEXT runtime·sigfwd(SB),NOSPLIT,$0-32
@@ -689,6 +781,41 @@ madvise_done:
 	MOVW	R0, ret+24(FP)
 	RET
 
+TEXT runtime·mprotect(SB),NOSPLIT|NOFRAME,$0-24
+	MOVD	addr+0(FP), R0
+	MOVD	n+8(FP), R1
+	MOVW	prot+16(FP), R2
+	MOVW	runtime·libc___hostos(SB), R10
+	CMP	$_HOSTXNU, R10
+	BNE	linux_mprotect
+	MOVD	$SYS_darwin_mprotect, R16
+	WORD	$0xd4001001
+	BCS	darwin_mprotect_err
+	MOVW	R0, ret+20(FP)
+	MOVW	$0, R11
+	MOVW	R11, errno+24(FP)
+	RET
+darwin_mprotect_err:
+	MOVW	$-1, R11
+	MOVW	R11, ret+20(FP)
+	MOVW	R0, errno+24(FP)
+	RET
+linux_mprotect:
+	MOVD	$SYS_mprotect, R8
+	SVC
+	CMN	$4095, R0
+	BCC	linux_mprotect_ok
+	NEG	R0, R0
+	MOVW	$-1, R11
+	MOVW	R11, ret+20(FP)
+	MOVW	R0, errno+24(FP)
+	RET
+linux_mprotect_ok:
+	MOVW	R0, ret+20(FP)
+	MOVW	$0, R11
+	MOVW	R11, errno+24(FP)
+	RET
+
 // int64 futex(int32 *uaddr, int32 op, int32 val,
 //	struct timespec *timeout, int32 *uaddr2, int32 val2);
 TEXT runtime·futex(SB),NOSPLIT|NOFRAME,$0
@@ -773,11 +900,50 @@ TEXT runtime·sigaltstack(SB),NOSPLIT|NOFRAME,$0
 	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_sigaltstack
-	// macOS: sigaltstack via raw syscall
-	MOVD	new+0(FP), R0
-	MOVD	old+8(FP), R1
-	MOVD	$SYS_darwin_sigaltstack, R16
-	WORD	$0xd4001001
+	// macOS: use Syslib.sigaltstack and translate stack_t layout.
+	SUB	$64, RSP
+	MOVD	new+0(FP), R19
+	MOVD	old+8(FP), R20
+	CBZ	R19, sigaltstack_no_new
+	MOVD	0(R19), R3
+	MOVD	R3, 0(RSP)	// ss_sp
+	MOVD	16(R19), R4	// ss_size
+	MOVW	8(R19), R5	// cosmo ss_flags
+	MOVW	$0, R6
+	TBZ	$1, R5, sigaltstack_new_flags_done
+	MOVW	$4, R6		// Darwin SS_DISABLE
+	CBNZ	R4, sigaltstack_new_flags_done
+	MOVD	$32768, R4	// Darwin rejects SS_DISABLE with size == 0
+sigaltstack_new_flags_done:
+	MOVD	R4, 8(RSP)	// ss_size
+	MOVW	R6, 16(RSP)	// ss_flags
+	MOVD	RSP, R0
+	B	sigaltstack_have_new
+sigaltstack_no_new:
+	MOVD	$0, R0
+sigaltstack_have_new:
+	CBZ	R20, sigaltstack_no_old
+	ADD	$32, RSP, R1
+	B	sigaltstack_call
+sigaltstack_no_old:
+	MOVD	$0, R1
+sigaltstack_call:
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_SIGALTSTACK(R12), R11
+	BL	(R11)
+	CBZ	R20, sigaltstack_restore_sp
+	MOVD	32(RSP), R3
+	MOVD	R3, 0(R20)
+	MOVD	40(RSP), R4
+	MOVD	R4, 16(R20)
+	MOVW	48(RSP), R5
+	MOVW	$0, R6
+	TBZ	$2, R5, sigaltstack_old_flags_done
+	MOVW	$2, R6		// Cosmopolitan SS_DISABLE
+sigaltstack_old_flags_done:
+	MOVW	R6, 8(R20)
+sigaltstack_restore_sp:
+	ADD	$64, RSP
 	B	sigaltstack_done
 linux_sigaltstack:
 	MOVD	new+0(FP), R0
@@ -920,6 +1086,15 @@ linux_brk:
 	SVC
 brk_done:
 	MOVD	R0, ret+0(FP)
+	RET
+
+TEXT runtime·syslib_call2_trampoline(SB),NOSPLIT,$0
+	MOVD	R0, R19		// preserve call frame pointer across the indirect call
+	MOVD	8(R0), R0	// arg 1
+	MOVD	16(R19), R1	// arg 2
+	MOVD	0(R19), R11	// fn
+	BL	(R11)
+	MOVD	R0, 24(R19)	// return value
 	RET
 
 // ARM64 doesn't use settls - TLS is set differently

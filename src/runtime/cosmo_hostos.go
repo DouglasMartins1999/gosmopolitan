@@ -68,3 +68,7 @@ const (
 // When building standalone Go binaries (CGO_ENABLED=0), the APE loader
 // sets this via register x3 before jumping to the Go entry point.
 var libc___hostos uint32
+
+// __syslib points at the Apple Silicon APE loader's Syslib table when
+// running on Darwin. Other hosts leave it nil.
+var libc___syslib uintptr

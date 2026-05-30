@@ -85,6 +85,17 @@ DATA no_lse_msg<>+0x00(SB)/64, $"This program can only run on ARM64 processors w
 GLOBL no_lse_msg<>(SB), RODATA, $64
 #endif
 
+#ifdef GOOS_cosmo
+DATA rt0_go_msg0<>+0(SB)/4, $"2\n\x00"
+GLOBL rt0_go_msg0<>(SB), RODATA, $4
+DATA rt0_go_msg1<>+0(SB)/4, $"3\n\x00"
+GLOBL rt0_go_msg1<>(SB), RODATA, $4
+DATA rt0_go_msg2<>+0(SB)/4, $"4\n\x00"
+GLOBL rt0_go_msg2<>(SB), RODATA, $4
+DATA rt0_go_msg3<>+0(SB)/4, $"5\n\x00"
+GLOBL rt0_go_msg3<>(SB), RODATA, $4
+#endif
+
 // We know for sure that Linux and FreeBSD allow to read instruction set
 // attribute registers (while some others OSes, like OpenBSD and Darwin,
 // are not). Let's be conservative and allow code reading such registers
@@ -103,7 +114,23 @@ GLOBL no_lse_msg<>(SB), RODATA, $64
 #endif
 
 TEXT runtime·rt0_go(SB),NOSPLIT|TOPFRAME,$0
+	B	runtime·rt0_go_body(SB)
+
+TEXT runtime·rt0_go_body(SB),NOSPLIT|NOFRAME,$0
 	// SP = stack; R0 = argc; R1 = argv
+
+#ifdef GOOS_cosmo
+	// Debug: prove we entered rt0_go before any global-state checks.
+	MOVD	R0, R20
+	MOVD	R1, R21
+	MOVD	$2, R0
+	MOVD	$rt0_go_msg0<>(SB), R1
+	MOVD	$2, R2
+	MOVD	$4, R16
+	WORD	$0xd4001001
+	MOVD	R20, R0
+	MOVD	R21, R1
+#endif
 
 	SUB	$32, RSP
 	MOVW	R0, 8(RSP) // argc
@@ -117,6 +144,15 @@ TEXT runtime·rt0_go(SB),NOSPLIT|TOPFRAME,$0
 	// See go.dev/issue/63630
 	MOVD	$0, R29
 
+#ifdef GOOS_cosmo
+	// Debug: prove we got past the initial stack frame setup.
+	MOVD	$2, R0
+	MOVD	$rt0_go_msg1<>(SB), R1
+	MOVD	$2, R2
+	MOVD	$4, R16
+	WORD	$0xd4001001
+#endif
+
 #ifdef TLS_darwin
 	// Initialize TLS.
 	MOVD	ZR, g // clear g, make sure it's not junk.
@@ -128,6 +164,38 @@ TEXT runtime·rt0_go(SB),NOSPLIT|TOPFRAME,$0
 	MOVD	R2, 8(RSP)              // arg1: &tlsg
 	BL	·tlsinit(SB)
 	ADD	$32, RSP
+#endif
+
+#ifdef GOOS_cosmo
+	// When a cosmo/arm64 binary runs on Darwin, the host uses a Darwin-style
+	// TLS base even though the target GOOS is not darwin. Initialize a
+	// dedicated offset for save_g/load_g on that host only.
+	MOVW	runtime·libc___hostos(SB), R3
+	CMP	$8, R3
+	BNE	cosmo_tls_done
+	MOVD	ZR, g // clear g, make sure it's not junk.
+	SUB	$32, RSP
+	WORD	$0xd53bd060
+	AND	$~7, R0
+	MOVD	R0, 16(RSP)                    // arg2: Darwin TLS base
+	MOVD	$runtime·tls_g_darwin(SB), R2
+	MOVD	R2, 8(RSP)                     // arg1: &tls_g_darwin
+	BL	·tlsinitCosmoDarwin(SB)
+	ADD	$32, RSP
+cosmo_tls_done:
+#endif
+
+#ifdef GOOS_cosmo
+	// Debug on Darwin host: prove we survived cosmo TLS init.
+	MOVW	runtime·libc___hostos(SB), R3
+	CMP	$8, R3
+	BNE	rt0_go_after_debug2
+	MOVD	$2, R0
+	MOVD	$rt0_go_msg2<>(SB), R1
+	MOVD	$2, R2
+	MOVD	$4, R16
+	WORD	$0xd4001001
+rt0_go_after_debug2:
 #endif
 
 	// create istack out of the given (operating system) stack.
@@ -158,6 +226,18 @@ TEXT runtime·rt0_go(SB),NOSPLIT|TOPFRAME,$0
 	ADD	$16, RSP
 
 nocgo:
+#ifdef GOOS_cosmo
+	// Debug on Darwin host: prove we reached post-cgo/pre-save_g.
+	MOVW	runtime·libc___hostos(SB), R3
+	CMP	$8, R3
+	BNE	rt0_go_after_debug3
+	MOVD	$2, R0
+	MOVD	$rt0_go_msg3<>(SB), R1
+	MOVD	$2, R2
+	MOVD	$4, R16
+	WORD	$0xd4001001
+rt0_go_after_debug3:
+#endif
 	BL	runtime·save_g(SB)
 	// update stackguard after _cgo_init
 	MOVD	(g_stack+stack_lo)(g), R0

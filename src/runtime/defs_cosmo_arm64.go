@@ -16,6 +16,7 @@ const (
 	_EAGAIN = 0xb
 	_ENOMEM = 0xc
 	_ENOSYS = 0x26
+	_PTHREAD_KEYS_MAX = 512
 
 	_PROT_NONE  = 0x0
 	_PROT_READ  = 0x1
@@ -159,6 +160,8 @@ type timeval struct {
 	tv_sec  int64
 	tv_usec int64
 }
+
+type pthreadkey uint64
 
 func (tv *timeval) set_usec(x int32) {
 	tv.tv_usec = int64(x)

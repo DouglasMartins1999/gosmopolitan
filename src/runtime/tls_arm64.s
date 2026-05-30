@@ -8,7 +8,26 @@
 #include "textflag.h"
 #include "tls_arm64.h"
 
+#ifdef GOOS_cosmo
+#define MRS_TPIDR_EL0_R0 WORD $0xd53bd040
+#define MRS_TPIDRRO_EL0_R0 WORD $0xd53bd060
+#define _HOSTXNU 8
+#endif
+
 TEXT runtime·load_g(SB),NOSPLIT,$0
+#ifdef GOOS_cosmo
+	MOVW	runtime·libc___hostos(SB), R1
+	CMP	$_HOSTXNU, R1
+	BNE	load_g_non_darwin
+
+	MRS_TPIDRRO_EL0_R0
+	AND	$0xfffffffffffffff8, R0
+	MOVD	runtime·tls_g_darwin(SB), R27
+	MOVD	(R0)(R27), g
+	RET
+
+load_g_non_darwin:
+#endif
 #ifndef GOOS_darwin
 #ifndef GOOS_openbsd
 #ifndef GOOS_windows
@@ -30,6 +49,19 @@ nocgo:
 	RET
 
 TEXT runtime·save_g(SB),NOSPLIT,$0
+#ifdef GOOS_cosmo
+	MOVW	runtime·libc___hostos(SB), R1
+	CMP	$_HOSTXNU, R1
+	BNE	save_g_non_darwin
+
+	MRS_TPIDRRO_EL0_R0
+	AND	$0xfffffffffffffff8, R0
+	MOVD	runtime·tls_g_darwin(SB), R27
+	MOVD	g, (R0)(R27)
+	RET
+
+save_g_non_darwin:
+#endif
 #ifndef GOOS_darwin
 #ifndef GOOS_openbsd
 #ifndef GOOS_windows
@@ -59,4 +91,9 @@ DATA runtime·tls_g+0(SB)/8, $16
 GLOBL runtime·tls_g+0(SB), NOPTR, $8
 #else
 GLOBL runtime·tls_g+0(SB), TLSBSS, $8
+#endif
+
+#ifdef GOOS_cosmo
+DATA runtime·tls_g_darwin+0(SB)/8, $0
+GLOBL runtime·tls_g_darwin+0(SB), NOPTR, $8
 #endif
