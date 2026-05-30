@@ -24,6 +24,10 @@ func noteclear(n *note) {
 }
 
 func notewakeup(n *note) {
+	if runtimeCosmoUsesDarwinSync() {
+		cosmoDarwinNotewakeup(n)
+		return
+	}
 	old := atomic.Xchg(key32(&n.key), 1)
 	if old != 0 {
 		print("notewakeup - double wakeup (", old, ")\n")
@@ -33,6 +37,10 @@ func notewakeup(n *note) {
 }
 
 func notesleep(n *note) {
+	if runtimeCosmoUsesDarwinSync() {
+		cosmoDarwinNotesleep(n)
+		return
+	}
 	gp := getg()
 	if gp != gp.m.g0 {
 		throw("notesleep not on g0")
@@ -58,6 +66,9 @@ func notesleep(n *note) {
 //go:nosplit
 //go:nowritebarrier
 func notetsleep_internal(n *note, ns int64) bool {
+	if runtimeCosmoUsesDarwinSync() {
+		return cosmoDarwinNotetsleepInternal(n, ns)
+	}
 	gp := getg()
 
 	if ns < 0 {
@@ -104,6 +115,14 @@ func notetsleep_internal(n *note, ns int64) bool {
 }
 
 func notetsleep(n *note, ns int64) bool {
+	if runtimeCosmoUsesDarwinSync() {
+		gp := getg()
+		if gp != gp.m.g0 {
+			throw("notetsleep not on g0")
+		}
+		cosmoDarwinSemacreate(gp.m)
+		return cosmoDarwinNotetsleepInternal(n, ns)
+	}
 	gp := getg()
 	if gp != gp.m.g0 && gp.m.preemptoff != "" {
 		throw("notetsleep not on g0")
@@ -115,6 +134,17 @@ func notetsleep(n *note, ns int64) bool {
 // same as runtime·notetsleep, but called on user g (not g0)
 // calls only nosplit functions between entersyscallblock/exitsyscall.
 func notetsleepg(n *note, ns int64) bool {
+	if runtimeCosmoUsesDarwinSync() {
+		gp := getg()
+		if gp == gp.m.g0 {
+			throw("notetsleepg on g0")
+		}
+		cosmoDarwinSemacreate(gp.m)
+		entersyscallblock()
+		ok := cosmoDarwinNotetsleepInternal(n, ns)
+		exitsyscall()
+		return ok
+	}
 	gp := getg()
 	if gp == gp.m.g0 {
 		throw("notetsleepg on g0")
@@ -133,10 +163,17 @@ func beforeIdle(int64, int64) (*g, bool) {
 func checkTimeouts() {}
 
 //go:nosplit
-func semacreate(mp *m) {}
+func semacreate(mp *m) {
+	if runtimeCosmoUsesDarwinSync() {
+		cosmoDarwinSemacreate(mp)
+	}
+}
 
 //go:nosplit
 func semasleep(ns int64) int32 {
+	if runtimeCosmoUsesDarwinSync() {
+		return cosmoDarwinSemasleep(ns)
+	}
 	mp := getg().m
 
 	for v := atomic.Xadd(&mp.waitsema, -1); ; v = atomic.Load(&mp.waitsema) {
@@ -156,6 +193,10 @@ func semasleep(ns int64) int32 {
 
 //go:nosplit
 func semawakeup(mp *m) {
+	if runtimeCosmoUsesDarwinSync() {
+		cosmoDarwinSemawakeup(mp)
+		return
+	}
 	v := atomic.Xadd(&mp.waitsema, 1)
 	if v == 0 {
 		futexwakeup(&mp.waitsema, 1)

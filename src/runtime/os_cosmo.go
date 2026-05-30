@@ -19,6 +19,9 @@ import (
 const sigPerThreadSyscall = _SIGRTMIN + 1
 
 type mOS struct {
+	initialized bool
+	waitsemaSema unsafe.Pointer
+
 	// profileTimer holds the ID of the POSIX interval timer for profiling CPU
 	// usage on this thread.
 	//
@@ -54,13 +57,12 @@ type mOS struct {
 //go:nosplit
 func futexsleep(addr *uint32, val uint32, ns int64) {
 	if cosmoIsDarwin() {
-		// Darwin: check if value still matches, then yield.
-		// Uses usleep to actually release CPU.
-		// The caller handles spurious wakeups.
 		if *addr != val {
 			return
 		}
-		usleep(100) // 100µs — release CPU briefly
+		// Darwin: use __ulock_wait for futex-like compare-and-sleep semantics.
+		// Timeouts are ignored for now; callers tolerate spurious wakeups.
+		ulock_wait(darwinULCompareAndWait, unsafe.Pointer(addr), val)
 		return
 	}
 	if ns < 0 {
@@ -78,7 +80,11 @@ func futexsleep(addr *uint32, val uint32, ns int64) {
 //go:nosplit
 func futexwakeup(addr *uint32, cnt uint32) {
 	if cosmoIsDarwin() {
-		// Darwin: nothing to do, futexsleep uses spinning.
+		flags := uint32(darwinULCompareAndWait)
+		if cnt != 1 {
+			flags |= darwinULWakeAll
+		}
+		ulock_wake(flags, unsafe.Pointer(addr))
 		return
 	}
 	ret := futex(unsafe.Pointer(addr), _FUTEX_WAKE_PRIVATE, cnt, nil, nil, 0)
@@ -99,6 +105,12 @@ func getCPUCount() int32 {
 		d[0] = 'U'
 		d[1] = '\n'
 		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
+	if cosmoIsDarwin() {
+		if n := cosmoDarwinCPUCount(); n > 0 {
+			return n
+		}
+		return 1
 	}
 	// Use a conservative default. On Cosmopolitan, the actual CPU count
 	// is determined at runtime based on the host OS.
@@ -178,6 +190,13 @@ func newosprocDarwin(mp *m) {
 		d[1] = '\n'
 		write1(2, unsafe.Pointer(&d[0]), 2)
 	}
+	// Like Darwin upstream, pthread-created Ms start life on an OS stack.
+	// Force mstart0 to rebuild g0's stack bounds from the live pthread stack.
+	mp.g0.stack.lo = 0
+	mp.g0.stack.hi = 0
+	mp.g0.stackguard0 = 0
+	mp.g0.stackguard1 = 0
+	mp.g0StackAccurate = false
 	ret := pthread_create_trampoline(unsafe.Pointer(mp))
 	{
 		var d [2]byte
@@ -308,6 +327,7 @@ func osinit() {
 	dbg[0] = 'O'
 	dbg[1] = '\n'
 	write1(2, unsafe.Pointer(&dbg[0]), 2)
+	cosmo.SetHostOS(cosmoHostOS())
 	numCPUStartup = getCPUCount()
 }
 
@@ -366,6 +386,10 @@ func unminit() {
 //
 //go:nowritebarrierrec
 func mdestroy(mp *m) {
+	if cosmoIsDarwin() && mp.waitsemaSema != nil {
+		dispatch_release(mp.waitsemaSema)
+		atomic.StorepNoWB(unsafe.Pointer(&mp.waitsemaSema), nil)
+	}
 }
 
 func sigreturn__sigaction()

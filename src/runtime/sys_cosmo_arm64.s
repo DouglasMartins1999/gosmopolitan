@@ -113,8 +113,14 @@
 #define SYSLIB_NANOSLEEP	32
 #define SYSLIB_PTHREAD_CREATE	72
 #define SYSLIB_PTHREAD_SIGMASK	96
+#define SYSLIB_DISPATCH_SEMAPHORE_CREATE 112
+#define SYSLIB_DISPATCH_SEMAPHORE_SIGNAL 120
+#define SYSLIB_DISPATCH_SEMAPHORE_WAIT 128
+#define SYSLIB_DISPATCH_WALLTIME 136
+#define SYSLIB_DISPATCH_RELEASE 152
 #define SYSLIB_SIGACTION	272
 #define SYSLIB_SIGALTSTACK	296
+#define SYSLIB_SYSCTLBYNAME 424
 
 
 
@@ -1117,12 +1123,14 @@ TEXT runtime·settls(SB),NOSPLIT,$0
 TEXT runtime·pthread_create_trampoline(SB),NOSPLIT|NOFRAME,$0-12
 	// Save LR (NOFRAME + BL clobbers it)
 	MOVD	R30, R19
+	// In NOFRAME functions, mp+0(FP) is addressed relative to entry SP.
+	// Load it before reserving local stack space.
+	MOVD	mp+0(FP), R3		// arg = mp (passed to thread function)
 	// Call Syslib.pthread_create(&thread, NULL, darwinThreadEntry, mp)
 	SUB	$16, RSP
 	MOVD	RSP, R0			// &thread
 	MOVD	$0, R1			// attr = NULL
 	MOVD	$runtime·darwinThreadEntry(SB), R2	// start_routine
-	MOVD	mp+0(FP), R3		// arg = mp (passed to thread function!)
 	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_PTHREAD_CREATE(R12), R11
 	BL	(R11)
@@ -1132,34 +1140,27 @@ TEXT runtime·pthread_create_trampoline(SB),NOSPLIT|NOFRAME,$0-12
 	RET
 
 // Darwin thread entry point. Called by pthread_create with M* as argument.
-// Sets up TLS (G), g register, switches to Go stack, then calls mstart.
-TEXT runtime·darwinThreadEntry(SB),NOSPLIT|NOFRAME,$0-8
-	// 1. M* is passed as the first argument (pthread convention: x0 = arg)
-	//    But Go NOFRAME adds +8 to FP, so arg is at +0(FP)
-	MOVD	arg+0(FP), R19		// R19 = M*
-	// 2. Load g0 = m->g0 (offset 0 in m struct)
-	MOVD	(R19), R20
-	// 3. Set g register (x28)
-	MOVD	R20, g
-	// 4. Write g to TLS
-	MRS	TPIDRRO_EL0, R1
-	BIC	$7, R1
-	MOVD	runtime·tls_g_darwin(SB), R2
-	ADD	R2, R1
-	MOVD	R20, (R1)
-	// 5. Switch to Go stack
-	MOVD	(g_sched+gobuf_sp)(R20), R1
-	CMP	$0, R1
-	BNE	darwinThread_have_sp
-	MOVD	8(R20), R1
-darwinThread_have_sp:
-	SUB	$16, R1
-	MOVD	R1, RSP
-	// 6. Call mstart
+// Mirror runtime·mstart_stub on darwin/arm64: the new thread is already on
+// its pthread stack, so we only need to bind g0 and transfer control to mstart.
+// Note: called with the platform C calling convention.
+TEXT runtime·darwinThreadEntry(SB),NOSPLIT,$160
+	// Save callee-save registers.
+	SAVE_R19_TO_R28(8)
+	SAVE_F8_TO_F15(88)
+
+	// R0 points to the m.
+	MOVD	m_g0(R0), g
+	BL	·save_g(SB)
+
 	BL	runtime·mstart(SB)
-	// Should not return
+
+	// Restore callee-save registers.
+	RESTORE_R19_TO_R28(8)
+	RESTORE_F8_TO_F15(88)
+
+	// Go is done with this OS thread.
 	MOVD	$0, R0
-	MOVD	R0, (R0)
+	RET
 
 // readTLSBase reads TPIDRRO_EL0 (Darwin TLS base register).
 TEXT runtime·readTLSBase(SB),NOSPLIT|NOFRAME,$0-8
@@ -1186,8 +1187,78 @@ TEXT runtime·ulock_wait(SB),NOSPLIT|NOFRAME,$0-20
 TEXT runtime·ulock_wake(SB),NOSPLIT|NOFRAME,$0-12
 	MOVW	flags+0(FP), R0
 	MOVD	addr+8(FP), R1
+	MOVD	$0, R2
 	MOVD	$0x1000020, R16	// __ulock_wake trap number
 	WORD	$0xd4001001	// SVC #0x80
+	RET
+
+TEXT runtime·dispatch_semaphore_create(SB),NOSPLIT|NOFRAME,$0-16
+	MOVD	R30, R19
+	MOVD	value+0(FP), R0
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_DISPATCH_SEMAPHORE_CREATE(R12), R11
+	BL	(R11)
+	MOVD	R19, R30
+	MOVD	R0, ret+8(FP)
+	RET
+
+TEXT runtime·dispatch_semaphore_signal(SB),NOSPLIT|NOFRAME,$0-16
+	MOVD	R30, R19
+	MOVD	sema+0(FP), R0
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_DISPATCH_SEMAPHORE_SIGNAL(R12), R11
+	BL	(R11)
+	MOVD	R19, R30
+	MOVW	R0, ret+8(FP)
+	RET
+
+TEXT runtime·dispatch_semaphore_wait(SB),NOSPLIT|NOFRAME,$0-20
+	MOVD	R30, R19
+	MOVD	sema+0(FP), R0
+	MOVD	timeout+8(FP), R1
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_DISPATCH_SEMAPHORE_WAIT(R12), R11
+	BL	(R11)
+	MOVD	R19, R30
+	MOVW	R0, ret+16(FP)
+	RET
+
+TEXT runtime·dispatch_release(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD	R30, R19
+	MOVD	sema+0(FP), R0
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_DISPATCH_RELEASE(R12), R11
+	BL	(R11)
+	MOVD	R19, R30
+	RET
+
+TEXT runtime·dispatch_walltime(SB),NOSPLIT|NOFRAME,$0-16
+	MOVD	R30, R19
+	MOVD	$0, R0
+	MOVD	delta+0(FP), R1
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_DISPATCH_WALLTIME(R12), R11
+	BL	(R11)
+	MOVD	R19, R30
+	MOVD	R0, ret+8(FP)
+	RET
+
+TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$16-16
+	MOVD	R30, 0(RSP)
+	MOVW	$4, R0
+	MOVD	R0, 8(RSP)		// size_t nout = sizeof(int32)
+	MOVD	name+0(FP), R0
+	ADD	$12, RSP, R1		// &out local
+	ADD	$8, RSP, R2		// &nout local
+	MOVD	$0, R3
+	MOVD	$0, R4
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_SYSCTLBYNAME(R12), R11
+	BL	(R11)
+	MOVD	0(RSP), R30
+	MOVW	R0, ret+8(FP)
+	MOVW	12(RSP), R1
+	MOVW	R1, out+12(FP)
 	RET
 
 // callCgoMmap/callCgoMunmap are only called when cgo is enabled.

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"cmd/internal/objabi"
 	"cmd/internal/sys"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -166,6 +167,11 @@ func (ctxt *Link) convertToAPE() {
 // - Pre-signed Mach-O loader for macOS ARM64 (optional)
 func makeAPEHeader(elfData []byte, elfEntry, elfPhoff uint64, elfPhnum uint16, arch sys.ArchFamily, loaderData []byte) []byte {
 	header := make([]byte, apeHeaderSize)
+	loaderCacheName := ".ape-go"
+	if len(loaderData) > 0 {
+		sum := sha256.Sum256(loaderData)
+		loaderCacheName = fmt.Sprintf(".ape-go-%x", sum[:8])
+	}
 
 	// Determine page size based on architecture
 	pageSize := uint64(pageSize4K)
@@ -296,8 +302,8 @@ Darwin*)
 `)
 	if len(loaderData) > 0 {
 		// Pre-signed loader embedded: extract, cache, and exec.
-		script.WriteString(`    t="${TMPDIR:-${HOME:-.}}/.ape-go"
-    [ -x "$t" ] && exec "$t" "$o" "$@"
+		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName)
+		script.WriteString(`    [ -x "$t" ] && exec "$t" "$o" "$@"
 `)
 		// We'll fill in the dd offset and count after we know where the loader is placed.
 		// Use placeholders for now.

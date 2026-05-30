@@ -12,6 +12,9 @@ const (
 	darwinSAOnStack = 0x1
 	darwinSARestart = 0x2
 	darwinSASigInfo = 0x40
+
+	darwinULCompareAndWait = 0x00000001
+	darwinULWakeAll        = 0x00000100
 )
 
 type darwinUsigactiont struct {
@@ -33,6 +36,24 @@ func ulock_wait(flags uint32, addr unsafe.Pointer, val uint32)
 
 //go:noescape
 func ulock_wake(flags uint32, addr unsafe.Pointer)
+
+//go:noescape
+func dispatch_semaphore_create(value int64) unsafe.Pointer
+
+//go:noescape
+func dispatch_semaphore_wait(sema unsafe.Pointer, timeout uintptr) int32
+
+//go:noescape
+func dispatch_semaphore_signal(sema unsafe.Pointer) int32
+
+//go:noescape
+func dispatch_release(sema unsafe.Pointer)
+
+//go:noescape
+func dispatch_walltime(delta int64) uintptr
+
+//go:noescape
+func sysctlbynameInt32DarwinHost(name *byte) (ret int32, out int32)
 
 // Darwin thread entry point (called by pthread_create).
 func darwinThreadEntry()

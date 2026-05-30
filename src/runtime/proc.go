@@ -1980,6 +1980,8 @@ func mStackIsSystemAllocated() bool {
 	switch GOOS {
 	case "aix", "darwin", "plan9", "illumos", "ios", "openbsd", "solaris", "windows":
 		return true
+	case "cosmo":
+		return runtimeCosmoIsDarwinHost()
 	}
 	return false
 }
@@ -2208,7 +2210,7 @@ found:
 	checkdead()
 	unlock(&sched.lock)
 
-	if GOOS == "darwin" || GOOS == "ios" {
+	if GOOS == "darwin" || GOOS == "ios" || runtimeCosmoIsDarwinHost() {
 		// Make sure pendingPreemptSignals is correct when an M exits.
 		// For #41702.
 		if mp.signalPending.Load() != 0 {
@@ -5393,7 +5395,7 @@ func syscall_runtime_BeforeExec() {
 
 	// On Darwin, wait for all pending preemption signals to
 	// be received. See issue #41702.
-	if GOOS == "darwin" || GOOS == "ios" {
+	if GOOS == "darwin" || GOOS == "ios" || runtimeCosmoIsDarwinHost() {
 		for pendingPreemptSignals.Load() > 0 {
 			osyield()
 		}

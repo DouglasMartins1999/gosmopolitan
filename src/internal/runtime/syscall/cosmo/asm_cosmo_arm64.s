@@ -27,6 +27,7 @@ TEXT ·Syscall6(SB),NOSPLIT,$0-80
 	NEG	R0, R0
 	MOVD	R0, errno+72(FP)
 	RET
+
 ok:
 	MOVD	R0, r1+56(FP)
 	MOVD	R1, r2+64(FP)

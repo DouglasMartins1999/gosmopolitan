@@ -16,6 +16,8 @@ import (
 	"unsafe"
 )
 
+const _HOSTXNU = 8
+
 // Pull in entersyscall/exitsyscall for Syscall/Syscall6.
 
 //go:linkname runtime_entersyscall runtime.entersyscall
@@ -37,6 +39,18 @@ func RawSyscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 //go:norace
 //go:linkname RawSyscall6
 func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
+	if cosmo.HostOS()&_HOSTXNU != 0 {
+		switch trap {
+		case SYS_READ, SYS_WRITE, SYS_CLOSE:
+			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
+			return
+		case SYS_OPENAT:
+			if int(a1) == _AT_FDCWD {
+				r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
+				return
+			}
+		}
+	}
 	var errno uintptr
 	r1, r2, errno = cosmo.Syscall6(trap, a1, a2, a3, a4, a5, a6)
 	err = Errno(errno)
@@ -64,6 +78,8 @@ func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) 
 }
 
 func rawSyscallNoError(trap, a1, a2, a3 uintptr) (r1, r2 uintptr)
+
+func rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno)
 
 /*
  * Wrapped
@@ -545,4 +561,3 @@ func (sa *SockaddrNetlink) sockaddr() (unsafe.Pointer, _Socklen, error) {
 	sa.raw.Groups = sa.Groups
 	return unsafe.Pointer(&sa.raw), SizeofSockaddrNetlink, nil
 }
-

@@ -40,6 +40,19 @@ func cosmoIsDarwin() bool {
 }
 
 //go:nosplit
+func runtimeCosmoIsDarwinHost() bool {
+	return cosmoIsDarwin()
+}
+
+// CosmoHostOS exposes the effective Cosmopolitan host OS to low-level
+// packages that can't import runtime directly.
+//
+//go:nosplit
+func CosmoHostOS() uint32 {
+	return cosmoHostOS()
+}
+
+//go:nosplit
 func cosmoIsFreeBSD() bool {
 	return cosmoHostOS()&_HOSTFREEBSD != 0
 }

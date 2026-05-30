@@ -8,9 +8,19 @@
 // on Cosmopolitan Libc.
 package cosmo
 
-import (
-	"unsafe"
-)
+import "unsafe"
+
+var hostOS uint32
+
+//go:nosplit
+func SetHostOS(v uint32) {
+	hostOS = v
+}
+
+//go:nosplit
+func HostOS() uint32 {
+	return hostOS
+}
 
 // Syscall6 calls system call number 'num' with arguments a1-6.
 func Syscall6(num, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr)
