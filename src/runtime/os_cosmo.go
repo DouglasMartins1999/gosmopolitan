@@ -53,6 +53,16 @@ type mOS struct {
 //
 //go:nosplit
 func futexsleep(addr *uint32, val uint32, ns int64) {
+	if cosmoIsDarwin() {
+		// Darwin: check if value still matches, then yield.
+		// Uses usleep to actually release CPU.
+		// The caller handles spurious wakeups.
+		if *addr != val {
+			return
+		}
+		usleep(100) // 100µs — release CPU briefly
+		return
+	}
 	if ns < 0 {
 		futex(unsafe.Pointer(addr), _FUTEX_WAIT_PRIVATE, val, nil, nil, 0)
 		return
@@ -67,6 +77,10 @@ func futexsleep(addr *uint32, val uint32, ns int64) {
 //
 //go:nosplit
 func futexwakeup(addr *uint32, cnt uint32) {
+	if cosmoIsDarwin() {
+		// Darwin: nothing to do, futexsleep uses spinning.
+		return
+	}
 	ret := futex(unsafe.Pointer(addr), _FUTEX_WAKE_PRIVATE, cnt, nil, nil, 0)
 	if ret >= 0 {
 		return
@@ -122,6 +136,10 @@ func clone(flags int32, stk, mp, gp, fn unsafe.Pointer) int32
 //
 //go:nowritebarrier
 func newosproc(mp *m) {
+	if cosmoIsDarwin() {
+		newosprocDarwin(mp)
+		return
+	}
 	stk := unsafe.Pointer(mp.g0.stack.hi)
 	if false {
 		print("newosproc stk=", stk, " m=", mp, " g=", mp.g0, " clone=", abi.FuncPCABI0(clone), " id=", mp.id, " ostk=", &mp, "\n")
@@ -146,6 +164,30 @@ func newosproc(mp *m) {
 			println("runtime: may need to increase max user processes (ulimit -u)")
 		}
 		throw("newosproc")
+	}
+}
+
+// newosprocDarwin creates a new OS thread on Darwin using pthread_create
+// from the Syslib table. This is the Darwin equivalent of clone().
+//
+//go:nowritebarrier
+func newosprocDarwin(mp *m) {
+	{
+		var d [2]byte
+		d[0] = 'n'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
+	ret := pthread_create_trampoline(unsafe.Pointer(mp))
+	{
+		var d [2]byte
+		d[0] = 'v'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
+	if ret != 0 {
+		print("runtime: pthread_create failed with ", ret, "\n")
+		throw("newosprocDarwin")
 	}
 }
 
@@ -447,6 +489,30 @@ func (c *sigctxt) fixsigcode(sig uint32) {
 //go:nosplit
 func sysSigaction(sig uint32, new, old *sigactiont) {
 	if cosmoIsDarwin() {
+		// Translate Linux signal numbers to Darwin signal numbers.
+		// Most signals match, but 17-20 differ:
+		//   Linux: 17=SIGCHLD, 18=SIGPWR(?), 19=SIGSTOP, 20=SIGTSTP
+		//   Darwin: 17=SIGSTOP, 18=SIGTSTP, 19=SIGCONT, 20=SIGCHLD
+		// Linux realtime signals (>= 32) don't exist on Darwin.
+		dsig := sig
+		switch sig {
+		case 17:
+			dsig = 20 // Linux SIGCHLD → Darwin SIGCHLD
+		case 18:
+			dsig = 17 // → Darwin SIGSTOP (uncatchable, but harmless to query)
+		case 19:
+			dsig = 18 // Linux SIGSTOP → Darwin SIGTSTP
+		case 20:
+			dsig = 19 // Linux SIGTSTP → Darwin SIGCONT
+		default:
+			if sig >= 32 {
+				// Linux realtime signals — no Darwin equivalent.
+				if old != nil {
+					*old = sigactiont{}
+				}
+				return
+			}
+		}
 		var dnew, dold darwinUsigactiont
 		var pnew, pold *darwinUsigactiont
 		if new != nil {
@@ -456,7 +522,8 @@ func sysSigaction(sig uint32, new, old *sigactiont) {
 		if old != nil {
 			pold = &dold
 		}
-		if sigactionDarwinHost(sig, pnew, pold) != 0 {
+		ret := sigactionDarwinHost(dsig, pnew, pold)
+		if ret != 0 {
 			if sig != 32 && sig != 33 && sig != 64 {
 				systemstack(func() {
 					throw("sigaction failed")

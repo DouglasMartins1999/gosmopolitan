@@ -85,6 +85,7 @@ func syslib_call2_trampoline()
 
 var pthreadKeyCreateName = []byte("pthread_key_create\x00")
 var pthreadSetspecificName = []byte("pthread_setspecific\x00")
+var cosmoTLSKey pthreadkey
 var tlsDebugA = [2]byte{'A', '\n'}
 var tlsDebugB = [2]byte{'B', '\n'}
 var tlsDebugC = [2]byte{'C', '\n'}
@@ -134,6 +135,7 @@ func tlsinitCosmoDarwin(tlsg *uintptr, tlsbase *[_PTHREAD_KEYS_MAX]uintptr) {
 		tlsDebugMark(&tlsDebugE)
 		abort()
 	}
+	cosmoTLSKey = k
 
 	const magic = 0xc476c475c47957
 	if int32(syslibCall2(pthreadSetspecific, uintptr(k), magic)) != 0 {

@@ -111,6 +111,7 @@
 // Offsets within the Apple Silicon loader Syslib table.
 #define SYSLIB_CLOCK_GETTIME	24
 #define SYSLIB_NANOSLEEP	32
+#define SYSLIB_PTHREAD_CREATE	72
 #define SYSLIB_PTHREAD_SIGMASK	96
 #define SYSLIB_SIGACTION	272
 #define SYSLIB_SIGALTSTACK	296
@@ -618,22 +619,26 @@ sigaction_done:
 	RET
 
 TEXT runtime·sigactionDarwinHost(SB),NOSPLIT|NOFRAME,$0-28
+	MOVD	R30, R19		// save LR in callee-saved reg
 	MOVW	sig+0(FP), R0
 	MOVD	new+8(FP), R1
 	MOVD	old+16(FP), R2
 	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_SIGACTION(R12), R11
 	BL	(R11)
+	MOVD	R19, R30		// restore LR
 	MOVW	R0, ret+24(FP)
 	RET
 
 TEXT runtime·pthreadSigmaskDarwinHost(SB),NOSPLIT|NOFRAME,$0-28
+	MOVD	R30, R19		// save LR in callee-saved reg
 	MOVW	how+0(FP), R0
 	MOVD	new+8(FP), R1
 	MOVD	old+16(FP), R2
 	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_PTHREAD_SIGMASK(R12), R11
 	BL	(R11)
+	MOVD	R19, R30		// restore LR
 	MOVW	R0, ret+24(FP)
 	RET
 
@@ -901,9 +906,12 @@ TEXT runtime·sigaltstack(SB),NOSPLIT|NOFRAME,$0
 	CMP	$_HOSTXNU, R10
 	BNE	linux_sigaltstack
 	// macOS: use Syslib.sigaltstack and translate stack_t layout.
-	SUB	$64, RSP
+	// Read arguments before SUB (NOFRAME means FP-relative refs use SP+8).
 	MOVD	new+0(FP), R19
 	MOVD	old+8(FP), R20
+	SUB	$80, RSP
+	MOVD	R30, 64(RSP)	// save LR
+	MOVD	R20, 72(RSP)	// save x20 (callee-saved, but Syslib may clobber)
 	CBZ	R19, sigaltstack_no_new
 	MOVD	0(R19), R3
 	MOVD	R3, 0(RSP)	// ss_sp
@@ -931,6 +939,8 @@ sigaltstack_call:
 	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_SIGALTSTACK(R12), R11
 	BL	(R11)
+	MOVD	72(RSP), R20	// restore x20 (may have been clobbered by C)
+	MOVD	64(RSP), R30	// restore LR (clobbered by BL)
 	CBZ	R20, sigaltstack_restore_sp
 	MOVD	32(RSP), R3
 	MOVD	R3, 0(R20)
@@ -943,7 +953,7 @@ sigaltstack_call:
 sigaltstack_old_flags_done:
 	MOVW	R6, 8(R20)
 sigaltstack_restore_sp:
-	ADD	$64, RSP
+	ADD	$80, RSP
 	B	sigaltstack_done
 linux_sigaltstack:
 	MOVD	new+0(FP), R0
@@ -1099,6 +1109,85 @@ TEXT runtime·syslib_call2_trampoline(SB),NOSPLIT,$0
 
 // ARM64 doesn't use settls - TLS is set differently
 TEXT runtime·settls(SB),NOSPLIT,$0
+	RET
+
+// Darwin pthread_create wrapper for newosproc.
+// func pthread_create_trampoline(mp unsafe.Pointer) int32
+// Calls Syslib.pthread_create with darwinThreadEntry as the thread function.
+TEXT runtime·pthread_create_trampoline(SB),NOSPLIT|NOFRAME,$0-12
+	// Save LR (NOFRAME + BL clobbers it)
+	MOVD	R30, R19
+	// Call Syslib.pthread_create(&thread, NULL, darwinThreadEntry, mp)
+	SUB	$16, RSP
+	MOVD	RSP, R0			// &thread
+	MOVD	$0, R1			// attr = NULL
+	MOVD	$runtime·darwinThreadEntry(SB), R2	// start_routine
+	MOVD	mp+0(FP), R3		// arg = mp (passed to thread function!)
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_PTHREAD_CREATE(R12), R11
+	BL	(R11)
+	ADD	$16, RSP
+	MOVD	R19, R30		// restore LR
+	MOVW	R0, ret+8(FP)
+	RET
+
+// Darwin thread entry point. Called by pthread_create with M* as argument.
+// Sets up TLS (G), g register, switches to Go stack, then calls mstart.
+TEXT runtime·darwinThreadEntry(SB),NOSPLIT|NOFRAME,$0-8
+	// 1. M* is passed as the first argument (pthread convention: x0 = arg)
+	//    But Go NOFRAME adds +8 to FP, so arg is at +0(FP)
+	MOVD	arg+0(FP), R19		// R19 = M*
+	// 2. Load g0 = m->g0 (offset 0 in m struct)
+	MOVD	(R19), R20
+	// 3. Set g register (x28)
+	MOVD	R20, g
+	// 4. Write g to TLS
+	MRS	TPIDRRO_EL0, R1
+	BIC	$7, R1
+	MOVD	runtime·tls_g_darwin(SB), R2
+	ADD	R2, R1
+	MOVD	R20, (R1)
+	// 5. Switch to Go stack
+	MOVD	(g_sched+gobuf_sp)(R20), R1
+	CMP	$0, R1
+	BNE	darwinThread_have_sp
+	MOVD	8(R20), R1
+darwinThread_have_sp:
+	SUB	$16, R1
+	MOVD	R1, RSP
+	// 6. Call mstart
+	BL	runtime·mstart(SB)
+	// Should not return
+	MOVD	$0, R0
+	MOVD	R0, (R0)
+
+// readTLSBase reads TPIDRRO_EL0 (Darwin TLS base register).
+TEXT runtime·readTLSBase(SB),NOSPLIT|NOFRAME,$0-8
+	MRS	TPIDRRO_EL0, R0
+	BIC	$7, R0		// clear low bits (tag)
+	MOVD	R0, ret+0(FP)
+	RET
+
+// readTLSGDarwinOffset returns the TLS offset for g (tls_g_darwin).
+TEXT runtime·readTLSGDarwinOffset(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD	runtime·tls_g_darwin(SB), R0
+	MOVD	R0, ret+0(FP)
+	RET
+
+TEXT runtime·ulock_wait(SB),NOSPLIT|NOFRAME,$0-20
+	MOVW	flags+0(FP), R0
+	MOVD	addr+8(FP), R1
+	MOVW	val+16(FP), R2	// expected value at *addr
+	MOVD	$0, R3		// timeout = 0 (wait forever)
+	MOVD	$0x100001F, R16	// __ulock_wait trap number
+	WORD	$0xd4001001	// SVC #0x80
+	RET
+
+TEXT runtime·ulock_wake(SB),NOSPLIT|NOFRAME,$0-12
+	MOVW	flags+0(FP), R0
+	MOVD	addr+8(FP), R1
+	MOVD	$0x1000020, R16	// __ulock_wake trap number
+	WORD	$0xd4001001	// SVC #0x80
 	RET
 
 // callCgoMmap/callCgoMunmap are only called when cgo is enabled.

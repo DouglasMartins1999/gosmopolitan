@@ -147,6 +147,12 @@ var initSigmask sigset
 
 // The main goroutine.
 func main() {
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'B'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	mp := getg().m
 
 	// Racectx of m0->g0 is used only as the parent of the main goroutine.
@@ -171,9 +177,33 @@ func main() {
 	mainStarted = true
 
 	if haveSysmon {
+		if GOOS == "cosmo" {
+			var d [2]byte
+			d[0] = 'b'
+			d[1] = '\n'
+			write1(2, unsafe.Pointer(&d[0]), 2)
+		}
 		systemstack(func() {
+			if GOOS == "cosmo" {
+				var d [2]byte
+				d[0] = 't'
+				d[1] = '\n'
+				write1(2, unsafe.Pointer(&d[0]), 2)
+			}
 			newm(sysmon, nil, -1)
+			if GOOS == "cosmo" {
+				var d [2]byte
+				d[0] = 'u'
+				d[1] = '\n'
+				write1(2, unsafe.Pointer(&d[0]), 2)
+			}
 		})
+	}
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'x'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
 	}
 
 	// Lock the main goroutine onto this, the main OS thread,
@@ -183,6 +213,12 @@ func main() {
 	// by calling runtime.LockOSThread during initialization
 	// to preserve the lock.
 	lockOSThread()
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'X'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 
 	if mp != &m0 {
 		throw("runtime.main not on m0")
@@ -201,6 +237,12 @@ func main() {
 	}
 
 	doInit(runtime_inittasks) // Must be before defer.
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'a'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 
 	// Defer unlock so that runtime.Goexit during init does the unlock too.
 	needUnlock := true
@@ -212,8 +254,26 @@ func main() {
 
 	gcenable()
 	defaultGOMAXPROCSUpdateEnable() // don't STW before runtime initialized.
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'c'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'd'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	main_init_done = make(chan bool)
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'e'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	if iscgo {
 		if _cgo_pthread_key_created == nil {
 			throw("_cgo_pthread_key_created missing")

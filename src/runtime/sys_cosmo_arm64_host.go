@@ -26,6 +26,22 @@ func pthreadSigmaskDarwinHost(how int32, new, old *uint32) int32
 //go:noescape
 func sigactionDarwinHost(sig uint32, new, old *darwinUsigactiont) int32
 
+// Darwin __ulock_wait / __ulock_wake (Mach traps for futex-like semantics).
+//
+//go:noescape
+func ulock_wait(flags uint32, addr unsafe.Pointer, val uint32)
+
+//go:noescape
+func ulock_wake(flags uint32, addr unsafe.Pointer)
+
+// Darwin thread entry point (called by pthread_create).
+func darwinThreadEntry()
+
+// Darwin pthread_create wrapper for newosproc.
+//
+//go:noescape
+func pthread_create_trampoline(mp unsafe.Pointer) int32
+
 //go:nosplit
 func cosmoSigactionToDarwin(dst *darwinUsigactiont, src *sigactiont) {
 	*(*uintptr)(unsafe.Pointer(&dst.__sigaction_u[0])) = src.sa_handler
