@@ -100,12 +100,6 @@ func futexwakeup(addr *uint32, cnt uint32) {
 }
 
 func getCPUCount() int32 {
-	{
-		var d [2]byte
-		d[0] = 'U'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	if cosmoIsDarwin() {
 		if n := cosmoDarwinCPUCount(); n > 0 {
 			return n
@@ -184,12 +178,6 @@ func newosproc(mp *m) {
 //
 //go:nowritebarrier
 func newosprocDarwin(mp *m) {
-	{
-		var d [2]byte
-		d[0] = 'n'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	// Like Darwin upstream, pthread-created Ms start life on an OS stack.
 	// Force mstart0 to rebuild g0's stack bounds from the live pthread stack.
 	mp.g0.stack.lo = 0
@@ -198,12 +186,6 @@ func newosprocDarwin(mp *m) {
 	mp.g0.stackguard1 = 0
 	mp.g0StackAccurate = false
 	ret := pthread_create_trampoline(unsafe.Pointer(mp))
-	{
-		var d [2]byte
-		d[0] = 'v'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	if ret != 0 {
 		print("runtime: pthread_create failed with ", ret, "\n")
 		throw("newosprocDarwin")
@@ -244,12 +226,6 @@ func mincore(addr unsafe.Pointer, n uintptr, dst *byte) int32
 var auxvreadbuf [128]uintptr
 
 func sysargs(argc int32, argv **byte) {
-	{
-		var d [2]byte
-		d[0] = 'S'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	n := argc + 1
 
 	// skip over argv, envp to get to auxv
@@ -323,10 +299,6 @@ func sysauxv(auxv []uintptr) (pairs int) {
 
 //go:nosplit
 func osinit() {
-	var dbg [2]byte
-	dbg[0] = 'O'
-	dbg[1] = '\n'
-	write1(2, unsafe.Pointer(&dbg[0]), 2)
 	cosmo.SetHostOS(cosmoHostOS())
 	numCPUStartup = getCPUCount()
 }
@@ -409,10 +381,6 @@ func rtsigprocmask(how int32, new, old *sigset, size int32)
 //go:nowritebarrierrec
 func sigprocmask(how int32, new, old *sigset) {
 	if cosmoIsDarwin() {
-		var dbg [2]byte
-		dbg[0] = 'k'
-		dbg[1] = '\n'
-		write1(2, unsafe.Pointer(&dbg[0]), 2)
 		var dnew, dold uint32
 		var pnew, pold *uint32
 		if new != nil {
@@ -427,14 +395,10 @@ func sigprocmask(how int32, new, old *sigset) {
 				throw("pthread_sigmask failed")
 			})
 		}
-		dbg[0] = 'l'
-		write1(2, unsafe.Pointer(&dbg[0]), 2)
 		if old != nil {
 			(*old)[0] = dold
 			(*old)[1] = 0
 		}
-		dbg[0] = 'r'
-		write1(2, unsafe.Pointer(&dbg[0]), 2)
 		return
 	}
 	rtsigprocmask(how, new, old, int32(unsafe.Sizeof(*new)))
@@ -514,8 +478,8 @@ func (c *sigctxt) fixsigcode(sig uint32) {
 func sysSigaction(sig uint32, new, old *sigactiont) {
 	if cosmoIsDarwin() {
 		// Translate Linux signal numbers to Darwin signal numbers.
-		// Most signals match, but 17-20 differ:
-		//   Linux: 17=SIGCHLD, 18=SIGPWR(?), 19=SIGSTOP, 20=SIGTSTP
+		// Most signals 1-16 match. Signals 17-20 differ:
+		//   Linux: 17=SIGCHLD, 18=SIGPWR/SIGSTKFLT, 19=SIGSTOP, 20=SIGTSTP
 		//   Darwin: 17=SIGSTOP, 18=SIGTSTP, 19=SIGCONT, 20=SIGCHLD
 		// Linux realtime signals (>= 32) don't exist on Darwin.
 		dsig := sig
@@ -523,11 +487,16 @@ func sysSigaction(sig uint32, new, old *sigactiont) {
 		case 17:
 			dsig = 20 // Linux SIGCHLD → Darwin SIGCHLD
 		case 18:
-			dsig = 17 // → Darwin SIGSTOP (uncatchable, but harmless to query)
+			// Linux SIGPWR/SIGSTKFLT — no Darwin equivalent.
+			// Silently succeed (common Go runtime behavior for unused signals).
+			if old != nil {
+				*old = sigactiont{}
+			}
+			return
 		case 19:
-			dsig = 18 // Linux SIGSTOP → Darwin SIGTSTP
+			dsig = 17 // Linux SIGSTOP → Darwin SIGSTOP
 		case 20:
-			dsig = 19 // Linux SIGTSTP → Darwin SIGCONT
+			dsig = 18 // Linux SIGTSTP → Darwin SIGTSTP
 		default:
 			if sig >= 32 {
 				// Linux realtime signals — no Darwin equivalent.

@@ -104,14 +104,37 @@
 #define SYS_darwin_thread_selfid	286
 #define SYS_darwin_sched_yield	281
 #define SYS_darwin_faccessat		336
+#define SYS_darwin_setitimer	83
+#define SYS_darwin_mincore		78
 
 // Host OS values (from libc/dce.h)
-#define _HOSTXNU 8
+// Host OS bit flags — must match runtime/cosmo_hostos.go and cosmo.HOSTXNU.
+#define _HOSTXNU		8
 
 // Offsets within the Apple Silicon loader Syslib table.
+// See ape/ape-m1.c struct Syslib for the canonical field layout.
+// Each function pointer is 8 bytes on arm64.
+//
+//   Offset  Field
+//   ------  -----
+//   24      clock_gettime
+//   32      nanosleep
+//   72      pthread_create
+//   80      pthread_exit
+//   88      pthread_kill
+//   96      pthread_sigmask
+//   112     dispatch_semaphore_create
+//   120     dispatch_semaphore_signal
+//   128     dispatch_semaphore_wait
+//   136     dispatch_walltime
+//   152     dispatch_release
+//   272     sigaction
+//   296     sigaltstack
+//   424     sysctlbyname
 #define SYSLIB_CLOCK_GETTIME	24
 #define SYSLIB_NANOSLEEP	32
 #define SYSLIB_PTHREAD_CREATE	72
+#define SYSLIB_PTHREAD_KILL	88
 #define SYSLIB_PTHREAD_SIGMASK	96
 #define SYSLIB_DISPATCH_SEMAPHORE_CREATE 112
 #define SYSLIB_DISPATCH_SEMAPHORE_SIGNAL 120
@@ -138,10 +161,13 @@ TEXT runtime·isDarwin(SB),NOSPLIT|NOFRAME,$0
 
 TEXT runtime·exit(SB),NOSPLIT|NOFRAME,$0-4
 	MOVW	code+0(FP), R0
-	// Force macOS path for testing
-	MOVD	$1, R16		// SYS_exit
+	MOVW	runtime·libc___hostos(SB), R10
+	CMP	$_HOSTXNU, R10
+	BNE	linux_exit
+	MOVD	$SYS_darwin_exit, R16
 	WORD	$0xd4001001	// SVC #0x80
-	// Should never reach here
+	RET
+linux_exit:
 	MOVD	$SYS_exit_group, R8
 	SVC
 	RET
@@ -373,10 +399,23 @@ linux_raise:
 	RET
 
 TEXT runtime·raiseproc(SB),NOSPLIT|NOFRAME,$0
+	MOVW	sig+0(FP), R19	// save signal
+	MOVW	runtime·libc___hostos(SB), R10
+	CMP	$_HOSTXNU, R10
+	BNE	linux_raiseproc
+	// macOS: kill(getpid(), sig) via raw syscalls
+	MOVD	$SYS_darwin_getpid, R16
+	WORD	$0xd4001001
+	MOVW	R0, R0		// pid
+	MOVW	R19, R1		// sig
+	MOVD	$SYS_darwin_kill, R16
+	WORD	$0xd4001001
+	RET
+linux_raiseproc:
 	MOVD	$SYS_getpid, R8
 	SVC
 	MOVW	R0, R0		// arg 1 pid
-	MOVW	sig+0(FP), R1	// arg 2
+	MOVW	R19, R1		// arg 2
 	MOVD	$SYS_kill, R8
 	SVC
 	RET
@@ -397,6 +436,17 @@ linux_getpid:
 	RET
 
 TEXT ·tgkill(SB),NOSPLIT,$0-24
+	MOVW	runtime·libc___hostos(SB), R10
+	CMP	$_HOSTXNU, R10
+	BNE	linux_tgkill
+	// macOS: use pthread_kill(tid, sig)
+	MOVD	tid+8(FP), R0
+	MOVW	sig+16(FP), R1
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_PTHREAD_KILL(R12), R11
+	BL	(R11)
+	RET
+linux_tgkill:
 	MOVD	tgid+0(FP), R0
 	MOVD	tid+8(FP), R1
 	MOVD	sig+16(FP), R2
@@ -408,6 +458,13 @@ TEXT runtime·setitimer(SB),NOSPLIT|NOFRAME,$0-24
 	MOVW	mode+0(FP), R0
 	MOVD	new+8(FP), R1
 	MOVD	old+16(FP), R2
+	MOVW	runtime·libc___hostos(SB), R10
+	CMP	$_HOSTXNU, R10
+	BNE	linux_setitimer
+	MOVD	$SYS_darwin_setitimer, R16
+	WORD	$0xd4001001
+	RET
+linux_setitimer:
 	MOVD	$SYS_setitimer, R8
 	SVC
 	RET
@@ -416,6 +473,14 @@ TEXT runtime·mincore(SB),NOSPLIT|NOFRAME,$0-28
 	MOVD	addr+0(FP), R0
 	MOVD	n+8(FP), R1
 	MOVD	dst+16(FP), R2
+	MOVW	runtime·libc___hostos(SB), R10
+	CMP	$_HOSTXNU, R10
+	BNE	linux_mincore
+	MOVD	$SYS_darwin_mincore, R16
+	WORD	$0xd4001001
+	MOVW	R0, ret+24(FP)
+	RET
+linux_mincore:
 	MOVD	$SYS_mincore, R8
 	SVC
 	MOVW	R0, ret+24(FP)
@@ -513,14 +578,6 @@ noswitch:
 	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_nanotime
-	// Debug: write "N\n" to stderr to confirm nanotime1 reached
-	MOVD	R0, R19		// save R0
-	MOVD	$2, R0		// fd = stderr
-	MOVD	$nanotime_msg(SB), R1
-	MOVD	$2, R2
-	MOVD	$4, R16
-	WORD	$0xd4001001
-	MOVD	R19, R0		// restore R0
 	// macOS: clock_gettime via loader Syslib
 	MOVW	$CLOCK_MONOTONIC, R0
 	MOVD	RSP, R1
@@ -529,8 +586,6 @@ noswitch:
 	BL	(R11)
 	B	nanotime_done
 
-DATA	nanotime_msg+0(SB)/4, $"N\n\x00"
-GLOBL	nanotime_msg(SB), NOPTR, $4
 linux_nanotime:
 	// Use syscall directly
 	MOVW	$CLOCK_MONOTONIC, R0
@@ -701,14 +756,6 @@ TEXT runtime·sysMmap(SB),NOSPLIT|NOFRAME,$0
 	MOVD	$197, R16	// SYS_darwin_mmap
 	WORD	$0xd4001001	// SVC #0x80
 	BCS	mmap_macos_err	// carry set = error
-	// Debug: write "m\n" to stderr
-	MOVD	R0, R19
-	MOVD	$2, R0
-	MOVD	$mmap_msg(SB), R1
-	MOVD	$2, R2
-	MOVD	$4, R16
-	WORD	$0xd4001001
-	MOVD	R19, R0
 	MOVD	R0, p+32(FP)
 	MOVD	$0, R10
 	MOVD	R10, err+40(FP)
@@ -718,9 +765,6 @@ mmap_macos_err:
 	MOVD	R10, p+32(FP)
 	MOVD	R0, err+40(FP)	// R0 = errno (positive)
 	RET
-
-DATA	mmap_msg+0(SB)/4, $"m\n\x00"
-GLOBL	mmap_msg(SB), NOPTR, $4
 
 linux_mmap:
 	MOVD	addr+0(FP), R0
@@ -991,14 +1035,7 @@ TEXT runtime·sched_getaffinity(SB),NOSPLIT|NOFRAME,$0
 	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_sched_getaffinity
-	// Debug: write "F\n" to stderr
-	MOVD	$2, R0
-	MOVD	$affinity_msg(SB), R1
-	MOVD	$2, R2
-	MOVD	$4, R16
-	WORD	$0xd4001001
-	// macOS: not available, return all CPUs
-	// Fill buffer with 0xFF to indicate all CPUs available
+	// macOS: sched_getaffinity not available, fill buffer with 0xFF
 	MOVD	buf+16(FP), R0
 	MOVD	len+8(FP), R1
 	MOVW	$0xFF, R2
@@ -1012,9 +1049,6 @@ affinity_loop:
 affinity_done:
 	MOVD	R1, ret+24(FP)
 	RET
-
-DATA	affinity_msg+0(SB)/4, $"F\n\x00"
-GLOBL	affinity_msg(SB), NOPTR, $4
 
 linux_sched_getaffinity:
 	MOVD	pid+0(FP), R0

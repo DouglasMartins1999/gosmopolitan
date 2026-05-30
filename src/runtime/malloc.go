@@ -403,12 +403,6 @@ func nextHeapRandBits(bits int) uintptr {
 }
 
 func mallocinit() {
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'M'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	if gc.SizeClassToSize[tinySizeClass] != maxTinySize {
 		throw("bad TinySizeClass")
 	}

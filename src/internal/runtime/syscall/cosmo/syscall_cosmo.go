@@ -10,6 +10,11 @@ package cosmo
 
 import "unsafe"
 
+// Host OS bit flags — must match runtime/cosmo_hostos.go.
+const (
+	HOSTXNU = 8
+)
+
 var hostOS uint32
 
 //go:nosplit

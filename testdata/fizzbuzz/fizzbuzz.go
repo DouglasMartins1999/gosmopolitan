@@ -20,7 +20,6 @@ func fizzbuzz(n int) string {
 }
 
 func main() {
-	os.Stderr.WriteString("FZ\n")
 	if len(os.Args) != 3 {
 		fmt.Fprintf(os.Stderr, "Usage: %s <num1> <num2>\n", os.Args[0])
 		os.Exit(1)

@@ -29,12 +29,6 @@ type ticksType struct {
 //
 // Must not run concurrently with ticksPerSecond.
 func (t *ticksType) init() {
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'T'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	lock(&ticks.lock)
 	t.startTime = nanotime()
 	t.startTicks = cputicks()

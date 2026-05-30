@@ -147,12 +147,6 @@ var initSigmask sigset
 
 // The main goroutine.
 func main() {
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'B'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	mp := getg().m
 
 	// Racectx of m0->g0 is used only as the parent of the main goroutine.
@@ -177,33 +171,9 @@ func main() {
 	mainStarted = true
 
 	if haveSysmon {
-		if GOOS == "cosmo" {
-			var d [2]byte
-			d[0] = 'b'
-			d[1] = '\n'
-			write1(2, unsafe.Pointer(&d[0]), 2)
-		}
 		systemstack(func() {
-			if GOOS == "cosmo" {
-				var d [2]byte
-				d[0] = 't'
-				d[1] = '\n'
-				write1(2, unsafe.Pointer(&d[0]), 2)
-			}
 			newm(sysmon, nil, -1)
-			if GOOS == "cosmo" {
-				var d [2]byte
-				d[0] = 'u'
-				d[1] = '\n'
-				write1(2, unsafe.Pointer(&d[0]), 2)
-			}
 		})
-	}
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'x'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
 	}
 
 	// Lock the main goroutine onto this, the main OS thread,
@@ -213,12 +183,6 @@ func main() {
 	// by calling runtime.LockOSThread during initialization
 	// to preserve the lock.
 	lockOSThread()
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'X'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 
 	if mp != &m0 {
 		throw("runtime.main not on m0")
@@ -237,12 +201,6 @@ func main() {
 	}
 
 	doInit(runtime_inittasks) // Must be before defer.
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'a'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 
 	// Defer unlock so that runtime.Goexit during init does the unlock too.
 	needUnlock := true
@@ -254,26 +212,8 @@ func main() {
 
 	gcenable()
 	defaultGOMAXPROCSUpdateEnable() // don't STW before runtime initialized.
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'c'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'd'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	main_init_done = make(chan bool)
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'e'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	if iscgo {
 		if _cgo_pthread_key_created == nil {
 			throw("_cgo_pthread_key_created missing")
@@ -851,12 +791,6 @@ func cpuinit(env string) {
 //
 // Returns nil, false if OS doesn't provide env vars early in the init sequence.
 func getGodebugEarly() (string, bool) {
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'G'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	const prefix = "GODEBUG="
 	var env string
 	switch GOOS {
@@ -895,12 +829,6 @@ func getGodebugEarly() (string, bool) {
 //
 // The new G calls runtime·main.
 func schedinit() {
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'D'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	lockInit(&sched.lock, lockRankSched)
 	lockInit(&sched.sysmonlock, lockRankSysmon)
 	lockInit(&sched.deferlock, lockRankDefer)
@@ -947,69 +875,21 @@ func schedinit() {
 	stackinit()
 	randinit() // must run before mallocinit, alginit, mcommoninit
 	mallocinit()
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'E'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	cpuinit(godebug) // must run before alginit
 	alginit()        // maps, hash, rand must not be used before this call
 	mcommoninit(gp.m, -1)
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'I'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	modulesinit()   // provides activeModules
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'Q'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	typelinksinit() // uses maps, activeModules
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'R'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	itabsinit()     // uses activeModules
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'V'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	stkobjinit()    // must run before GC starts
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'X'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 
 	sigsave(&gp.m.sigmask)
 	initSigmask = gp.m.sigmask
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'Y'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 
 	goargs()
 	goenvs()
 	secure()
 	checkfds()
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'Z'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	if !parsedGodebug {
 		// Some platforms, e.g., Windows, didn't make env vars available "early",
 		// so try again now.
@@ -1017,12 +897,6 @@ func schedinit() {
 	}
 	finishDebugVarsSetup()
 	gcinit()
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'J'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 
 	// Allocate stack space that can be used when crashing due to bad stack
 	// conditions, e.g. morestack on g0.
@@ -1062,22 +936,10 @@ func schedinit() {
 	if procresize(procs) != nil {
 		throw("unknown runnable goroutine during bootstrap")
 	}
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'P'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 	unlock(&sched.lock)
 
 	// World is effectively started now, as P's can run.
 	worldStarted()
-	if GOOS == "cosmo" {
-		var d [2]byte
-		d[0] = 'W'
-		d[1] = '\n'
-		write1(2, unsafe.Pointer(&d[0]), 2)
-	}
 
 	if buildVersion == "" {
 		// Condition should never trigger. This code just serves

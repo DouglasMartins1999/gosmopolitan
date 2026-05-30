@@ -11,6 +11,7 @@
 #ifdef GOOS_cosmo
 #define MRS_TPIDR_EL0_R0 WORD $0xd53bd040
 #define MRS_TPIDRRO_EL0_R0 WORD $0xd53bd060
+// Host OS bit flags — must match runtime/cosmo_hostos.go and cosmo.HOSTXNU.
 #define _HOSTXNU 8
 #endif
 
