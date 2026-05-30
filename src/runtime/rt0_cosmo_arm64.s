@@ -7,6 +7,8 @@
 #include "textflag.h"
 
 TEXT _rt0_arm64_cosmo(SB),NOSPLIT|NOFRAME,$0
+	// Save host OS from x3 (set by APE loader)
+	MOVW	R3, runtime·libc___hostos(SB)
 	MOVD	0(RSP), R0	// argc
 	ADD	$8, RSP, R1	// argv
 	BL	main(SB)

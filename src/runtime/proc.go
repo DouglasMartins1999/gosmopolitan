@@ -791,6 +791,12 @@ func cpuinit(env string) {
 //
 // Returns nil, false if OS doesn't provide env vars early in the init sequence.
 func getGodebugEarly() (string, bool) {
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'G'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	const prefix = "GODEBUG="
 	var env string
 	switch GOOS {
@@ -829,6 +835,12 @@ func getGodebugEarly() (string, bool) {
 //
 // The new G calls runtime·main.
 func schedinit() {
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'D'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	lockInit(&sched.lock, lockRankSched)
 	lockInit(&sched.sysmonlock, lockRankSysmon)
 	lockInit(&sched.deferlock, lockRankDefer)

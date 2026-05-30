@@ -65,6 +65,12 @@ func argv_index(argv **byte, i int32) *byte {
 }
 
 func args(c int32, v **byte) {
+	if GOOS == "cosmo" {
+		var dbg [2]byte
+		dbg[0] = 'A'
+		dbg[1] = '\n'
+		write1(2, unsafe.Pointer(&dbg[0]), 2)
+	}
 	argc = c
 	argv = v
 	sysargs(c, v)
@@ -289,6 +295,12 @@ func check() {
 
 	if !checkASM() {
 		throw("assembly checks failed")
+	}
+	if GOOS == "cosmo" {
+		var d [2]byte
+		d[0] = 'C'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
 	}
 }
 

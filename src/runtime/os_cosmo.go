@@ -80,6 +80,12 @@ func futexwakeup(addr *uint32, cnt uint32) {
 }
 
 func getCPUCount() int32 {
+	{
+		var d [2]byte
+		d[0] = 'U'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	// Use a conservative default. On Cosmopolitan, the actual CPU count
 	// is determined at runtime based on the host OS.
 	const maxCPUs = 64 * 1024
@@ -177,6 +183,12 @@ func mincore(addr unsafe.Pointer, n uintptr, dst *byte) int32
 var auxvreadbuf [128]uintptr
 
 func sysargs(argc int32, argv **byte) {
+	{
+		var d [2]byte
+		d[0] = 'S'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	n := argc + 1
 
 	// skip over argv, envp to get to auxv
@@ -248,7 +260,12 @@ func sysauxv(auxv []uintptr) (pairs int) {
 	return i / 2
 }
 
+//go:nosplit
 func osinit() {
+	var dbg [2]byte
+	dbg[0] = 'O'
+	dbg[1] = '\n'
+	write1(2, unsafe.Pointer(&dbg[0]), 2)
 	numCPUStartup = getCPUCount()
 }
 

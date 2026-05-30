@@ -21,6 +21,12 @@ const (
 //
 //go:nosplit
 func sysAllocOS(n uintptr, vmaName string) unsafe.Pointer {
+	{
+		var d [2]byte
+		d[0] = 'L'
+		d[1] = '\n'
+		write1(2, unsafe.Pointer(&d[0]), 2)
+	}
 	p, err := mmap(nil, n, _PROT_READ|_PROT_WRITE, _MAP_ANON|_MAP_PRIVATE, -1, 0)
 	if err != 0 {
 		if err == _EACCES {

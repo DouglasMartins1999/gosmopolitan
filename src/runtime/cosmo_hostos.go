@@ -6,8 +6,6 @@
 
 package runtime
 
-import "unsafe"
-
 // Cosmopolitan Libc sets __hostos at startup to indicate which
 // operating system the binary is actually running on.
 //
@@ -23,8 +21,7 @@ import "unsafe"
 
 //go:nosplit
 func cosmoHostOS() uint32 {
-	// __hostos is a global int set by Cosmopolitan at startup.
-	return *(*uint32)(unsafe.Pointer(&libc___hostos))
+	return libc___hostos
 }
 
 //go:nosplit
@@ -67,5 +64,7 @@ const (
 	_HOSTNETBSD  = 64
 )
 
-//go:linkname libc___hostos __hostos
+// __hostos is a global int set by Cosmopolitan at startup.
+// When building standalone Go binaries (CGO_ENABLED=0), the APE loader
+// sets this via register x3 before jumping to the Go entry point.
 var libc___hostos uint32

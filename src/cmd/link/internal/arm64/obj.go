@@ -104,7 +104,13 @@ func archinit(ctxt *ld.Link) {
 			*ld.FlagRound = 0x10000
 		}
 		if *ld.FlagTextAddr == -1 {
-			*ld.FlagTextAddr = ld.Rnd(0x10000, *ld.FlagRound) + int64(ld.HEADR)
+			if ctxt.HeadType == objabi.Hcosmo {
+				// macOS ARM64 requires MAP_FIXED addresses above ~4.25GB.
+				// Use 0x110000000 (4.25GB) as base to ensure compatibility.
+				*ld.FlagTextAddr = ld.Rnd(0x110000000, *ld.FlagRound) + int64(ld.HEADR)
+			} else {
+				*ld.FlagTextAddr = ld.Rnd(0x10000, *ld.FlagRound) + int64(ld.HEADR)
+			}
 		}
 
 	case objabi.Hdarwin: /* apple MACH */

@@ -11,6 +11,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 )
 
 // APE (Actually Portable Executable) format implementation
@@ -59,6 +61,21 @@ const (
 	machoProtExec    = 0x4
 )
 
+// findAPEM1Loader looks for the pre-signed macOS ARM64 APE loader
+// (ape-m1.gz) in the Go toolchain's bin directory.
+func findAPEM1Loader() []byte {
+	goroot := runtime.GOROOT()
+	if goroot == "" {
+		return nil
+	}
+	loaderPath := filepath.Join(goroot, "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-m1.gz")
+	data, err := os.ReadFile(loaderPath)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
 // convertToAPE converts an ELF binary to Actually Portable Executable format.
 func (ctxt *Link) convertToAPE() {
 	if ctxt.HeadType != objabi.Hcosmo {
@@ -86,6 +103,14 @@ func (ctxt *Link) convertToAPE() {
 	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
 	elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
 
+	// Try to load the pre-signed macOS ARM64 loader (ape-m1.gz).
+	// This allows APE binaries to run on Apple Silicon without
+	// requiring the user to install the ape loader externally.
+	var loaderData []byte
+	if ctxt.Arch.Family == sys.ARM64 {
+		loaderData = findAPEM1Loader()
+	}
+
 	// Create the APE file
 	apeFile, err := os.Create(outfile)
 	if err != nil {
@@ -94,10 +119,26 @@ func (ctxt *Link) convertToAPE() {
 	defer apeFile.Close()
 
 	// Build the APE header with embedded formats
-	header := makeAPEHeader(elfData, elfEntry, elfPhoff, elfPhnum, ctxt.Arch.Family)
+	header := makeAPEHeader(elfData, elfEntry, elfPhoff, elfPhnum, ctxt.Arch.Family, loaderData)
 
 	if _, err := apeFile.Write(header); err != nil {
 		Exitf("cannot write APE header: %v", err)
+	}
+
+	// Patch p_offset values in the ELF payload.
+	// The APE format prepends apeHeaderSize bytes before the ELF data,
+	// so the APE loader (which reads p_offset as file-absolute) needs
+	// p_offset += apeHeaderSize for PT_LOAD segments.
+	phdrBase := int(elfPhoff)
+	phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+	for i := 0; i < int(elfPhnum); i++ {
+		phoff := phdrBase + i*phentsize
+		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
+		if pType == 1 { // PT_LOAD
+			offField := phoff + 8 // p_offset field
+			old := binary.LittleEndian.Uint64(elfData[offField : offField+8])
+			binary.LittleEndian.PutUint64(elfData[offField:offField+8], old+uint64(apeHeaderSize))
+		}
 	}
 
 	// Write the ELF payload at the expected offset
@@ -116,7 +157,8 @@ func (ctxt *Link) convertToAPE() {
 // - MZ/PE header for Windows
 // - Shell script with printf-encoded ELF header for Linux/BSD
 // - Mach-O header and dd command for macOS x86-64
-func makeAPEHeader(elfData []byte, elfEntry, elfPhoff uint64, elfPhnum uint16, arch sys.ArchFamily) []byte {
+// - Pre-signed Mach-O loader for macOS ARM64 (optional)
+func makeAPEHeader(elfData []byte, elfEntry, elfPhoff uint64, elfPhnum uint16, arch sys.ArchFamily, loaderData []byte) []byte {
 	header := make([]byte, apeHeaderSize)
 
 	// Determine page size based on architecture
@@ -128,14 +170,30 @@ func makeAPEHeader(elfData []byte, elfEntry, elfPhoff uint64, elfPhnum uint16, a
 	// ELF payload starts after the APE header
 	elfOffset := uint64(apeHeaderSize)
 
-	// Calculate the actual entry point in the APE file
-	// The ELF entry point is relative to the ELF load address
-	// We need to adjust for the APE header offset
+	// Entry point (used for Mach-O header on x86-64)
 	apeEntry := elfEntry
+
+	// Create adjusted program headers with p_offset shifted by elfOffset.
+	// The ape-m1.c loader reads p_offset from the file directly, so we need
+	// p_offset to point to the correct location in the APE file (after the header).
+	phentsize := binary.LittleEndian.Uint16(elfData[54:56])
+	adjustedPhdrs := makeAdjustedProgramHeaders(elfData, elfPhoff, elfPhnum, phentsize, elfOffset)
 
 	// Create the modified ELF header that points into the APE file
 	// This header will be encoded as octal in a printf statement
 	embeddedElf := makeEmbeddedElfHeader(elfData, elfOffset, pageSize, arch)
+
+	// The ape-m1.c loader parses the printf-encoded ELF header into a local buffer
+	// and reads program headers as (char *)&ehdr + e_phoff. So e_phoff must be
+	// relative to the in-memory header, not a file offset.
+	// Place adjusted program headers right after the 64-byte ELF header in the
+	// printf-encoded data, and set e_phoff = 64.
+	binary.LittleEndian.PutUint64(embeddedElf[32:], 64) // e_phoff = sizeof(Elf64_Ehdr)
+
+	// Concatenate ELF header + adjusted program headers for printf encoding
+	embeddedElfWithPhdrs := make([]byte, len(embeddedElf)+len(adjustedPhdrs))
+	copy(embeddedElfWithPhdrs, embeddedElf)
+	copy(embeddedElfWithPhdrs[len(embeddedElf):], adjustedPhdrs)
 
 	// Create Mach-O header for macOS x86-64
 	var machoHeader []byte
@@ -204,15 +262,13 @@ func makeAPEHeader(elfData []byte, elfEntry, elfPhoff uint64, elfPhnum uint16, a
 	// Printf statement for the embedded ELF header (per spec)
 	// The printf must exist for APE interpreters to parse, but we redirect
 	// stdout to /dev/null when running as a shell script to avoid garbage output
+	// Always use fixed-width \NNN octal encoding so the encoded size is constant.
+	// We encode embeddedElfWithPhdrs (ELF header + adjusted program headers).
+	// The loader parses them from a memory buffer, with e_phoff=64 pointing
+	// to the program headers right after the ELF header.
 	script.WriteString("printf '")
-	for _, b := range embeddedElf {
-		if b == '\'' {
-			script.WriteString("'\\''")
-		} else if b >= 0x20 && b < 0x7f && b != '\\' {
-			script.WriteByte(b)
-		} else {
-			fmt.Fprintf(&script, "\\%03o", b)
-		}
+	for _, b := range embeddedElfWithPhdrs {
+		fmt.Fprintf(&script, "\\%03o", b)
 	}
 	script.WriteString("' >/dev/null 2>&1\n")
 
@@ -246,9 +302,25 @@ Darwin*)
     if command -v ape >/dev/null 2>&1; then
       exec ape "$o" "$@"
     fi
-    echo 'APE: Install APE loader: https://justine.lol/ape.html' >&2
+`)
+	if len(loaderData) > 0 {
+		// Pre-signed loader embedded: extract, cache, and exec.
+		script.WriteString(`    t="${TMPDIR:-${HOME:-.}}/.ape-go"
+    [ -x "$t" ] && exec "$t" "$o" "$@"
+`)
+		// We'll fill in the dd offset and count after we know where the loader is placed.
+		// Use placeholders for now.
+		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaderData))
+		script.WriteString(`    chmod 755 "$t.$$" || exit
+    mv -f "$t.$$" "$t" || exit
+    exec "$t" "$o" "$@"
+`)
+	} else {
+		script.WriteString(`    echo 'APE: Install APE loader: https://justine.lol/ape.html' >&2
     exit 1
-    ;;
+`)
+	}
+	script.WriteString(`    ;;
   esac
   ;;
 FreeBSD*|OpenBSD*|NetBSD*)
@@ -272,6 +344,50 @@ exit 1
 	}
 	copy(header[scriptOffset:], scriptBytes)
 
+	// Place the compressed loader right after the script
+	loaderOffset := 0
+	if len(loaderData) > 0 {
+		loaderOffset = scriptOffset + len(scriptBytes)
+		// Align to 8 bytes
+		loaderOffset = (loaderOffset + 7) &^ 7
+		if loaderOffset+len(loaderData) > apeHeaderSize {
+			Exitf("APE loader too large to fit in header: %d bytes", len(loaderData))
+		}
+		copy(header[loaderOffset:], loaderData)
+
+		// Replace the LOADER_OFFSET placeholder in the script
+		placeholder := []byte("LOADER_OFFSET")
+		offsetStr := []byte(fmt.Sprintf("%d", loaderOffset))
+		// Find and replace in the header (script is already copied there)
+		for i := scriptOffset; i < scriptOffset+len(scriptBytes)-len(placeholder); i++ {
+			if bytes.Equal(header[i:i+len(placeholder)], placeholder) {
+				// Replace with the actual offset (pad with spaces to maintain script length)
+				copy(header[i:], offsetStr)
+				for j := len(offsetStr); j < len(placeholder); j++ {
+					header[i+len(offsetStr)+j-len(offsetStr)] = ' '
+				}
+				break
+			}
+		}
+	}
+
+	// Place adjusted program headers (with p_offset += elfOffset) after the loader.
+	// NOTE: We no longer place them separately in the APE header. They are embedded
+	// right after the ELF header in the printf-encoded data (see embeddedElfWithPhdrs).
+	// The loader reads them from (char *)&ehdr + e_phoff where e_phoff=64.
+
+	// Re-encode the embeddedElfWithPhdrs into the header buffer.
+	// The printf statement is at a known fixed offset.
+	// Layout: "__APE__\n" (8) + "printf '" (8) = 16 bytes before data.
+	printfDataOffset := scriptOffset + 16
+	for i, b := range embeddedElfWithPhdrs {
+		off := printfDataOffset + i*4
+		header[off] = '\\'
+		header[off+1] = '0' + byte(b>>6)
+		header[off+2] = '0' + byte((b>>3)&7)
+		header[off+3] = '0' + byte(b&7)
+	}
+
 	// === PE Header at offset 0x80 ===
 	// Required for Windows support
 	writePEHeader(header, arch)
@@ -288,15 +404,50 @@ exit 1
 	}
 
 	// Pad remainder with newlines (safe for shell parsing)
-	// Start after the script ends
+	// Start after the script ends, but skip the loader area if present
 	scriptEnd := scriptOffset + len(scriptBytes)
-	for i := scriptEnd; i < apeHeaderSize; i++ {
+	padEnd := apeHeaderSize
+	if loaderOffset > 0 && loaderOffset+len(loaderData) > scriptEnd {
+		padEnd = loaderOffset
+	}
+	for i := scriptEnd; i < padEnd; i++ {
 		if header[i] == 0 {
 			header[i] = '\n'
 		}
 	}
+	// Pad after the loader with newlines
+	if loaderOffset > 0 {
+		loaderEnd := loaderOffset + len(loaderData)
+		for i := loaderEnd; i < apeHeaderSize; i++ {
+			if header[i] == 0 {
+				header[i] = '\n'
+			}
+		}
+	}
 
 	return header
+}
+
+// makeAdjustedProgramHeaders creates a copy of the ELF program headers
+// with p_offset values adjusted by adding elfOffset. This is needed because
+// the ape-m1.c loader reads p_offset directly from the file, and the APE
+// format prepends a header before the ELF data.
+func makeAdjustedProgramHeaders(elfData []byte, phoff uint64, phnum uint16, phentsize uint16, elfOffset uint64) []byte {
+	adjusted := make([]byte, int(phnum)*int(phentsize))
+	for i := uint16(0); i < phnum; i++ {
+		srcOff := int(phoff) + int(i)*int(phentsize)
+		dstOff := int(i) * int(phentsize)
+		copy(adjusted[dstOff:dstOff+int(phentsize)], elfData[srcOff:srcOff+int(phentsize)])
+
+		// Only adjust p_offset for PT_LOAD segments
+		pType := binary.LittleEndian.Uint32(adjusted[dstOff : dstOff+4])
+		if pType == 1 { // PT_LOAD
+			off := dstOff + 8 // p_offset is at offset 8 in the program header
+			oldOffset := binary.LittleEndian.Uint64(adjusted[off : off+8])
+			binary.LittleEndian.PutUint64(adjusted[off:off+8], oldOffset+elfOffset)
+		}
+	}
+	return adjusted
 }
 
 // makeEmbeddedElfHeader creates an ELF header for embedding in the APE printf statement.

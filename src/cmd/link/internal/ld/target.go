@@ -141,6 +141,11 @@ func (t *Target) IsLinux() bool {
 	return t.HeadType == objabi.Hlinux
 }
 
+func (t *Target) IsCosmo() bool {
+	t.mustSetHeadType()
+	return t.HeadType == objabi.Hcosmo
+}
+
 func (t *Target) IsDarwin() bool {
 	t.mustSetHeadType()
 	return t.HeadType == objabi.Hdarwin
