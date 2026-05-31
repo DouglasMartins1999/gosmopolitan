@@ -321,7 +321,27 @@ func Wait4(pid int, wstatus *WaitStatus, options int, rusage *Rusage) (wpid int,
 	return
 }
 
-//sys	Mkdirat(dirfd int, path string, mode uint32) (err error)
+// Mkdirat handles Darwin mkdir (no mkdirat) when dirfd == AT_FDCWD.
+func Mkdirat(dirfd int, path string, mode uint32) (err error) {
+	var _p0 *byte
+	_p0, err = BytePtrFromString(path)
+	if err != nil {
+		return
+	}
+	if _cosmo_hostOS&cosmo.HOSTXNU != 0 && dirfd == _AT_FDCWD {
+		// Darwin mkdir(path, mode) — different arg order from Linux mkdirat(dirfd, path, mode).
+		_, _, e1 := cosmo.RawSyscallDarwin(132, uintptr(unsafe.Pointer(_p0)), uintptr(mode), 0, 0, 0, 0)
+		if e1 != 0 {
+			err = Errno(e1)
+		}
+		return
+	}
+	_, _, e1 := Syscall6(SYS_MKDIRAT, uintptr(dirfd), uintptr(unsafe.Pointer(_p0)), uintptr(mode), 0, 0, 0)
+	if e1 != 0 {
+		err = e1
+	}
+	return
+}
 //sys	Mknodat(dirfd int, path string, mode uint32, dev int) (err error)
 //sys	Fchownat(dirfd int, path string, uid int, gid int, flags int) (err error)
 //sys	Renameat(olddirfd int, oldpath string, newdirfd int, newpath string) (err error)

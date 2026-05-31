@@ -81,6 +81,30 @@ TEXT ·DarwinSyscallTableAddr(SB),NOSPLIT,$0-8
 	MOVD	R0, ret+0(FP)
 	RET
 
+// func RawSyscallDarwin(num, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr)
+// Calls a Darwin syscall directly (SVC #0x80) without translation.
+// Used for syscalls where argument order differs between Linux and Darwin.
+TEXT ·RawSyscallDarwin(SB),NOSPLIT,$0-80
+	MOVD	num+0(FP), R16
+	MOVD	a1+8(FP), R0
+	MOVD	a2+16(FP), R1
+	MOVD	a3+24(FP), R2
+	MOVD	a4+32(FP), R3
+	MOVD	a5+40(FP), R4
+	MOVD	a6+48(FP), R5
+	WORD	$0xd4001001
+	BCS	raw_darwin_err
+	MOVD	R0, r1+56(FP)
+	MOVD	R1, r2+64(FP)
+	MOVD	ZR, errno+72(FP)
+	RET
+raw_darwin_err:
+	MOVD	$-1, R4
+	MOVD	R4, r1+56(FP)
+	MOVD	ZR, r2+64(FP)
+	MOVD	R0, errno+72(FP)
+	RET
+
 // Darwin syscall number lookup table, indexed by Linux arm64 syscall number.
 // Each entry is a 32-bit Darwin syscall number. 0 means ENOSYS.
 // Layout: darwin_syscall_table[linux_nr] = darwin_nr
@@ -152,7 +176,7 @@ DATA darwin_syscall_table+0x0dc(SB)/4, $0		// 55 FCHOWNAT→(no direct equiv)
 DATA darwin_syscall_table+0x0e0(SB)/4, $5		// 56 OPENAT→open(5)
 DATA darwin_syscall_table+0x0e4(SB)/4, $6		// 57 CLOSE→close(6)
 DATA darwin_syscall_table+0x0e8(SB)/4, $0		// 58
-DATA darwin_syscall_table+0x0ec(SB)/4, $0		// 59
+DATA darwin_syscall_table+0x0ec(SB)/4, $42		// 59 PIPE2→pipe(42) [no pipe2 on Darwin]
 DATA darwin_syscall_table+0x0f0(SB)/4, $0		// 60
 DATA darwin_syscall_table+0x0f4(SB)/4, $0		// 61 GETDENTS64→(special)
 DATA darwin_syscall_table+0x0f8(SB)/4, $199		// 62 LSEEK→lseek(199)

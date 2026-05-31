@@ -48,6 +48,11 @@ func Syscall6(num, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr)
 // Only available on arm64. Used by the syscall package for rawSyscallNoError.
 func DarwinSyscallTableAddr() uintptr
 
+// RawSyscallDarwin calls a Darwin syscall directly (SVC #0x80) without
+// Linux→Darwin number translation. Used for syscalls where argument
+// order differs between Linux and Darwin (e.g., mkdirat→mkdir).
+func RawSyscallDarwin(num, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr)
+
 func EpollCreate1(flags int32) (fd int32, errno uintptr) {
 	r1, _, e := Syscall6(SYS_EPOLL_CREATE1, uintptr(flags), 0, 0, 0, 0, 0)
 	return int32(r1), e
