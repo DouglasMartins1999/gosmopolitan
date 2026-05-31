@@ -39,6 +39,7 @@ darwin_err:
 	MOVD	$-1, R4
 	MOVD	R4, r1+56(FP)
 	MOVD	ZR, r2+64(FP)
+	BL	darwin_errno_to_cosmo<>(SB)
 	MOVD	R0, errno+72(FP)
 	RET
 
@@ -102,7 +103,74 @@ raw_darwin_err:
 	MOVD	$-1, R4
 	MOVD	R4, r1+56(FP)
 	MOVD	ZR, r2+64(FP)
+	BL	darwin_errno_to_cosmo<>(SB)
 	MOVD	R0, errno+72(FP)
+	RET
+
+// Translate Darwin/XNU errno values to Cosmopolitan/Linux errno values.
+// Input/output in R0.
+TEXT darwin_errno_to_cosmo<>(SB),NOSPLIT|NOFRAME,$0
+	CMP	$35, R0		// EAGAIN / EWOULDBLOCK
+	BEQ	darwin_errno_eagain
+	CMP	$36, R0		// EINPROGRESS
+	BEQ	darwin_errno_einprogress
+	CMP	$37, R0		// EALREADY
+	BEQ	darwin_errno_ealready
+	CMP	$43, R0		// EPROTONOSUPPORT
+	BEQ	darwin_errno_eprotonosupport
+	CMP	$45, R0		// EOPNOTSUPP
+	BEQ	darwin_errno_eopnotsupp
+	CMP	$48, R0		// EADDRINUSE
+	BEQ	darwin_errno_eaddrinuse
+	CMP	$49, R0		// EADDRNOTAVAIL
+	BEQ	darwin_errno_eaddrnotavail
+	CMP	$54, R0		// ECONNRESET
+	BEQ	darwin_errno_econnreset
+	CMP	$56, R0		// EISCONN
+	BEQ	darwin_errno_eisconn
+	CMP	$57, R0		// ENOTCONN
+	BEQ	darwin_errno_enotconn
+	CMP	$60, R0		// ETIMEDOUT
+	BEQ	darwin_errno_etimedout
+	CMP	$61, R0		// ECONNREFUSED
+	BEQ	darwin_errno_econnrefused
+	RET
+
+darwin_errno_eagain:
+	MOVD	$11, R0		// EAGAIN
+	RET
+darwin_errno_einprogress:
+	MOVD	$115, R0
+	RET
+darwin_errno_ealready:
+	MOVD	$114, R0
+	RET
+darwin_errno_eprotonosupport:
+	MOVD	$93, R0
+	RET
+darwin_errno_eopnotsupp:
+	MOVD	$95, R0
+	RET
+darwin_errno_eaddrinuse:
+	MOVD	$98, R0
+	RET
+darwin_errno_eaddrnotavail:
+	MOVD	$99, R0
+	RET
+darwin_errno_econnreset:
+	MOVD	$104, R0
+	RET
+darwin_errno_eisconn:
+	MOVD	$106, R0
+	RET
+darwin_errno_enotconn:
+	MOVD	$107, R0
+	RET
+darwin_errno_etimedout:
+	MOVD	$110, R0
+	RET
+darwin_errno_econnrefused:
+	MOVD	$111, R0
 	RET
 
 // Darwin syscall number lookup table, indexed by Linux arm64 syscall number.
@@ -132,7 +200,7 @@ DATA darwin_syscall_table+0x03c(SB)/4, $0		// 15
 
 // Linux 0x10-0x1f
 DATA darwin_syscall_table+0x040(SB)/4, $0		// 16
-DATA darwin_syscall_table+0x044(SB)/4, $20		// 17 GETCWD→getcwd(20) — NOT standard, special handling needed
+DATA darwin_syscall_table+0x044(SB)/4, $0		// 17 GETCWD→(special)
 DATA darwin_syscall_table+0x048(SB)/4, $0		// 18
 DATA darwin_syscall_table+0x04c(SB)/4, $0		// 19
 DATA darwin_syscall_table+0x050(SB)/4, $0		// 20
@@ -151,11 +219,11 @@ DATA darwin_syscall_table+0x07c(SB)/4, $0		// 31
 // Linux 0x20-0x2f
 DATA darwin_syscall_table+0x080(SB)/4, $0		// 32
 DATA darwin_syscall_table+0x084(SB)/4, $14		// 33 MKNODAT→mknod(14)
-DATA darwin_syscall_table+0x088(SB)/4, $132		// 34 MKDIRAT→mkdir(132)
-DATA darwin_syscall_table+0x08c(SB)/4, $10		// 35 UNLINKAT→unlink(10)
-DATA darwin_syscall_table+0x090(SB)/4, $57		// 36 SYMLINKAT→symlink(57)
-DATA darwin_syscall_table+0x094(SB)/4, $9		// 37 LINKAT→link(9)
-DATA darwin_syscall_table+0x098(SB)/4, $128		// 38 RENAMEAT→rename(128)
+DATA darwin_syscall_table+0x088(SB)/4, $475		// 34 MKDIRAT→mkdirat(475)
+DATA darwin_syscall_table+0x08c(SB)/4, $472		// 35 UNLINKAT→unlinkat(472)
+DATA darwin_syscall_table+0x090(SB)/4, $474		// 36 SYMLINKAT→symlinkat(474)
+DATA darwin_syscall_table+0x094(SB)/4, $471		// 37 LINKAT→linkat(471)
+DATA darwin_syscall_table+0x098(SB)/4, $465		// 38 RENAMEAT→renameat(465)
 DATA darwin_syscall_table+0x09c(SB)/4, $0		// 39
 DATA darwin_syscall_table+0x0a0(SB)/4, $0		// 40
 DATA darwin_syscall_table+0x0a4(SB)/4, $0		// 41
@@ -173,7 +241,7 @@ DATA darwin_syscall_table+0x0d0(SB)/4, $52		// 52 FCHMOD→fchmod(52)
 DATA darwin_syscall_table+0x0d4(SB)/4, $0		// 53 FCHMODAT→(no direct equiv)
 DATA darwin_syscall_table+0x0d8(SB)/4, $53		// 54 FCHOWN→fchown(53)
 DATA darwin_syscall_table+0x0dc(SB)/4, $0		// 55 FCHOWNAT→(no direct equiv)
-DATA darwin_syscall_table+0x0e0(SB)/4, $5		// 56 OPENAT→open(5)
+DATA darwin_syscall_table+0x0e0(SB)/4, $463		// 56 OPENAT→openat(463)
 DATA darwin_syscall_table+0x0e4(SB)/4, $6		// 57 CLOSE→close(6)
 DATA darwin_syscall_table+0x0e8(SB)/4, $0		// 58
 DATA darwin_syscall_table+0x0ec(SB)/4, $42		// 59 PIPE2→pipe(42) [no pipe2 on Darwin]
@@ -188,14 +256,14 @@ DATA darwin_syscall_table+0x10c(SB)/4, $153		// 67 PREAD64→pread(153)
 DATA darwin_syscall_table+0x110(SB)/4, $154		// 68 PWRITE64→pwrite(154)
 DATA darwin_syscall_table+0x114(SB)/4, $0		// 69
 DATA darwin_syscall_table+0x118(SB)/4, $0		// 70
-DATA darwin_syscall_table+0x11c(SB)/4, $187		// 71 SENDFILE→sendfile(187)
+DATA darwin_syscall_table+0x11c(SB)/4, $0		// 71 SENDFILE→(special)
 DATA darwin_syscall_table+0x120(SB)/4, $0		// 72
 DATA darwin_syscall_table+0x124(SB)/4, $0		// 73
 DATA darwin_syscall_table+0x128(SB)/4, $0		// 74
 DATA darwin_syscall_table+0x12c(SB)/4, $0		// 75
 DATA darwin_syscall_table+0x130(SB)/4, $0		// 76
 DATA darwin_syscall_table+0x134(SB)/4, $0		// 77
-DATA darwin_syscall_table+0x138(SB)/4, $0		// 78 READLINKAT→(special)
+DATA darwin_syscall_table+0x138(SB)/4, $473		// 78 READLINKAT→readlinkat(473)
 DATA darwin_syscall_table+0x13c(SB)/4, $337		// 79 NEWFSTATAT→fstatat(337)
 DATA darwin_syscall_table+0x140(SB)/4, $338		// 80 FSTAT→fstat(338)
 DATA darwin_syscall_table+0x144(SB)/4, $36		// 81 SYNC→sync(36)

@@ -10,6 +10,7 @@
 package net
 
 import (
+	"internal/poll"
 	"os"
 	"syscall"
 )
@@ -17,6 +18,23 @@ import (
 // Wrapper around the socket system call that marks the returned file
 // descriptor as nonblocking and close-on-exec.
 func sysSocket(family, sotype, proto int) (int, error) {
+	if syscall.CosmoDarwinHost() {
+		// Darwin hosts don't accept Linux/Cosmo SOCK_* flag bits in socket(2).
+		syscall.ForkLock.RLock()
+		s, err := socketFunc(family, sotype, proto)
+		if err == nil {
+			syscall.CloseOnExec(s)
+		}
+		syscall.ForkLock.RUnlock()
+		if err != nil {
+			return -1, os.NewSyscallError("socket", err)
+		}
+		if err = syscall.SetNonblock(s, true); err != nil {
+			poll.CloseFunc(s)
+			return -1, os.NewSyscallError("setnonblock", err)
+		}
+		return s, nil
+	}
 	s, err := socketFunc(family, sotype|syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, proto)
 	if err != nil {
 		return -1, os.NewSyscallError("socket", err)

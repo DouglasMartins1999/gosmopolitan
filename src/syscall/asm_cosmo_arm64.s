@@ -14,8 +14,9 @@
 
 #define SYS_READ_DARWIN 3
 #define SYS_WRITE_DARWIN 4
-#define SYS_OPEN_DARWIN 5
 #define SYS_CLOSE_DARWIN 6
+#define SYS_OPENAT_DARWIN 463
+#define DARWIN_AT_FDCWD -2
 
 // func rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno)
 // Fast-path for the 4 most common syscalls. Called from RawSyscall6 when hostOS=XNU.
@@ -56,11 +57,16 @@ darwin_close:
 darwin_openat:
 	MOVD	a1+8(FP), R9
 	CMP	$AT_FDCWD, R9
-	BNE	darwin_enosys
-	MOVD	a2+16(FP), R0
-	MOVD	a3+24(FP), R1
-	MOVD	a4+32(FP), R2
-	MOVD	$SYS_OPEN_DARWIN, R16
+	BNE	darwin_openat_dirfd_ok
+	MOVD	$DARWIN_AT_FDCWD, R0
+	B	darwin_openat_dirfd_set
+darwin_openat_dirfd_ok:
+	MOVD	R9, R0
+darwin_openat_dirfd_set:
+	MOVD	a2+16(FP), R1
+	MOVD	a3+24(FP), R2
+	MOVD	a4+32(FP), R3
+	MOVD	$SYS_OPENAT_DARWIN, R16
 	WORD	$0xd4001001
 	B	darwin_done
 
@@ -75,6 +81,7 @@ darwin_err:
 	MOVD	$-1, R4
 	MOVD	R4, r1+56(FP)
 	MOVD	ZR, r2+64(FP)
+	BL	darwin_errno_to_cosmo<>(SB)
 	MOVD	R0, err+72(FP)
 	RET
 
@@ -161,6 +168,7 @@ TEXT ·darwinFstatat(SB),NOSPLIT,$0-36
 	MOVW	$0, ret+32(FP)
 	RET
 darwin_fstatat_err:
+	BL	darwin_errno_to_cosmo<>(SB)
 	MOVW	R0, ret+32(FP)
 	RET
 
@@ -174,6 +182,7 @@ TEXT ·darwinStat(SB),NOSPLIT,$0-20
 	MOVW	$0, ret+16(FP)
 	RET
 darwin_stat_err:
+	BL	darwin_errno_to_cosmo<>(SB)
 	MOVW	R0, ret+16(FP)
 	RET
 
@@ -187,6 +196,7 @@ TEXT ·darwinFstat(SB),NOSPLIT,$0-20
 	MOVW	$0, ret+16(FP)
 	RET
 darwin_fstat_err:
+	BL	darwin_errno_to_cosmo<>(SB)
 	MOVW	R0, ret+16(FP)
 	RET
 
@@ -200,5 +210,72 @@ TEXT ·darwinLstat(SB),NOSPLIT,$0-20
 	MOVW	$0, ret+16(FP)
 	RET
 darwin_lstat_err:
+	BL	darwin_errno_to_cosmo<>(SB)
 	MOVW	R0, ret+16(FP)
+	RET
+
+// Translate Darwin/XNU errno values to Cosmopolitan/Linux errno values.
+// Input/output in R0.
+TEXT darwin_errno_to_cosmo<>(SB),NOSPLIT|NOFRAME,$0
+	CMP	$35, R0		// EAGAIN / EWOULDBLOCK
+	BEQ	darwin_errno_eagain
+	CMP	$36, R0		// EINPROGRESS
+	BEQ	darwin_errno_einprogress
+	CMP	$37, R0		// EALREADY
+	BEQ	darwin_errno_ealready
+	CMP	$43, R0		// EPROTONOSUPPORT
+	BEQ	darwin_errno_eprotonosupport
+	CMP	$45, R0		// EOPNOTSUPP
+	BEQ	darwin_errno_eopnotsupp
+	CMP	$48, R0		// EADDRINUSE
+	BEQ	darwin_errno_eaddrinuse
+	CMP	$49, R0		// EADDRNOTAVAIL
+	BEQ	darwin_errno_eaddrnotavail
+	CMP	$54, R0		// ECONNRESET
+	BEQ	darwin_errno_econnreset
+	CMP	$56, R0		// EISCONN
+	BEQ	darwin_errno_eisconn
+	CMP	$57, R0		// ENOTCONN
+	BEQ	darwin_errno_enotconn
+	CMP	$60, R0		// ETIMEDOUT
+	BEQ	darwin_errno_etimedout
+	CMP	$61, R0		// ECONNREFUSED
+	BEQ	darwin_errno_econnrefused
+	RET
+
+darwin_errno_eagain:
+	MOVD	$11, R0
+	RET
+darwin_errno_einprogress:
+	MOVD	$115, R0
+	RET
+darwin_errno_ealready:
+	MOVD	$114, R0
+	RET
+darwin_errno_eprotonosupport:
+	MOVD	$93, R0
+	RET
+darwin_errno_eopnotsupp:
+	MOVD	$95, R0
+	RET
+darwin_errno_eaddrinuse:
+	MOVD	$98, R0
+	RET
+darwin_errno_eaddrnotavail:
+	MOVD	$99, R0
+	RET
+darwin_errno_econnreset:
+	MOVD	$104, R0
+	RET
+darwin_errno_eisconn:
+	MOVD	$106, R0
+	RET
+darwin_errno_enotconn:
+	MOVD	$107, R0
+	RET
+darwin_errno_etimedout:
+	MOVD	$110, R0
+	RET
+darwin_errno_econnrefused:
+	MOVD	$111, R0
 	RET

@@ -39,6 +39,249 @@ func init() {
 	}
 }
 
+func cosmoRefreshHostState() uint32 {
+	if _cosmo_hostOS == 0 {
+		_cosmo_hostOS = cosmo.HostOS()
+	}
+	if _cosmo_hostOS&cosmo.HOSTXNU != 0 && _darwinTableAddr == 0 {
+		_darwinTableAddr = cosmo.DarwinSyscallTableAddr()
+	}
+	return _cosmo_hostOS
+}
+
+const (
+	darwinSYS_OPENAT          = 463
+	darwinSYS_SOCKET          = 97
+	darwinSYS_ACCEPT          = 30
+	darwinSYS_SOCKETPAIR      = 135
+	darwinSYS_BIND            = 104
+	darwinSYS_CONNECT         = 98
+	darwinSYS_LISTEN          = 106
+	darwinSYS_GETSOCKNAME     = 32
+	darwinSYS_GETPEERNAME     = 31
+	darwinSYS_SHUTDOWN        = 134
+	darwinSYS_RECVFROM        = 29
+	darwinSYS_SENDTO          = 133
+	darwinSYS_SENDMSG         = 28
+	darwinSYS_RECVMSG         = 27
+	darwinSYS_SETSOCKOPT      = 105
+	darwinSYS_GETSOCKOPT      = 118
+	darwinSYS_RENAMEAT        = 465
+	darwinSYS_LINKAT          = 471
+	darwinSYS_UNLINKAT        = 472
+	darwinSYS_READLINKAT      = 473
+	darwinSYS_SYMLINKAT       = 474
+	darwinSYS_MKDIRAT         = 475
+	darwinSYS_FCNTL           = 92
+	darwinSYS_SENDFILE        = 337
+	darwinF_GETPATH           = 0x32
+	darwinSOL_SOCKET          = 0xffff
+	darwinIPV6_V6ONLY         = 0x1b
+	darwinSO_ACCEPTCONN       = 0x2
+	darwinSO_BROADCAST        = 0x20
+	darwinSO_DEBUG            = 0x1
+	darwinSO_DONTROUTE        = 0x10
+	darwinSO_ERROR            = 0x1007
+	darwinSO_KEEPALIVE        = 0x8
+	darwinSO_LINGER           = 0x80
+	darwinSO_OOBINLINE        = 0x100
+	darwinSO_RCVBUF           = 0x1002
+	darwinSO_RCVLOWAT         = 0x1004
+	darwinSO_RCVTIMEO         = 0x1006
+	darwinSO_REUSEADDR        = 0x4
+	darwinSO_REUSEPORT        = 0x200
+	darwinSO_SNDBUF           = 0x1001
+	darwinSO_SNDLOWAT         = 0x1003
+	darwinSO_SNDTIMEO         = 0x1005
+	darwinSO_TYPE             = 0x1008
+	darwinO_ACCMODE           = 0x3
+	darwinO_APPEND            = 0x8
+	darwinO_ASYNC             = 0x40
+	darwinO_SYNC              = 0x80
+	darwinO_NOFOLLOW          = 0x100
+	darwinO_CREAT             = 0x200
+	darwinO_TRUNC             = 0x400
+	darwinO_EXCL              = 0x800
+	darwinO_NONBLOCK          = 0x4
+	darwinO_DIRECTORY         = 0x100000
+	darwinO_DSYNC             = 0x400000
+	darwinO_CLOEXEC           = 0x1000000
+	darwinO_NOCTTY            = 0x20000
+	darwinAT_FDCWD            = -0x2
+	darwinAT_REMOVEDIR        = 0x80
+	darwinAT_EACCESS          = 0x10
+	darwinAT_SYMLINK_NOFOLLOW = 0x20
+	darwinAT_SYMLINK_FOLLOW   = 0x40
+)
+
+func CosmoDarwinHost() bool {
+	return cosmoRefreshHostState()&cosmo.HOSTXNU != 0
+}
+
+func darwinOpenFlags(flags int) (int, Errno) {
+	out := flags & O_ACCMODE
+	rest := flags &^ O_ACCMODE
+
+	mapBit := func(src, dst int) {
+		if rest&src != 0 {
+			out |= dst
+			rest &^= src
+		}
+	}
+
+	mapBit(O_APPEND, darwinO_APPEND)
+	mapBit(O_CREAT, darwinO_CREAT)
+	mapBit(O_TRUNC, darwinO_TRUNC)
+	mapBit(O_EXCL, darwinO_EXCL)
+	mapBit(O_NONBLOCK, darwinO_NONBLOCK)
+	mapBit(O_NOFOLLOW, darwinO_NOFOLLOW)
+	mapBit(O_DIRECTORY, darwinO_DIRECTORY)
+	mapBit(O_DSYNC, darwinO_DSYNC)
+	mapBit(O_SYNC, darwinO_SYNC)
+	mapBit(O_CLOEXEC, darwinO_CLOEXEC)
+	mapBit(O_NOCTTY, darwinO_NOCTTY)
+
+	// Linux-only hint with no Darwin equivalent on 64-bit hosts.
+	rest &^= O_LARGEFILE
+
+	if rest != 0 {
+		return 0, EINVAL
+	}
+	return out, 0
+}
+
+func darwinAtDirfd(dirfd int) int {
+	if dirfd == _AT_FDCWD {
+		return darwinAT_FDCWD
+	}
+	return dirfd
+}
+
+func darwinSockoptLevel(level int) (int, Errno) {
+	switch level {
+	case SOL_SOCKET:
+		return darwinSOL_SOCKET, 0
+	case SOL_IP, SOL_TCP:
+		return level, 0
+	case SOL_IPV6:
+		return IPPROTO_IPV6, 0
+	default:
+		return level, 0
+	}
+}
+
+func darwinSockoptName(level, name int) (int, Errno) {
+	switch level {
+	case SOL_SOCKET:
+		switch name {
+		case SO_ACCEPTCONN:
+			return darwinSO_ACCEPTCONN, 0
+		case SO_BROADCAST:
+			return darwinSO_BROADCAST, 0
+		case SO_DEBUG:
+			return darwinSO_DEBUG, 0
+		case SO_DONTROUTE:
+			return darwinSO_DONTROUTE, 0
+		case SO_ERROR:
+			return darwinSO_ERROR, 0
+		case SO_KEEPALIVE:
+			return darwinSO_KEEPALIVE, 0
+		case SO_LINGER:
+			return darwinSO_LINGER, 0
+		case SO_OOBINLINE:
+			return darwinSO_OOBINLINE, 0
+		case SO_RCVBUF:
+			return darwinSO_RCVBUF, 0
+		case SO_RCVLOWAT:
+			return darwinSO_RCVLOWAT, 0
+		case SO_RCVTIMEO:
+			return darwinSO_RCVTIMEO, 0
+		case SO_REUSEADDR:
+			return darwinSO_REUSEADDR, 0
+		case SO_REUSEPORT:
+			return darwinSO_REUSEPORT, 0
+		case SO_SNDBUF:
+			return darwinSO_SNDBUF, 0
+		case SO_SNDLOWAT:
+			return darwinSO_SNDLOWAT, 0
+		case SO_SNDTIMEO:
+			return darwinSO_SNDTIMEO, 0
+		case SO_TYPE:
+			return darwinSO_TYPE, 0
+		}
+	case SOL_IPV6:
+		if name == IPV6_V6ONLY {
+			return darwinIPV6_V6ONLY, 0
+		}
+	}
+	return name, 0
+}
+
+func darwinFcntlStatusFlagsToHost(flags int) (int, Errno) {
+	out := flags & O_ACCMODE
+	rest := flags &^ O_ACCMODE
+
+	mapBit := func(src, dst int) {
+		if rest&src != 0 {
+			out |= dst
+			rest &^= src
+		}
+	}
+
+	mapBit(O_APPEND, darwinO_APPEND)
+	mapBit(O_ASYNC, darwinO_ASYNC)
+	mapBit(O_NONBLOCK, darwinO_NONBLOCK)
+	mapBit(O_SYNC, darwinO_SYNC)
+
+	if rest != 0 {
+		return 0, EINVAL
+	}
+	return out, 0
+}
+
+func darwinFcntlStatusFlagsFromHost(flags int) int {
+	out := flags & darwinO_ACCMODE
+	rest := flags &^ darwinO_ACCMODE
+
+	mapBit := func(src, dst int) {
+		if rest&src != 0 {
+			out |= dst
+			rest &^= src
+		}
+	}
+
+	mapBit(darwinO_APPEND, O_APPEND)
+	mapBit(darwinO_ASYNC, O_ASYNC)
+	mapBit(darwinO_NONBLOCK, O_NONBLOCK)
+	mapBit(darwinO_SYNC, O_SYNC)
+
+	return out | rest
+}
+
+func darwinUnlinkatFlags(flags int) (int, Errno) {
+	out := 0
+	if flags&_AT_REMOVEDIR != 0 {
+		out |= darwinAT_REMOVEDIR
+		flags &^= _AT_REMOVEDIR
+	}
+	if flags != 0 {
+		return 0, EINVAL
+	}
+	return out, 0
+}
+
+func darwinLinkatFlags(flags int) (int, Errno) {
+	out := 0
+	if flags&0x400 != 0 {
+		out |= darwinAT_SYMLINK_FOLLOW
+		flags &^= 0x400
+	}
+	if flags != 0 {
+		return 0, EINVAL
+	}
+	return out, 0
+}
+
 //go:uintptrkeepalive
 //go:nosplit
 //go:norace
@@ -58,10 +301,8 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
 			return
 		case SYS_OPENAT:
-			if int(a1) == _AT_FDCWD {
-				r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
-				return
-			}
+			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
+			return
 		}
 	}
 	var errno uintptr
@@ -328,9 +569,9 @@ func Mkdirat(dirfd int, path string, mode uint32) (err error) {
 	if err != nil {
 		return
 	}
-	if _cosmo_hostOS&cosmo.HOSTXNU != 0 && dirfd == _AT_FDCWD {
-		// Darwin mkdir(path, mode) — different arg order from Linux mkdirat(dirfd, path, mode).
-		_, _, e1 := cosmo.RawSyscallDarwin(132, uintptr(unsafe.Pointer(_p0)), uintptr(mode), 0, 0, 0, 0)
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		// Darwin exposes mkdirat with the same ABI as Linux, but with a different number.
+		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_MKDIRAT, uintptr(darwinAtDirfd(dirfd)), uintptr(unsafe.Pointer(_p0)), uintptr(mode), 0, 0, 0)
 		if e1 != 0 {
 			err = Errno(e1)
 		}
@@ -342,6 +583,7 @@ func Mkdirat(dirfd int, path string, mode uint32) (err error) {
 	}
 	return
 }
+
 //sys	Mknodat(dirfd int, path string, mode uint32, dev int) (err error)
 //sys	Fchownat(dirfd int, path string, uid int, gid int, flags int) (err error)
 //sys	Renameat(olddirfd int, oldpath string, newdirfd int, newpath string) (err error)

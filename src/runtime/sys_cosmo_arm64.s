@@ -249,7 +249,10 @@ TEXT runtime·write1(SB),NOSPLIT|NOFRAME,$0-28
 	// macOS: write via raw syscall
 	MOVD	$SYS_darwin_write, R16
 	WORD	$0xd4001001
+	BCS	write1_darwin_err
 	B	write_done
+write1_darwin_err:
+	NEG	R0, R0
 linux_write:
 	MOVD	$SYS_write, R8
 	SVC

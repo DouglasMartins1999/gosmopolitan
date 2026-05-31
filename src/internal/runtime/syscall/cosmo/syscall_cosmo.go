@@ -12,7 +12,12 @@ import "unsafe"
 
 // Host OS bit flags — must match runtime/cosmo_hostos.go.
 const (
-	HOSTXNU = 8
+	HOSTXNU         = 8
+	darwinSYSOpenat = 463
+	darwinOCreat    = 0x200
+	darwinOTrunc    = 0x400
+	darwinONonblock = 0x4
+	darwinOCloexec  = 0x1000000
 )
 
 var hostOS uint32
@@ -84,8 +89,35 @@ func Eventfd(initval, flags int32) (fd int32, errno uintptr) {
 func Open(path *byte, mode int, perm uint32) (fd int, errno uintptr) {
 	// Use SYS_OPENAT to match the syscall package.
 	dfd := AT_FDCWD
+	if HostOS()&HOSTXNU != 0 {
+		if darwinMode, ok := darwinOpenFlags(mode | O_LARGEFILE); ok {
+			r1, _, e := RawSyscallDarwin(darwinSYSOpenat, ^uintptr(1), uintptr(unsafe.Pointer(path)), uintptr(darwinMode), uintptr(perm), 0, 0)
+			return int(r1), e
+		}
+		return -1, 22
+	}
 	r1, _, e := Syscall6(SYS_OPENAT, uintptr(dfd), uintptr(unsafe.Pointer(path)), uintptr(mode|O_LARGEFILE), uintptr(perm), 0, 0)
 	return int(r1), e
+}
+
+func darwinOpenFlags(mode int) (int, bool) {
+	out := mode & 0x3
+	rest := mode &^ 0x3
+
+	mapBit := func(src, dst int) {
+		if rest&src != 0 {
+			out |= dst
+			rest &^= src
+		}
+	}
+
+	mapBit(O_CREAT, darwinOCreat)
+	mapBit(O_TRUNC, darwinOTrunc)
+	mapBit(O_NONBLOCK, darwinONonblock)
+	mapBit(O_CLOEXEC, darwinOCloexec)
+	rest &^= O_LARGEFILE
+
+	return out, rest == 0
 }
 
 func Close(fd int) (errno uintptr) {
