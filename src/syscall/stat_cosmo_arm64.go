@@ -1,0 +1,103 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build cosmo && arm64
+
+package syscall
+
+import "unsafe"
+
+// Darwin struct stat layout (arm64) differs from Linux.
+// The assembly wrappers (darwinStat, darwinFstat, darwinLstat, darwinFstatat)
+// in asm_cosmo_arm64.s call the Darwin syscalls directly, bypassing the
+// Linux→Darwin translation table.
+
+// darwinStatT is the raw Darwin struct stat layout on arm64.
+// Total size: 144 bytes.
+type darwinStatT struct {
+	Dev       int32    // offset 0
+	Mode      uint16   // offset 4
+	Nlink     uint16   // offset 6
+	Ino       uint64   // offset 8
+	Uid       uint32   // offset 16
+	Gid       uint32   // offset 20
+	Rdev      int32    // offset 24
+	Pad0      [4]byte  // offset 28
+	Atimespec Timespec // offset 32
+	Mtimespec Timespec // offset 48
+	Ctimespec Timespec // offset 64
+	Birthtime Timespec // offset 80
+	Size      int64    // offset 96
+	Blocks    int64    // offset 104
+	Blksize   int32    // offset 112
+	Flags     uint32   // offset 116
+	Gen       uint32   // offset 120
+	Lspare    int32    // offset 124
+	Qspare    [2]int64 // offset 128
+}
+
+//go:noescape
+func darwinStat(path *byte, buf *byte) int32
+
+//go:noescape
+func darwinFstat(fd int, buf *byte) int32
+
+//go:noescape
+func darwinLstat(path *byte, buf *byte) int32
+
+//go:noescape
+func darwinFstatat(dirfd int, path *byte, buf *byte, flags int) int32
+
+// convertDarwinStat fills a Go Stat_t from a raw Darwin struct stat.
+func convertDarwinStat(st *Stat_t, raw *darwinStatT) {
+	st.Dev = uint64(raw.Dev)
+	st.Ino = raw.Ino
+	st.Nlink = uint64(raw.Nlink)
+	st.Mode = uint32(raw.Mode)
+	st.Uid = raw.Uid
+	st.Gid = raw.Gid
+	st.Rdev = uint64(raw.Rdev)
+	st.Size = raw.Size
+	st.Blksize = int64(raw.Blksize)
+	st.Blocks = raw.Blocks
+	st.Atim = raw.Atimespec
+	st.Mtim = raw.Mtimespec
+	st.Ctim = raw.Ctimespec
+}
+
+func fstatat(dirfd int, path *byte, stat *Stat_t, flags int) (err error) {
+	var raw darwinStatT
+	if e := darwinFstatat(dirfd, path, (*byte)(unsafe.Pointer(&raw)), flags); e != 0 {
+		return Errno(e)
+	}
+	convertDarwinStat(stat, &raw)
+	return nil
+}
+
+func fstat(fd int, stat *Stat_t) (err error) {
+	var raw darwinStatT
+	if e := darwinFstat(fd, (*byte)(unsafe.Pointer(&raw))); e != 0 {
+		return Errno(e)
+	}
+	convertDarwinStat(stat, &raw)
+	return nil
+}
+
+func Stat(path string, stat *Stat_t) (err error) {
+	var raw darwinStatT
+	if e := darwinStat(StringBytePtr(path), (*byte)(unsafe.Pointer(&raw))); e != 0 {
+		return Errno(e)
+	}
+	convertDarwinStat(stat, &raw)
+	return nil
+}
+
+func Lstat(path string, stat *Stat_t) (err error) {
+	var raw darwinStatT
+	if e := darwinLstat(StringBytePtr(path), (*byte)(unsafe.Pointer(&raw))); e != 0 {
+		return Errno(e)
+	}
+	convertDarwinStat(stat, &raw)
+	return nil
+}

@@ -27,8 +27,26 @@ func HostOS() uint32 {
 	return hostOS
 }
 
+// syslib is the pointer to the APE loader's Syslib function table.
+// Set by the runtime during osinit() on Darwin hosts.
+var syslib uintptr
+
+//go:nosplit
+func SetSyslib(v uintptr) {
+	syslib = v
+}
+
+//go:nosplit
+func Syslib() uintptr {
+	return syslib
+}
+
 // Syscall6 calls system call number 'num' with arguments a1-6.
 func Syscall6(num, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr)
+
+// DarwinSyscallTableAddr returns the address of the Darwin syscall translation table.
+// Only available on arm64. Used by the syscall package for rawSyscallNoError.
+func DarwinSyscallTableAddr() uintptr
 
 func EpollCreate1(flags int32) (fd int32, errno uintptr) {
 	r1, _, e := Syscall6(SYS_EPOLL_CREATE1, uintptr(flags), 0, 0, 0, 0, 0)

@@ -300,6 +300,9 @@ func sysauxv(auxv []uintptr) (pairs int) {
 //go:nosplit
 func osinit() {
 	cosmo.SetHostOS(cosmoHostOS())
+	if cosmoIsDarwin() {
+		cosmo.SetSyslib(libc___syslib)
+	}
 	numCPUStartup = getCPUCount()
 }
 

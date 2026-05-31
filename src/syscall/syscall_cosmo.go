@@ -24,6 +24,21 @@ func runtime_entersyscall()
 //go:linkname runtime_exitsyscall runtime.exitsyscall
 func runtime_exitsyscall()
 
+// _cosmo_hostOS is the host OS bitmask, mirrored from cosmo.HostOS().
+// Accessed by rawSyscallNoError in assembly.
+var _cosmo_hostOS uint32
+
+// _darwinTableAddr holds the address of the Darwin syscall translation table.
+// Accessed by rawSyscallNoError in assembly.
+var _darwinTableAddr uintptr
+
+func init() {
+	_cosmo_hostOS = cosmo.HostOS()
+	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
+		_darwinTableAddr = cosmo.DarwinSyscallTableAddr()
+	}
+}
+
 //go:uintptrkeepalive
 //go:nosplit
 //go:norace
@@ -37,7 +52,7 @@ func RawSyscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 //go:norace
 //go:linkname RawSyscall6
 func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
-	if cosmo.HostOS()&cosmo.HOSTXNU != 0 {
+	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
 		switch trap {
 		case SYS_READ, SYS_WRITE, SYS_CLOSE:
 			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
@@ -323,10 +338,8 @@ const (
 	_AT_EACCESS          = 0x200
 )
 
-//sys	fstat(fd int, stat *Stat_t) (err error)
-//sys	fstatat(dirfd int, path string, stat *Stat_t, flags int) (err error)
-//sys	Lstat(path string, stat *Stat_t) (err error)
-//sys	Stat(path string, stat *Stat_t) (err error)
+// fstat, fstatat, Lstat, Stat are implemented in stat_cosmo_arm64.go
+// with Darwin struct stat conversion.
 
 func Fstat(fd int, stat *Stat_t) (err error) {
 	return fstat(fd, stat)
@@ -516,12 +529,20 @@ func prlimit(pid int, resource int, newlimit *Rlimit, old *Rlimit) (err error) {
 }
 
 func Getrlimit(resource int, rlim *Rlimit) (err error) {
-	return prlimit(0, resource, nil, rlim)
+	_, _, e1 := RawSyscall6(SYS_GETRLIMIT, uintptr(resource), uintptr(unsafe.Pointer(rlim)), 0, 0, 0, 0)
+	if e1 != 0 {
+		err = e1
+	}
+	return
 }
 
 // setrlimit sets a resource limit.
 func setrlimit(resource int, rlim *Rlimit) (err error) {
-	return prlimit(0, resource, rlim, nil)
+	_, _, e1 := RawSyscall6(SYS_SETRLIMIT, uintptr(resource), uintptr(unsafe.Pointer(rlim)), 0, 0, 0, 0)
+	if e1 != 0 {
+		err = e1
+	}
+	return
 }
 
 func ReadDirent(fd int, buf []byte) (n int, err error) {
