@@ -1295,6 +1295,57 @@ TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$16-16
 	MOVW	R1, out+12(FP)
 	RET
 
+// kqueue/kevent Darwin syscall wrappers.
+#define SYS_DARWIN_KQUEUE 362
+#define SYS_DARWIN_KEVENT 363
+
+// func kqueue() int32
+// Returns kqueue fd on success, negative errno on failure.
+TEXT runtime·kqueue(SB),NOSPLIT,$0-4
+	MOVW	runtime·libc___hostos(SB), R10
+	CMP	$_HOSTXNU, R10
+	BNE	kqueue_linux
+	MOVD	$SYS_DARWIN_KQUEUE, R16
+	WORD	$0xd4001001
+	BCS	kqueue_err
+	MOVW	R0, ret+0(FP)
+	RET
+kqueue_err:
+	NEG	R0, R0
+	MOVW	R0, ret+0(FP)
+	RET
+kqueue_linux:
+	// Linux: epoll is used instead. Should not be called.
+	MOVD	$-38, R0	// ENOSYS
+	MOVW	R0, ret+0(FP)
+	RET
+
+// func kevent(kq int32, ch *keventt, nch int32, ev *keventt, nev int32, ts *timespec) int32
+// Returns number of events on success, negative errno on failure.
+TEXT runtime·kevent(SB),NOSPLIT,$0-52
+	MOVW	runtime·libc___hostos(SB), R10
+	CMP	$_HOSTXNU, R10
+	BNE	kevent_linux
+	MOVW	kq+0(FP), R0
+	MOVD	ch+8(FP), R1
+	MOVW	nch+16(FP), R2
+	MOVD	ev+24(FP), R3
+	MOVW	nev+32(FP), R4
+	MOVD	ts+40(FP), R5
+	MOVD	$SYS_DARWIN_KEVENT, R16
+	WORD	$0xd4001001
+	BCS	kevent_err
+	MOVW	R0, ret+48(FP)
+	RET
+kevent_err:
+	NEG	R0, R0
+	MOVW	R0, ret+48(FP)
+	RET
+kevent_linux:
+	MOVD	$-38, R0	// ENOSYS
+	MOVW	R0, ret+48(FP)
+	RET
+
 // callCgoMmap/callCgoMunmap are only called when cgo is enabled.
 // With CGO_ENABLED=0, _cgo_mmap is nil and these are never reached.
 TEXT runtime·callCgoMmap(SB),NOSPLIT,$0

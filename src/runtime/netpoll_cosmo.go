@@ -7,18 +7,232 @@
 package runtime
 
 import (
+	"internal/goarch"
 	"internal/runtime/atomic"
 	"internal/runtime/syscall/cosmo"
 	"unsafe"
 )
 
 var (
-	epfd           int32         = -1 // epoll descriptor
-	netpollEventFd uintptr            // eventfd for netpollBreak
+	epfd           int32         = -1 // epoll descriptor (Linux)
+	kqfd           int32         = -1 // kqueue descriptor (Darwin)
+	netpollEventFd uintptr            // eventfd for netpollBreak (Linux)
 	netpollWakeSig atomic.Uint32      // used to avoid duplicate calls of netpollBreak
 )
 
+// netpollIsKqueue returns true if we should use kqueue (Darwin host).
+func netpollIsKqueue() bool {
+	return cosmoIsDarwin()
+}
+
 func netpollinit() {
+	if netpollIsKqueue() {
+		netpollinitKqueue()
+	} else {
+		netpollinitEpoll()
+	}
+}
+
+func netpollIsPollDescriptor(fd uintptr) bool {
+	if netpollIsKqueue() {
+		return fd == uintptr(kqfd)
+	}
+	return fd == uintptr(epfd) || fd == netpollEventFd
+}
+
+func netpollopen(fd uintptr, pd *pollDesc) uintptr {
+	if netpollIsKqueue() {
+		return netpollopenKqueue(fd, pd)
+	}
+	return netpollopenEpoll(fd, pd)
+}
+
+func netpollclose(fd uintptr) uintptr {
+	if netpollIsKqueue() {
+		return netpollcloseKqueue(fd)
+	}
+	return netpollcloseEpoll(fd)
+}
+
+func netpollarm(pd *pollDesc, mode int) {
+	throw("runtime: unused")
+}
+
+func netpollBreak() {
+	if netpollIsKqueue() {
+		netpollBreakKqueue()
+	} else {
+		netpollBreakEpoll()
+	}
+}
+
+func netpoll(delay int64) (gList, int32) {
+	if netpollIsKqueue() {
+		return netpollKqueue(delay)
+	}
+	return netpollEpoll(delay)
+}
+
+// --- kqueue implementation (Darwin host) ---
+
+func netpollinitKqueue() {
+	kqfd = kqueue()
+	if kqfd < 0 {
+		println("runtime: kqueue failed with", -kqfd)
+		throw("runtime: netpollinit failed")
+	}
+	closeonexec(kqfd)
+	// Register EVFILT_USER wakeup event.
+	var ev keventt
+	ev.ident = 0xee1eb9f4
+	ev.filter = _EVFILT_USER
+	ev.flags = _EV_ADD | _EV_CLEAR
+	for {
+		n := kevent(kqfd, &ev, 1, nil, 0, nil)
+		if n == 0 {
+			break
+		}
+		if n == -_EINTR {
+			continue
+		}
+		println("runtime: kevent for EVFILT_USER failed with", -n)
+		throw("runtime: kevent failed")
+	}
+}
+
+func netpollopenKqueue(fd uintptr, pd *pollDesc) uintptr {
+	var ev [2]keventt
+	*(*uintptr)(unsafe.Pointer(&ev[0].ident)) = fd
+	ev[0].filter = _EVFILT_READ
+	ev[0].flags = _EV_ADD | _EV_CLEAR
+	ev[0].fflags = 0
+	ev[0].data = 0
+
+	if goarch.PtrSize == 4 {
+		ev[0].udata = (*byte)(unsafe.Pointer(pd))
+	} else {
+		tp := taggedPointerPack(unsafe.Pointer(pd), pd.fdseq.Load())
+		ev[0].udata = (*byte)(noescape(unsafe.Pointer(uintptr(tp))))
+	}
+	ev[1] = ev[0]
+	ev[1].filter = _EVFILT_WRITE
+	n := kevent(kqfd, &ev[0], 2, nil, 0, nil)
+	if n < 0 {
+		return uintptr(-n)
+	}
+	return 0
+}
+
+func netpollcloseKqueue(fd uintptr) uintptr {
+	// kqueue auto-unregisters on fd close.
+	return 0
+}
+
+//go:nowritebarrierrec
+func netpollBreakKqueue() {
+	if !netpollWakeSig.CompareAndSwap(0, 1) {
+		return
+	}
+	var ev keventt
+	ev.ident = 0xee1eb9f4
+	ev.filter = _EVFILT_USER
+	ev.fflags = _NOTE_TRIGGER
+	for {
+		n := kevent(kqfd, &ev, 1, nil, 0, nil)
+		if n == 0 {
+			break
+		}
+		if n == -_EINTR {
+			continue
+		}
+		println("runtime: netpollBreak write failed with", -n)
+		throw("runtime: netpollBreak write failed")
+	}
+}
+
+//go:nowritebarrierrec
+func netpollKqueue(delay int64) (gList, int32) {
+	if kqfd == -1 {
+		return gList{}, 0
+	}
+	var tp *timespec
+	var ts timespec
+	if delay < 0 {
+		tp = nil
+	} else if delay == 0 {
+		tp = (*timespec)(noescape(unsafe.Pointer(&ts)))
+	} else {
+		ts.setNsec(delay)
+		if ts.tv_sec > 1e6 {
+			ts.tv_sec = 1e6
+		}
+		tp = (*timespec)(noescape(unsafe.Pointer(&ts)))
+	}
+	var events [64]keventt
+retry:
+	n := kevent(kqfd, nil, 0, (*keventt)(noescape(unsafe.Pointer(&events[0]))), int32(len(events)), tp)
+	if n < 0 {
+		if n != -_EINTR && n != -_ETIMEDOUT {
+			println("runtime: kevent on fd", kqfd, "failed with", -n)
+			throw("runtime: netpoll failed")
+		}
+		if delay > 0 {
+			return gList{}, 0
+		}
+		goto retry
+	}
+	var toRun gList
+	delta := int32(0)
+	for i := int32(0); i < n; i++ {
+		ev := &events[i]
+
+		// Check for wakeup event.
+		if ev.filter == _EVFILT_USER && ev.ident == 0xee1eb9f4 {
+			isBlocking := delay != 0
+			if !isBlocking {
+				// Got wrong thread, relay.
+				netpollBreakKqueue()
+			}
+			if isBlocking {
+				netpollWakeSig.Store(0)
+			}
+			continue
+		}
+
+		var mode int32
+		switch ev.filter {
+		case _EVFILT_READ:
+			mode += 'r'
+			if ev.flags&_EV_EOF != 0 {
+				mode += 'w'
+			}
+		case _EVFILT_WRITE:
+			mode += 'w'
+		}
+		if mode != 0 {
+			var pd *pollDesc
+			var tag uintptr
+			if goarch.PtrSize == 4 {
+				pd = (*pollDesc)(unsafe.Pointer(ev.udata))
+				tag = 0
+			} else {
+				tp := taggedPointer(uintptr(unsafe.Pointer(ev.udata)))
+				pd = (*pollDesc)(tp.pointer())
+				tag = tp.tag()
+				if pd.fdseq.Load() != tag {
+					continue
+				}
+			}
+			pd.setEventErr(ev.flags == _EV_ERROR, tag)
+			delta += netpollready(&toRun, pd, mode)
+		}
+	}
+	return toRun, delta
+}
+
+// --- epoll implementation (Linux host) ---
+
+func netpollinitEpoll() {
 	var errno uintptr
 	epfd, errno = cosmo.EpollCreate1(cosmo.EPOLL_CLOEXEC)
 	if errno != 0 {
@@ -42,11 +256,7 @@ func netpollinit() {
 	netpollEventFd = uintptr(efd)
 }
 
-func netpollIsPollDescriptor(fd uintptr) bool {
-	return fd == uintptr(epfd) || fd == netpollEventFd
-}
-
-func netpollopen(fd uintptr, pd *pollDesc) uintptr {
+func netpollopenEpoll(fd uintptr, pd *pollDesc) uintptr {
 	var ev cosmo.EpollEvent
 	ev.Events = cosmo.EPOLLIN | cosmo.EPOLLOUT | cosmo.EPOLLRDHUP | cosmo.EPOLLET
 	tp := taggedPointerPack(unsafe.Pointer(pd), pd.fdseq.Load())
@@ -54,22 +264,15 @@ func netpollopen(fd uintptr, pd *pollDesc) uintptr {
 	return cosmo.EpollCtl(epfd, cosmo.EPOLL_CTL_ADD, int32(fd), &ev)
 }
 
-func netpollclose(fd uintptr) uintptr {
+func netpollcloseEpoll(fd uintptr) uintptr {
 	var ev cosmo.EpollEvent
 	return cosmo.EpollCtl(epfd, cosmo.EPOLL_CTL_DEL, int32(fd), &ev)
 }
 
-func netpollarm(pd *pollDesc, mode int) {
-	throw("runtime: unused")
-}
-
-// netpollBreak interrupts an epollwait.
-func netpollBreak() {
-	// Failing to cas indicates there is an in-flight wakeup, so we're done here.
+func netpollBreakEpoll() {
 	if !netpollWakeSig.CompareAndSwap(0, 1) {
 		return
 	}
-
 	var one uint64 = 1
 	oneSize := int32(unsafe.Sizeof(one))
 	for {
@@ -88,15 +291,7 @@ func netpollBreak() {
 	}
 }
 
-// netpoll checks for ready network connections.
-// Returns a list of goroutines that become runnable,
-// and a delta to add to netpollWaiters.
-// This must never return an empty list with a non-zero delta.
-//
-// delay < 0: blocks indefinitely
-// delay == 0: does not block, just polls
-// delay > 0: block for up to that many nanoseconds
-func netpoll(delay int64) (gList, int32) {
+func netpollEpoll(delay int64) (gList, int32) {
 	if epfd == -1 {
 		return gList{}, 0
 	}
@@ -110,8 +305,6 @@ func netpoll(delay int64) (gList, int32) {
 	} else if delay < 1e15 {
 		waitms = int32(delay / 1e6)
 	} else {
-		// An arbitrary cap on how long to wait for a timer.
-		// 1e9 ms == ~11.5 days.
 		waitms = 1e9
 	}
 	var events [128]cosmo.EpollEvent
@@ -122,8 +315,6 @@ retry:
 			println("runtime: epollwait on fd", epfd, "failed with", errno)
 			throw("runtime: netpoll failed")
 		}
-		// If a timed sleep was interrupted, just return to
-		// recalculate how long we should sleep now.
 		if waitms > 0 {
 			return gList{}, 0
 		}
@@ -143,11 +334,6 @@ retry:
 				throw("runtime: netpoll: eventfd ready for something unexpected")
 			}
 			if delay != 0 {
-				// netpollBreak could be picked up by a
-				// nonblocking poll. Only read the 8-byte
-				// integer if blocking.
-				// Since EFD_SEMAPHORE was not specified,
-				// the eventfd counter will be reset to 0.
 				var one uint64
 				read(int32(netpollEventFd), noescape(unsafe.Pointer(&one)), int32(unsafe.Sizeof(one)))
 				netpollWakeSig.Store(0)
