@@ -67,6 +67,16 @@ func convertDarwinStat(st *Stat_t, raw *darwinStatT) {
 }
 
 func fstatat(dirfd int, path *byte, stat *Stat_t, flags int) (err error) {
+	if CosmoDarwinHost() {
+		dirfd = darwinAtDirfd(dirfd)
+		switch flags {
+		case 0:
+		case _AT_SYMLINK_NOFOLLOW:
+			flags = darwinAT_SYMLINK_NOFOLLOW
+		default:
+			return EINVAL
+		}
+	}
 	var raw darwinStatT
 	if e := darwinFstatat(dirfd, path, (*byte)(unsafe.Pointer(&raw)), flags); e != 0 {
 		return Errno(e)
@@ -85,8 +95,12 @@ func fstat(fd int, stat *Stat_t) (err error) {
 }
 
 func Stat(path string, stat *Stat_t) (err error) {
+	p, err := BytePtrFromString(path)
+	if err != nil {
+		return err
+	}
 	var raw darwinStatT
-	if e := darwinStat(StringBytePtr(path), (*byte)(unsafe.Pointer(&raw))); e != 0 {
+	if e := darwinStat(p, (*byte)(unsafe.Pointer(&raw))); e != 0 {
 		return Errno(e)
 	}
 	convertDarwinStat(stat, &raw)
@@ -94,8 +108,12 @@ func Stat(path string, stat *Stat_t) (err error) {
 }
 
 func Lstat(path string, stat *Stat_t) (err error) {
+	p, err := BytePtrFromString(path)
+	if err != nil {
+		return err
+	}
 	var raw darwinStatT
-	if e := darwinLstat(StringBytePtr(path), (*byte)(unsafe.Pointer(&raw))); e != 0 {
+	if e := darwinLstat(p, (*byte)(unsafe.Pointer(&raw))); e != 0 {
 		return Errno(e)
 	}
 	convertDarwinStat(stat, &raw)

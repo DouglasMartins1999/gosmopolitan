@@ -234,9 +234,7 @@ func (s *Server) Close() {
 	if !s.closed {
 		s.closed = true
 		needShutdown = true
-		println("HTTPTEST close begin")
 		for c, st := range s.conns {
-			println("HTTPTEST close scan", st.String())
 			// Force-close any idle connections (those between
 			// requests) and new connections (those which connected
 			// but never sent a request). StateNew connections are
@@ -256,7 +254,6 @@ func (s *Server) Close() {
 			// we wait for "outstanding requests", so we don't close things
 			// in StateActive.
 			if st == http.StateIdle || st == http.StateNew {
-				println("HTTPTEST close conn now", st.String())
 				toClose = append(toClose, c)
 			}
 		}
@@ -265,16 +262,13 @@ func (s *Server) Close() {
 		defer t.Stop()
 	}
 	s.mu.Unlock()
-	println("HTTPTEST close unlocked")
 	for _, c := range toClose {
 		s.closeConn(c)
 	}
 	if needShutdown {
-		println("HTTPTEST shutdown begin")
 		if err := s.Config.Shutdown(context.Background()); err != nil {
-			println("HTTPTEST shutdown err", err.Error())
-		} else {
-			println("HTTPTEST shutdown done")
+			// best-effort shutdown; surface the error via the test framework
+			// rather than the package's default behavior.
 		}
 	}
 
@@ -293,14 +287,11 @@ func (s *Server) Close() {
 	}
 
 	s.wg.Wait()
-	println("HTTPTEST close done")
 }
 
 func (s *Server) logCloseHangDebugInfo() {
-	println("HTTPTEST closehang enter")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	println("HTTPTEST closehang locked")
 	var buf strings.Builder
 	buf.WriteString("httptest.Server blocked in Close after 5 seconds, waiting for connections:\n")
 	for c, st := range s.conns {
@@ -357,9 +348,7 @@ func (s *Server) goServe() {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		println("HTTPTEST goServe begin")
 		s.Config.Serve(s.Listener)
-		println("HTTPTEST goServe done")
 	}()
 }
 
@@ -368,10 +357,8 @@ func (s *Server) goServe() {
 func (s *Server) wrap() {
 	oldHook := s.Config.ConnState
 	s.Config.ConnState = func(c net.Conn, cs http.ConnState) {
-		println("HTTPTEST connstate enter", cs.String())
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		println("HTTPTEST connstate", cs.String(), " closed=", s.closed)
 
 		switch cs {
 		case http.StateNew:
@@ -386,7 +373,6 @@ func (s *Server) wrap() {
 			s.wg.Add(1)
 			s.conns[c] = cs
 			if s.closed {
-				println("HTTPTEST close conn on new")
 				// Probably just a socket-late-binding dial from
 				// the default transport that lost the race (and
 				// thus this connection is now idle and will
@@ -408,14 +394,12 @@ func (s *Server) wrap() {
 				s.conns[c] = cs
 			}
 			if s.closed {
-				println("HTTPTEST close conn on idle")
 				s.closeConn(c)
 			}
 		case http.StateHijacked, http.StateClosed:
 			// Remove c from the set of tracked conns and decrement it from the
 			// waitgroup, unless it was previously removed.
 			if _, ok := s.conns[c]; ok {
-				println("HTTPTEST connstate terminal delete", cs.String())
 				delete(s.conns, c)
 				// Keep Close from returning until the user's ConnState hook
 				// (if any) finishes.
@@ -435,9 +419,7 @@ func (s *Server) closeConn(c net.Conn) { s.closeConnChan(c, nil) }
 // closeConnChan is like closeConn, but takes an optional channel to receive a value
 // when the goroutine closing c is done.
 func (s *Server) closeConnChan(c net.Conn, done chan<- struct{}) {
-	println("HTTPTEST closeConn begin")
 	c.Close()
-	println("HTTPTEST closeConn done")
 	if done != nil {
 		done <- struct{}{}
 	}

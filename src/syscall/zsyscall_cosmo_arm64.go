@@ -95,7 +95,7 @@ func linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flags in
 		}
 		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_LINKAT, uintptr(darwinAtDirfd(olddirfd)), uintptr(unsafe.Pointer(_p0)), uintptr(darwinAtDirfd(newdirfd)), uintptr(unsafe.Pointer(_p1)), uintptr(darwinFlags), 0)
 		if e1 != 0 {
-			err = errnoErr(Errno(e1))
+			err = errnoErr(darwinErrnoToCosmo(Errno(e1)))
 		}
 		return
 	}
@@ -121,7 +121,7 @@ func openat(dirfd int, path string, flags int, mode uint32) (fd int, err error) 
 		r0, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_OPENAT, uintptr(darwinAtDirfd(dirfd)), uintptr(unsafe.Pointer(_p0)), uintptr(darwinFlags), uintptr(mode), 0, 0)
 		fd = int(r0)
 		if e1 != 0 {
-			err = errnoErr(Errno(e1))
+			err = errnoErr(darwinErrnoToCosmo(Errno(e1)))
 		}
 		return
 	}
@@ -157,7 +157,7 @@ func readlinkat(dirfd int, path string, buf []byte) (n int, err error) {
 		r0, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_READLINKAT, uintptr(darwinAtDirfd(dirfd)), uintptr(unsafe.Pointer(_p0)), uintptr(_p1), uintptr(len(buf)), 0, 0)
 		n = int(r0)
 		if e1 != 0 {
-			err = errnoErr(Errno(e1))
+			err = errnoErr(darwinErrnoToCosmo(Errno(e1)))
 		}
 		return
 	}
@@ -183,7 +183,7 @@ func symlinkat(oldpath string, newdirfd int, newpath string) (err error) {
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_SYMLINKAT, uintptr(unsafe.Pointer(_p0)), uintptr(darwinAtDirfd(newdirfd)), uintptr(unsafe.Pointer(_p1)), 0, 0, 0)
 		if e1 != 0 {
-			err = errnoErr(Errno(e1))
+			err = errnoErr(darwinErrnoToCosmo(Errno(e1)))
 		}
 		return
 	}
@@ -208,7 +208,7 @@ func unlinkat(dirfd int, path string, flags int) (err error) {
 		}
 		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_UNLINKAT, uintptr(darwinAtDirfd(dirfd)), uintptr(unsafe.Pointer(_p0)), uintptr(darwinFlags), 0, 0, 0)
 		if e1 != 0 {
-			err = errnoErr(Errno(e1))
+			err = errnoErr(darwinErrnoToCosmo(Errno(e1)))
 		}
 		return
 	}
@@ -220,6 +220,30 @@ func unlinkat(dirfd int, path string, flags int) (err error) {
 }
 
 func utimensat(dirfd int, path string, times *[2]Timespec, flag int) (err error) {
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		openFlags := O_RDONLY | O_CLOEXEC
+		switch flag {
+		case 0:
+		case _AT_SYMLINK_NOFOLLOW:
+			openFlags |= O_NOFOLLOW
+		default:
+			return EINVAL
+		}
+		fd, err := openat(dirfd, path, openFlags, 0)
+		if err != nil {
+			return err
+		}
+		defer Close(fd)
+		tv := [2]Timeval{
+			NsecToTimeval(TimespecToNsec(times[0])),
+			NsecToTimeval(TimespecToNsec(times[1])),
+		}
+		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_FUTIMES, uintptr(fd), uintptr(unsafe.Pointer(&tv[0])), 0, 0, 0, 0)
+		if e1 != 0 {
+			return errnoErr(darwinErrnoToCosmo(Errno(e1)))
+		}
+		return nil
+	}
 	var _p0 *byte
 	_p0, err = BytePtrFromString(path)
 	if err != nil {
@@ -319,7 +343,7 @@ func Renameat(olddirfd int, oldpath string, newdirfd int, newpath string) (err e
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_RENAMEAT, uintptr(darwinAtDirfd(olddirfd)), uintptr(unsafe.Pointer(_p0)), uintptr(darwinAtDirfd(newdirfd)), uintptr(unsafe.Pointer(_p1)), 0, 0)
 		if e1 != 0 {
-			err = errnoErr(Errno(e1))
+			err = errnoErr(darwinErrnoToCosmo(Errno(e1)))
 		}
 		return
 	}
@@ -798,14 +822,15 @@ func Ioctl(fd int, req int, arg uintptr) (err error) {
 
 func Fcntl(fd int, cmd int, arg int) (val int, err error) {
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		darwinCmd := darwinFcntlCmd(cmd)
 		darwinArg := arg
 		if cmd == F_SETFL {
 			darwinArg, _ = darwinFcntlStatusFlagsToHost(arg)
 		}
-		r0, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_FCNTL, uintptr(fd), uintptr(cmd), uintptr(darwinArg), 0, 0, 0)
+		r0, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_FCNTL, uintptr(fd), uintptr(darwinCmd), uintptr(darwinArg), 0, 0, 0)
 		val = int(r0)
 		if e1 != 0 {
-			err = errnoErr(Errno(e1))
+			err = errnoErr(darwinErrnoToCosmo(Errno(e1)))
 			return
 		}
 		if cmd == F_GETFL {
@@ -823,14 +848,15 @@ func Fcntl(fd int, cmd int, arg int) (val int, err error) {
 
 func fcntl(fd int, cmd int, arg int) (val int, err error) {
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		darwinCmd := darwinFcntlCmd(cmd)
 		darwinArg := arg
 		if cmd == F_SETFL {
 			darwinArg, _ = darwinFcntlStatusFlagsToHost(arg)
 		}
-		r0, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_FCNTL, uintptr(fd), uintptr(cmd), uintptr(darwinArg), 0, 0, 0)
+		r0, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_FCNTL, uintptr(fd), uintptr(darwinCmd), uintptr(darwinArg), 0, 0, 0)
 		val = int(r0)
 		if e1 != 0 {
-			err = errnoErr(Errno(e1))
+			err = errnoErr(darwinErrnoToCosmo(Errno(e1)))
 			return
 		}
 		if cmd == F_GETFL {

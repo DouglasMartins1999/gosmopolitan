@@ -160,10 +160,10 @@ TEXT ·rawVforkSyscall(SB),NOSPLIT,$0-48
 	RET
 
 // Darwin stat syscall numbers (direct, not through translation table).
-#define SYS_DARWIN_FSTATAT 337
 #define SYS_DARWIN_STAT    338
 #define SYS_DARWIN_FSTAT   339
 #define SYS_DARWIN_LSTAT   340
+#define SYS_DARWIN_FSTATAT 470
 
 // func darwinFstatat(dirfd int, path *byte, buf *byte, flags int) int32
 // Returns 0 on success, errno on error.
@@ -253,6 +253,10 @@ TEXT darwin_errno_to_cosmo<>(SB),NOSPLIT|NOFRAME,$0
 	BEQ	darwin_errno_etimedout
 	CMP	$61, R0		// ECONNREFUSED
 	BEQ	darwin_errno_econnrefused
+	CMP	$62, R0		// ELOOP
+	BEQ	darwin_errno_eloop
+	CMP	$63, R0		// ENAMETOOLONG
+	BEQ	darwin_errno_enametoolong
 	RET
 
 darwin_errno_eagain:
@@ -293,4 +297,10 @@ darwin_errno_etimedout:
 	RET
 darwin_errno_econnrefused:
 	MOVD	$111, R0
+	RET
+darwin_errno_eloop:
+	MOVD	$40, R0
+	RET
+darwin_errno_enametoolong:
+	MOVD	$36, R0
 	RET

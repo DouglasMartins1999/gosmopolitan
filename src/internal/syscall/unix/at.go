@@ -7,6 +7,7 @@
 package unix
 
 import (
+	"internal/runtime/syscall/cosmo"
 	"syscall"
 	"unsafe"
 )
@@ -15,6 +16,31 @@ func Unlinkat(dirfd int, path string, flags int) error {
 	p, err := syscall.BytePtrFromString(path)
 	if err != nil {
 		return err
+	}
+
+	if syscall.CosmoDarwinHost() {
+		const (
+			darwinSYS_UNLINKAT = 472
+			darwinAT_FDCWD     = -0x2
+			darwinAT_REMOVEDIR = 0x80
+		)
+		if dirfd == AT_FDCWD {
+			dirfd = darwinAT_FDCWD
+		}
+		if flags == AT_REMOVEDIR {
+			flags = darwinAT_REMOVEDIR
+		}
+		_, _, errno := cosmo.RawSyscallDarwin(
+			darwinSYS_UNLINKAT,
+			uintptr(dirfd),
+			uintptr(unsafe.Pointer(p)),
+			uintptr(flags),
+			0, 0, 0,
+		)
+		if errno != 0 {
+			return syscall.Errno(errno)
+		}
+		return nil
 	}
 
 	_, _, errno := syscall.Syscall(unlinkatTrap, uintptr(dirfd), uintptr(unsafe.Pointer(p)), uintptr(flags))
@@ -26,6 +52,9 @@ func Unlinkat(dirfd int, path string, flags int) error {
 }
 
 func Openat(dirfd int, path string, flags int, perm uint32) (int, error) {
+	if syscall.CosmoDarwinHost() {
+		return syscall.Openat(dirfd, path, flags, perm)
+	}
 	p, err := syscall.BytePtrFromString(path)
 	if err != nil {
 		return 0, err
@@ -40,6 +69,9 @@ func Openat(dirfd int, path string, flags int, perm uint32) (int, error) {
 }
 
 func Readlinkat(dirfd int, path string, buf []byte) (int, error) {
+	if syscall.CosmoDarwinHost() {
+		return syscall.Readlinkat(dirfd, path, buf)
+	}
 	p0, err := syscall.BytePtrFromString(path)
 	if err != nil {
 		return 0, err
@@ -64,6 +96,9 @@ func Readlinkat(dirfd int, path string, buf []byte) (int, error) {
 }
 
 func Mkdirat(dirfd int, path string, mode uint32) error {
+	if syscall.CosmoDarwinHost() {
+		return syscall.Mkdirat(dirfd, path, mode)
+	}
 	p, err := syscall.BytePtrFromString(path)
 	if err != nil {
 		return err
@@ -80,7 +115,57 @@ func Mkdirat(dirfd int, path string, mode uint32) error {
 	return nil
 }
 
+func Fchmodat(dirfd int, path string, mode uint32, flags int) error {
+	p, err := syscall.BytePtrFromString(path)
+	if err != nil {
+		return err
+	}
+	if syscall.CosmoDarwinHost() {
+		const (
+			darwinSYS_FCHMODAT        = 467
+			darwinAT_FDCWD            = -0x2
+			darwinAT_SYMLINK_NOFOLLOW = 0x20
+		)
+		if dirfd == AT_FDCWD {
+			dirfd = darwinAT_FDCWD
+		}
+		switch flags {
+		case 0:
+		case AT_SYMLINK_NOFOLLOW:
+			flags = darwinAT_SYMLINK_NOFOLLOW
+		default:
+			return syscall.EINVAL
+		}
+		_, _, errno := cosmo.RawSyscallDarwin(
+			darwinSYS_FCHMODAT,
+			uintptr(dirfd),
+			uintptr(unsafe.Pointer(p)),
+			uintptr(mode),
+			uintptr(flags),
+			0,
+			0,
+		)
+		if errno != 0 {
+			return syscall.Errno(errno)
+		}
+		return nil
+	}
+	_, _, errno := syscall.Syscall6(fchmodatTrap,
+		uintptr(dirfd),
+		uintptr(unsafe.Pointer(p)),
+		uintptr(mode),
+		uintptr(flags),
+		0, 0)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
 func Fchownat(dirfd int, path string, uid, gid int, flags int) error {
+	if syscall.CosmoDarwinHost() {
+		return syscall.Fchownat(dirfd, path, uid, gid, flags)
+	}
 	p, err := syscall.BytePtrFromString(path)
 	if err != nil {
 		return err
@@ -99,6 +184,9 @@ func Fchownat(dirfd int, path string, uid, gid int, flags int) error {
 }
 
 func Renameat(olddirfd int, oldpath string, newdirfd int, newpath string) error {
+	if syscall.CosmoDarwinHost() {
+		return syscall.Renameat(olddirfd, oldpath, newdirfd, newpath)
+	}
 	oldp, err := syscall.BytePtrFromString(oldpath)
 	if err != nil {
 		return err
@@ -121,6 +209,9 @@ func Renameat(olddirfd int, oldpath string, newdirfd int, newpath string) error 
 }
 
 func Linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flag int) error {
+	if syscall.CosmoDarwinHost() {
+		return syscall.Linkat(olddirfd, oldpath, newdirfd, newpath, flag)
+	}
 	oldp, err := syscall.BytePtrFromString(oldpath)
 	if err != nil {
 		return err
@@ -143,6 +234,9 @@ func Linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flag int
 }
 
 func Symlinkat(oldpath string, newdirfd int, newpath string) error {
+	if syscall.CosmoDarwinHost() {
+		return syscall.Symlinkat(oldpath, newdirfd, newpath)
+	}
 	oldp, err := syscall.BytePtrFromString(oldpath)
 	if err != nil {
 		return err

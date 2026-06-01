@@ -319,10 +319,16 @@ TEXT runtime·pipe2(SB),NOSPLIT|NOFRAME,$0-20
 	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_pipe
-	// macOS: pipe via raw syscall
-	MOVD	$r+8(FP), R0
+	// macOS: pipe(2) returns readfd in R0 and writefd in R1.
 	MOVD	$SYS_darwin_pipe, R16
 	WORD	$0xd4001001
+	BCS	pipe_darwin_err
+	MOVW	R0, r+8(FP)
+	MOVW	R1, w+12(FP)
+	MOVW	$0, R0
+	B	pipe_done
+pipe_darwin_err:
+	NEG	R0, R0
 	B	pipe_done
 linux_pipe:
 	MOVD	$r+8(FP), R0

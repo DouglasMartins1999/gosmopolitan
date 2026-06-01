@@ -12,6 +12,7 @@
 package syscall
 
 import (
+	"internal/byteorder"
 	"internal/runtime/syscall/cosmo"
 	"unsafe"
 )
@@ -57,6 +58,7 @@ const (
 	darwinSYS_BIND            = 104
 	darwinSYS_CONNECT         = 98
 	darwinSYS_LISTEN          = 106
+	darwinSYS_FUTIMES         = 139
 	darwinSYS_GETSOCKNAME     = 32
 	darwinSYS_GETPEERNAME     = 31
 	darwinSYS_SHUTDOWN        = 134
@@ -68,14 +70,19 @@ const (
 	darwinSYS_GETSOCKOPT      = 118
 	darwinSYS_WAIT4           = 7
 	darwinSYS_PIPE            = 42
+	darwinSYS_MKFIFO          = 132
 	darwinSYS_RENAMEAT        = 465
 	darwinSYS_LINKAT          = 471
 	darwinSYS_UNLINKAT        = 472
 	darwinSYS_READLINKAT      = 473
 	darwinSYS_SYMLINKAT       = 474
 	darwinSYS_MKDIRAT         = 475
+	darwinSYS_FCHMODAT        = 467
 	darwinSYS_FCNTL           = 92
 	darwinSYS_SENDFILE        = 337
+	darwinSYS_GETDIRENTRIES64 = 344
+	darwinSYS_MMAP            = 197
+	darwinSYS_MUNMAP          = 73
 	darwinF_GETPATH           = 0x32
 	darwinSOL_SOCKET          = 0xffff
 	darwinIPV6_V6ONLY         = 0x1b
@@ -114,6 +121,9 @@ const (
 	darwinAT_EACCESS          = 0x10
 	darwinAT_SYMLINK_NOFOLLOW = 0x20
 	darwinAT_SYMLINK_FOLLOW   = 0x40
+	darwinMAP_ANON            = 0x1000
+	darwinMAP_PRIVATE         = 0x2
+	darwinMAP_SHARED          = 0x1
 )
 
 func CosmoDarwinHost() bool {
@@ -260,6 +270,31 @@ func darwinFcntlStatusFlagsFromHost(flags int) int {
 	return out | rest
 }
 
+func darwinFcntlCmd(cmd int) int {
+	switch cmd {
+	case F_DUPFD:
+		return 0x0
+	case F_DUPFD_CLOEXEC:
+		return 0x43
+	case F_GETFD:
+		return 0x1
+	case F_SETFD:
+		return 0x2
+	case F_GETFL:
+		return 0x3
+	case F_SETFL:
+		return 0x4
+	case F_GETLK:
+		return 0x7
+	case F_SETLK:
+		return 0x8
+	case F_SETLKW:
+		return 0x9
+	default:
+		return cmd
+	}
+}
+
 func darwinUnlinkatFlags(flags int) (int, Errno) {
 	out := 0
 	if flags&_AT_REMOVEDIR != 0 {
@@ -267,6 +302,27 @@ func darwinUnlinkatFlags(flags int) (int, Errno) {
 		flags &^= _AT_REMOVEDIR
 	}
 	if flags != 0 {
+		return 0, EINVAL
+	}
+	return out, 0
+}
+
+func darwinMmapFlags(flags int) (int, Errno) {
+	out := 0
+	rest := flags
+
+	mapBit := func(src, dst int) {
+		if rest&src != 0 {
+			out |= dst
+			rest &^= src
+		}
+	}
+
+	mapBit(MAP_SHARED, darwinMAP_SHARED)
+	mapBit(MAP_PRIVATE, darwinMAP_PRIVATE)
+	mapBit(MAP_ANON, darwinMAP_ANON)
+
+	if rest != 0 {
 		return 0, EINVAL
 	}
 	return out, 0
@@ -334,6 +390,7 @@ func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) 
 }
 
 func rawSyscallNoError(trap, a1, a2, a3 uintptr) (r1, r2 uintptr)
+func rawVforkSyscall(trap, a1, a2, a3 uintptr) (r1 uintptr, err Errno)
 
 func rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno)
 
@@ -366,10 +423,41 @@ func Faccessat(dirfd int, path string, mode uint32, flags int) (err error) {
 //sys	fchmodat(dirfd int, path string, mode uint32, flags int) (err error) = SYS_FCHMODAT
 
 func Fchmodat(dirfd int, path string, mode uint32, flags int) error {
+	if CosmoDarwinHost() {
+		_p0, err := BytePtrFromString(path)
+		if err != nil {
+			return err
+		}
+		darwinFlags := 0
+		switch flags {
+		case 0:
+		case _AT_SYMLINK_NOFOLLOW:
+			darwinFlags = darwinAT_SYMLINK_NOFOLLOW
+		default:
+			return EINVAL
+		}
+		_, _, e1 := cosmo.RawSyscallDarwin(
+			darwinSYS_FCHMODAT,
+			uintptr(darwinAtDirfd(dirfd)),
+			uintptr(unsafe.Pointer(_p0)),
+			uintptr(mode),
+			uintptr(darwinFlags),
+			0,
+			0,
+		)
+		if e1 != 0 {
+			return errnoErr(Errno(e1))
+		}
+		return nil
+	}
 	return fchmodat(dirfd, path, mode, flags)
 }
 
 //sys	linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flags int) (err error)
+
+func Linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flags int) error {
+	return linkat(olddirfd, oldpath, newdirfd, newpath, flags)
+}
 
 func Link(oldpath string, newpath string) (err error) {
 	return linkat(_AT_FDCWD, oldpath, _AT_FDCWD, newpath, 0)
@@ -377,6 +465,21 @@ func Link(oldpath string, newpath string) (err error) {
 
 func Mkdir(path string, mode uint32) (err error) {
 	return Mkdirat(_AT_FDCWD, path, mode)
+}
+
+func Mkfifo(path string, mode uint32) (err error) {
+	if CosmoDarwinHost() {
+		_p0, err := BytePtrFromString(path)
+		if err != nil {
+			return err
+		}
+		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_MKFIFO, uintptr(unsafe.Pointer(_p0)), uintptr(mode), 0, 0, 0, 0)
+		if e1 != 0 {
+			return errnoErr(Errno(e1))
+		}
+		return nil
+	}
+	return Mknod(path, mode|S_IFIFO, 0)
 }
 
 func Mknod(path string, mode uint32, dev int) (err error) {
@@ -391,6 +494,10 @@ func Open(path string, mode int, perm uint32) (fd int, err error) {
 
 func Openat(dirfd int, path string, flags int, mode uint32) (fd int, err error) {
 	return openat(dirfd, path, flags|O_LARGEFILE, mode)
+}
+
+func Readlinkat(dirfd int, path string, buf []byte) (int, error) {
+	return readlinkat(dirfd, path, buf)
 }
 
 func Pipe(p []int) error {
@@ -624,6 +731,10 @@ func Mkdirat(dirfd int, path string, mode uint32) (err error) {
 	return
 }
 
+func Symlinkat(oldpath string, newdirfd int, newpath string) error {
+	return symlinkat(oldpath, newdirfd, newpath)
+}
+
 //sys	Mknodat(dirfd int, path string, mode uint32, dev int) (err error)
 //sys	Fchownat(dirfd int, path string, uid int, gid int, flags int) (err error)
 //sys	Renameat(olddirfd int, oldpath string, newdirfd int, newpath string) (err error)
@@ -645,6 +756,15 @@ const (
 
 func Fstat(fd int, stat *Stat_t) (err error) {
 	return fstat(fd, stat)
+}
+
+func Fstatat(dirfd int, path string, stat *Stat_t, flags int) (err error) {
+	var p *byte
+	p, err = BytePtrFromString(path)
+	if err != nil {
+		return err
+	}
+	return fstatat(dirfd, p, stat, flags)
 }
 
 func Lchown(path string, uid int, gid int) (err error) {
@@ -734,8 +854,42 @@ func Munmap(b []byte) (err error) {
 
 var mapper = &mmapper{
 	active: make(map[*byte][]byte),
-	mmap:   mmap,
-	munmap: munmap,
+	mmap:   mmapHostAware,
+	munmap: munmapHostAware,
+}
+
+func mmapHostAware(addr uintptr, length uintptr, prot int, flags int, fd int, offset int64) (uintptr, error) {
+	if CosmoDarwinHost() {
+		darwinFlags, ferr := darwinMmapFlags(flags)
+		if ferr != 0 {
+			return 0, ferr
+		}
+		r0, _, e1 := cosmo.RawSyscallDarwin(
+			darwinSYS_MMAP,
+			addr,
+			length,
+			uintptr(prot),
+			uintptr(darwinFlags),
+			uintptr(fd),
+			uintptr(offset),
+		)
+		if e1 != 0 {
+			return 0, errnoErr(Errno(e1))
+		}
+		return uintptr(r0), nil
+	}
+	return mmap(addr, length, prot, flags, fd, offset)
+}
+
+func munmapHostAware(addr uintptr, length uintptr) error {
+	if CosmoDarwinHost() {
+		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_MUNMAP, addr, length, 0, 0, 0, 0)
+		if e1 != 0 {
+			return errnoErr(Errno(e1))
+		}
+		return nil
+	}
+	return munmap(addr, length)
 }
 
 //sys	Ioctl(fd int, req int, arg uintptr) (err error)
@@ -848,7 +1002,79 @@ func setrlimit(resource int, rlim *Rlimit) (err error) {
 }
 
 func ReadDirent(fd int, buf []byte) (n int, err error) {
+	if CosmoDarwinHost() {
+		return readDirentDarwinHost(fd, buf)
+	}
 	return Getdents(fd, buf)
+}
+
+func readDirentDarwinHost(fd int, buf []byte) (int, error) {
+	var base uint64
+	tmp := make([]byte, len(buf))
+	p := uintptr(unsafe.Pointer(&_zero))
+	if len(tmp) > 0 {
+		p = uintptr(unsafe.Pointer(&tmp[0]))
+	}
+	r0, _, e1 := cosmo.RawSyscallDarwin(
+		darwinSYS_GETDIRENTRIES64,
+		uintptr(fd),
+		p,
+		uintptr(len(tmp)),
+		uintptr(unsafe.Pointer(&base)),
+		0,
+		0,
+	)
+	if e1 != 0 {
+		return 0, errnoErr(Errno(e1))
+	}
+	n := int(r0)
+	if n == 0 {
+		return 0, nil
+	}
+	tmp = tmp[:n]
+
+	const (
+		darwinDirentInoOff    = 0
+		darwinDirentReclenOff = 16
+		darwinDirentNamlenOff = 18
+		darwinDirentTypeOff   = 20
+		darwinDirentNameOff   = 21
+	)
+
+	nameOff := int(unsafe.Offsetof(Dirent{}.Name))
+	reclenOff := int(unsafe.Offsetof(Dirent{}.Reclen))
+	typeOff := int(unsafe.Offsetof(Dirent{}.Type))
+	w := 0
+
+	for len(tmp) > 0 {
+		reclen := int(byteorder.LEUint16(tmp[darwinDirentReclenOff:]))
+		if reclen <= 0 || reclen > len(tmp) {
+			break
+		}
+		rec := tmp[:reclen]
+		tmp = tmp[reclen:]
+
+		namlen := int(byteorder.LEUint16(rec[darwinDirentNamlenOff:]))
+		if namlen < 0 || darwinDirentNameOff+namlen > len(rec) {
+			continue
+		}
+
+		outReclen := nameOff + namlen + 1
+		if w+outReclen > len(buf) {
+			break
+		}
+
+		out := buf[w : w+outReclen]
+		for i := range out {
+			out[i] = 0
+		}
+		byteorder.LEPutUint64(out[darwinDirentInoOff:], byteorder.LEUint64(rec[darwinDirentInoOff:]))
+		byteorder.LEPutUint16(out[reclenOff:], uint16(outReclen))
+		out[typeOff] = rec[darwinDirentTypeOff]
+		copy(out[nameOff:], rec[darwinDirentNameOff:darwinDirentNameOff+namlen])
+		w += outReclen
+	}
+	return w, nil
 }
 
 func Shutdown(s int, how int) (err error) {

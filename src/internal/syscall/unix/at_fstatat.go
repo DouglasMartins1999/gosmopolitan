@@ -12,6 +12,9 @@ import (
 )
 
 func Fstatat(dirfd int, path string, stat *syscall.Stat_t, flags int) error {
+	if syscall.CosmoDarwinHost() {
+		return syscall.Fstatat(dirfd, path, stat, flags)
+	}
 	var p *byte
 	p, err := syscall.BytePtrFromString(path)
 	if err != nil {

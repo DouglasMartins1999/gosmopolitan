@@ -235,8 +235,8 @@ DATA darwin_syscall_table+0x0a4(SB)/4, $0		// 41
 DATA darwin_syscall_table+0x0a8(SB)/4, $0		// 42
 DATA darwin_syscall_table+0x0ac(SB)/4, $157		// 43 STATFS→statfs(157)
 DATA darwin_syscall_table+0x0b0(SB)/4, $158		// 44 FSTATFS→fstatfs(158)
-DATA darwin_syscall_table+0x0b4(SB)/4, $47		// 45 TRUNCATE→truncate(47)
-DATA darwin_syscall_table+0x0b8(SB)/4, $48		// 46 FTRUNCATE→ftruncate(48)
+DATA darwin_syscall_table+0x0b4(SB)/4, $200		// 45 TRUNCATE→truncate(200)
+DATA darwin_syscall_table+0x0b8(SB)/4, $201		// 46 FTRUNCATE→ftruncate(201)
 DATA darwin_syscall_table+0x0bc(SB)/4, $0		// 47
 DATA darwin_syscall_table+0x0c0(SB)/4, $336		// 48 FACCESSAT→faccessat(336)
 DATA darwin_syscall_table+0x0c4(SB)/4, $12		// 49 CHDIR→chdir(12)

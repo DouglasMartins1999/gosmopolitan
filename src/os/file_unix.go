@@ -163,8 +163,21 @@ func newFile(fd int, name string, kind newFileKind, nonBlocking bool) *File {
 	// we assume those callers know what they were doing, so we won't
 	// perform this check and allow it to be added to the kqueue.
 	if kind == kindOpenFile {
+		hostUsesBSDKqueue := false
+		hostIsDarwinKqueue := false
 		switch runtime.GOOS {
-		case "darwin", "ios", "dragonfly", "freebsd", "netbsd", "openbsd":
+		case "darwin", "ios":
+			hostUsesBSDKqueue = true
+			hostIsDarwinKqueue = true
+		case "dragonfly", "freebsd", "netbsd", "openbsd":
+			hostUsesBSDKqueue = true
+		case "cosmo":
+			if syscall.CosmoDarwinHost() {
+				hostUsesBSDKqueue = true
+				hostIsDarwinKqueue = true
+			}
+		}
+		if hostUsesBSDKqueue {
 			var st syscall.Stat_t
 			err := ignoringEINTR(func() error {
 				return syscall.Fstat(fd, &st)
@@ -185,7 +198,7 @@ func newFile(fd int, name string, kind newFileKind, nonBlocking bool) *File {
 			// on Darwin, kqueue does not work properly with fifos:
 			// closing the last writer does not cause a kqueue event
 			// for any readers. See issue #24164.
-			if (runtime.GOOS == "darwin" || runtime.GOOS == "ios") && typ == syscall.S_IFIFO {
+			if hostIsDarwinKqueue && typ == syscall.S_IFIFO {
 				pollable = false
 			}
 		}
@@ -245,7 +258,7 @@ const DevNull = "/dev/null"
 // Changes here should be reflected in openDirAt and openDirNolog, if relevant.
 func openFileNolog(name string, flag int, perm FileMode) (*File, error) {
 	setSticky := false
-	if !supportsCreateWithStickyBit && flag&O_CREATE != 0 && perm&ModeSticky != 0 {
+	if hostNeedsPostCreateStickyBit() && flag&O_CREATE != 0 && perm&ModeSticky != 0 {
 		if _, err := Stat(name); IsNotExist(err) {
 			setSticky = true
 		}

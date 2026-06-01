@@ -57,6 +57,10 @@ import (
 	"unsafe"
 )
 
+func hostNeedsPostCreateStickyBit() bool {
+	return !supportsCreateWithStickyBit || (runtime.GOOS == "cosmo" && syscall.CosmoDarwinHost())
+}
+
 // Name returns the name of the file as presented to Open.
 //
 // It is safe to call Name after [Close].
@@ -335,7 +339,7 @@ func Mkdir(name string, perm FileMode) error {
 	}
 
 	// mkdir(2) itself won't handle the sticky bit on *BSD and Solaris
-	if !supportsCreateWithStickyBit && perm&ModeSticky != 0 {
+	if hostNeedsPostCreateStickyBit() && perm&ModeSticky != 0 {
 		e = setStickyBit(name)
 
 		if e != nil {
