@@ -241,6 +241,8 @@ TEXT darwin_errno_to_cosmo<>(SB),NOSPLIT|NOFRAME,$0
 	BEQ	darwin_errno_eaddrinuse
 	CMP	$49, R0		// EADDRNOTAVAIL
 	BEQ	darwin_errno_eaddrnotavail
+	CMP	$53, R0		// ECONNABORTED
+	BEQ	darwin_errno_econnaborted
 	CMP	$54, R0		// ECONNRESET
 	BEQ	darwin_errno_econnreset
 	CMP	$56, R0		// EISCONN
@@ -273,6 +275,9 @@ darwin_errno_eaddrinuse:
 	RET
 darwin_errno_eaddrnotavail:
 	MOVD	$99, R0
+	RET
+darwin_errno_econnaborted:
+	MOVD	$103, R0
 	RET
 darwin_errno_econnreset:
 	MOVD	$104, R0

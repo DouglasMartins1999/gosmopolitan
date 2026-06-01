@@ -87,6 +87,8 @@ func darwinErrnoToCosmo(errno Errno) Errno {
 		return EADDRINUSE
 	case 49:
 		return EADDRNOTAVAIL
+	case 53:
+		return ECONNABORTED
 	case 54:
 		return ECONNRESET
 	case 56:

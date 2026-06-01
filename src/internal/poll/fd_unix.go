@@ -7,6 +7,7 @@
 package poll
 
 import (
+	"internal/cosmo"
 	"internal/strconv"
 	"internal/syscall/unix"
 	"io"
@@ -92,6 +93,17 @@ func (fd *FD) Close() error {
 	if !fd.fdmu.increfAndClose() {
 		return errClosing(fd.isFile)
 	}
+	if !fd.isFile {
+		println("POLL close begin fd=", fd.Sysfd)
+		if fd.IsStream {
+			sherr := syscall.Shutdown(fd.Sysfd, syscall.SHUT_RDWR)
+			println("POLL close shutdown fd=", fd.Sysfd, " err=", sherr)
+		}
+		if fd.pd.runtimeCtx != 0 {
+			println("POLL close deadline fd=", fd.Sysfd)
+			runtime_pollSetDeadline(fd.pd.runtimeCtx, -1, 'r'+'w')
+		}
+	}
 
 	// Unblock any I/O.  Once it all unblocks and returns,
 	// so that it cannot be referring to fd.sysfd anymore,
@@ -99,10 +111,16 @@ func (fd *FD) Close() error {
 	// fairly quickly, since all the I/O is non-blocking, and any
 	// attempts to block in the pollDesc will return errClosing(fd.isFile).
 	fd.pd.evict()
+	if !fd.isFile {
+		println("POLL close evict fd=", fd.Sysfd)
+	}
 
 	// The call to decref will call destroy if there are no other
 	// references.
 	err := fd.decref()
+	if !fd.isFile {
+		println("POLL close decref fd=", fd.Sysfd, " err=", err)
+	}
 
 	// Wait until the descriptor is closed. If this was the only
 	// reference, it is already closed. Only wait if the file has
@@ -112,6 +130,9 @@ func (fd *FD) Close() error {
 	// we have exclusive access to fd.
 	if fd.isBlocking == 0 {
 		runtime_Semacquire(&fd.csema)
+		if !fd.isFile {
+			println("POLL close sema fd=", fd.Sysfd)
+		}
 	}
 
 	return err
@@ -158,16 +179,34 @@ func (fd *FD) Read(p []byte) (int, error) {
 		p = p[:maxRW]
 	}
 	for {
+		if cosmo.IsDarwin() && !fd.isFile {
+			println("POLL read call fd=", fd.Sysfd)
+		}
 		n, err := ignoringEINTRIO(syscall.Read, fd.Sysfd, p)
+		if cosmo.IsDarwin() && !fd.isFile {
+			println("POLL read after fd=", fd.Sysfd, " n=", n, " err=", err)
+		}
 		if err != nil {
 			n = 0
 			if err == syscall.EAGAIN && fd.pd.pollable() {
+				if cosmo.IsDarwin() && !fd.isFile {
+					println("POLL read wait fd=", fd.Sysfd)
+				}
 				if err = fd.pd.waitRead(fd.isFile); err == nil {
+					if cosmo.IsDarwin() && !fd.isFile {
+						println("POLL read wake fd=", fd.Sysfd)
+					}
 					continue
+				}
+				if cosmo.IsDarwin() && !fd.isFile {
+					println("POLL read waiterr fd=", fd.Sysfd, " err=", err)
 				}
 			}
 		}
 		err = fd.eofError(n, err)
+		if cosmo.IsDarwin() && !fd.isFile {
+			println("POLL read ret fd=", fd.Sysfd, " n=", n, " err=", err)
+		}
 		return n, err
 	}
 }
@@ -602,6 +641,9 @@ func (fd *FD) Accept() (int, syscall.Sockaddr, string, error) {
 	}
 	for {
 		s, rsa, errcall, err := accept(fd.Sysfd)
+		if cosmo.IsDarwin() && !fd.isFile {
+			println("POLL accept ret fd=", fd.Sysfd, " s=", s, " errcall=", errcall, " err=", err)
+		}
 		if err == nil {
 			return s, rsa, "", err
 		}

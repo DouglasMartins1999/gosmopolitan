@@ -19,6 +19,7 @@
 
 #define CLOCK_REALTIME 0
 #define CLOCK_MONOTONIC 1
+#define CLOCK_MONOTONIC_DARWIN 6
 
 // Linux ARM64 syscall numbers
 #define SYS_exit		93
@@ -581,8 +582,8 @@ noswitch:
 	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_nanotime
-	// macOS: clock_gettime via loader Syslib
-	MOVW	$CLOCK_MONOTONIC, R0
+	// macOS: clock_gettime via loader Syslib with Darwin clock id.
+	MOVW	$CLOCK_MONOTONIC_DARWIN, R0
 	MOVD	RSP, R1
 	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_CLOCK_GETTIME(R12), R11

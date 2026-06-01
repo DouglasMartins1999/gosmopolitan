@@ -342,6 +342,9 @@ func poll_runtime_pollReset(pd *pollDesc, mode int) int {
 func poll_runtime_pollWait(pd *pollDesc, mode int) int {
 	errcode := netpollcheckerr(pd, int32(mode))
 	if errcode != pollNoError {
+		if GOOS == "cosmo" {
+			println("NETPOLL wait preerr fd=", pd.fd, " mode=", mode, " err=", errcode)
+		}
 		return errcode
 	}
 	// As for now only Solaris, illumos, AIX and wasip1 use level-triggered IO.
@@ -351,11 +354,17 @@ func poll_runtime_pollWait(pd *pollDesc, mode int) int {
 	for !netpollblock(pd, int32(mode), false) {
 		errcode = netpollcheckerr(pd, int32(mode))
 		if errcode != pollNoError {
+			if GOOS == "cosmo" {
+				println("NETPOLL wait err fd=", pd.fd, " mode=", mode, " err=", errcode)
+			}
 			return errcode
 		}
 		// Can happen if timeout has fired and unblocked us,
 		// but before we had a chance to run, timeout has been reset.
 		// Pretend it has not happened and retry.
+	}
+	if GOOS == "cosmo" {
+		println("NETPOLL wait ready fd=", pd.fd, " mode=", mode)
 	}
 	return pollNoError
 }
@@ -450,6 +459,9 @@ func poll_runtime_pollSetDeadline(pd *pollDesc, d int64, mode int) {
 
 //go:linkname poll_runtime_pollUnblock internal/poll.runtime_pollUnblock
 func poll_runtime_pollUnblock(pd *pollDesc) {
+	if GOOS == "cosmo" {
+		println("NETPOLL unblock begin fd=", pd.fd)
+	}
 	lock(&pd.lock)
 	if pd.closing {
 		throw("runtime: unblock on closing polldesc")
@@ -471,6 +483,9 @@ func poll_runtime_pollUnblock(pd *pollDesc) {
 		pd.wrun = false
 	}
 	unlock(&pd.lock)
+	if GOOS == "cosmo" {
+		println("NETPOLL unblock post fd=", pd.fd, " rg=", rg != nil, " wg=", wg != nil)
+	}
 	if rg != nil {
 		netpollgoready(rg, 3)
 	}

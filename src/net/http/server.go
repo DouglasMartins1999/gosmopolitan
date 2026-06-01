@@ -1753,6 +1753,10 @@ func (c *conn) finalFlush() {
 // Close the connection.
 func (c *conn) close() {
 	c.finalFlush()
+	if c.r != nil {
+		println("HTTPSRV conn.close abortPendingRead")
+		c.r.abortPendingRead()
+	}
 	c.rwc.Close()
 }
 
@@ -1828,6 +1832,7 @@ const (
 
 func (c *conn) setState(nc net.Conn, state ConnState, runHook bool) {
 	srv := c.server
+	println("HTTPSRV setState begin", state)
 	switch state {
 	case StateNew:
 		srv.trackConn(c, true)
@@ -1840,11 +1845,14 @@ func (c *conn) setState(nc net.Conn, state ConnState, runHook bool) {
 	packedState := uint64(time.Now().Unix()<<8) | uint64(state)
 	c.curState.Store(packedState)
 	if !runHook {
+		println("HTTPSRV setState skiphook", state)
 		return
 	}
 	if hook := srv.ConnState; hook != nil {
+		println("HTTPSRV setState hook", state)
 		hook(nc, state)
 	}
+	println("HTTPSRV setState done", state)
 }
 
 func (c *conn) getState() (state ConnState, unixSec int64) {
@@ -1901,6 +1909,7 @@ func (c *conn) serve(ctx context.Context) {
 	ctx = context.WithValue(ctx, LocalAddrContextKey, c.rwc.LocalAddr())
 	var inFlightResponse *response
 	defer func() {
+		println("HTTPSRV serve defer enter")
 		if err := recover(); err != nil && err != ErrAbortHandler {
 			const size = 64 << 10
 			buf := make([]byte, size)
@@ -1916,8 +1925,11 @@ func (c *conn) serve(ctx context.Context) {
 				inFlightResponse.conn.r.abortPendingRead()
 				inFlightResponse.reqBody.Close()
 			}
+			println("HTTPSRV serve defer close")
 			c.close()
+			println("HTTPSRV serve defer closed")
 			c.setState(c.rwc, StateClosed, runHooks)
+			println("HTTPSRV serve defer stateclosed")
 		}
 	}()
 
@@ -2107,6 +2119,7 @@ func (c *conn) serve(ctx context.Context) {
 		// ReadTimeout from starting until the first bytes of the next request
 		// have been received.
 		if _, err := c.bufr.Peek(4); err != nil {
+			println("HTTPSRV peek err")
 			return
 		}
 
@@ -3201,6 +3214,7 @@ func (s *Server) RegisterOnShutdown(f func()) {
 func (s *Server) closeIdleConns() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	println("HTTPSRV closeIdleConns begin")
 	quiescent := true
 	for c := range s.activeConn {
 		st, unixSec := c.getState()
@@ -3216,9 +3230,12 @@ func (s *Server) closeIdleConns() bool {
 			quiescent = false
 			continue
 		}
+		println("HTTPSRV closeIdleConns closing idle")
 		c.rwc.Close()
+		println("HTTPSRV closeIdleConns closed idle")
 		delete(s.activeConn, c)
 	}
+	println("HTTPSRV closeIdleConns done")
 	return quiescent
 }
 
@@ -3433,10 +3450,16 @@ func (s *Server) Serve(l net.Listener) error {
 	for {
 		rw, err := l.Accept()
 		if err != nil {
+			println("HTTPSRV accept err", err.Error())
+			if ne, ok := err.(net.Error); ok {
+				println("HTTPSRV accept neterr temporary=", ne.Temporary(), " timeout=", ne.Timeout())
+			}
 			if s.shuttingDown() {
+				println("HTTPSRV accept shuttingDown")
 				return ErrServerClosed
 			}
 			if ne, ok := err.(net.Error); ok && ne.Temporary() {
+				println("HTTPSRV accept temporary retry")
 				if tempDelay == 0 {
 					tempDelay = 5 * time.Millisecond
 				} else {
@@ -3449,6 +3472,7 @@ func (s *Server) Serve(l net.Listener) error {
 				time.Sleep(tempDelay)
 				continue
 			}
+			println("HTTPSRV accept return err")
 			return err
 		}
 		connCtx := ctx
@@ -3592,6 +3616,7 @@ func (s *Server) trackListener(ln *net.Listener, add bool) bool {
 }
 
 func (s *Server) trackConn(c *conn, add bool) {
+	println("HTTPSRV trackConn begin add=", add)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.activeConn == nil {
@@ -3602,6 +3627,7 @@ func (s *Server) trackConn(c *conn, add bool) {
 	} else {
 		delete(s.activeConn, c)
 	}
+	println("HTTPSRV trackConn done add=", add)
 }
 
 func (s *Server) idleTimeout() time.Duration {
