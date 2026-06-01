@@ -18,6 +18,16 @@
 #define SYS_OPENAT_DARWIN 463
 #define DARWIN_AT_FDCWD -2
 
+// func darwinHostCall2(fn, a1, a2 uintptr) uintptr
+// Calls an arbitrary Darwin C ABI function pointer directly.
+TEXT ·darwinHostCall2(SB),NOSPLIT,$0-32
+	MOVD	fn+0(FP), R11
+	MOVD	a1+8(FP), R0
+	MOVD	a2+16(FP), R1
+	BL	(R11)
+	MOVD	R0, ret+24(FP)
+	RET
+
 // func rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno)
 // Fast-path for the 4 most common syscalls. Called from RawSyscall6 when hostOS=XNU.
 TEXT ·rawSyscall6Darwin(SB),NOSPLIT,$0-80

@@ -21,57 +21,69 @@ type cosmoSyslib struct {
 	magic   int32
 	version int32
 
-	fork                    uintptr
-	pipe                    uintptr
-	clockGettime            uintptr
-	nanosleep               uintptr
-	mmap                    uintptr
-	jitSupported            uintptr
-	jitProtect              uintptr
-	icacheInv               uintptr
-	pthreadCreate           uintptr
-	pthreadExit             uintptr
-	pthreadKill             uintptr
-	pthreadSigmask          uintptr
-	pthreadSetname          uintptr
-	dispatchSemCreate       uintptr
-	dispatchSemSignal       uintptr
-	dispatchSemWait         uintptr
-	dispatchWalltime        uintptr
-	pthreadSelf             uintptr
-	dispatchRelease         uintptr
-	raise                   uintptr
-	pthreadJoin             uintptr
-	pthreadYield            uintptr
-	pthreadStackMin         int32
-	sizeofPthreadAttr       int32
-	pthreadAttrInit         uintptr
-	pthreadAttrDestroy      uintptr
-	pthreadAttrSetstacksize uintptr
-	pthreadAttrSetguardsize uintptr
-	exit                    uintptr
-	close                   uintptr
-	munmap                  uintptr
-	openat                  uintptr
-	write                   uintptr
-	read                    uintptr
-	sigaction               uintptr
-	pselect                 uintptr
-	mprotect                uintptr
-	sigaltstack             uintptr
-	getentropy              uintptr
-	semOpen                 uintptr
-	semUnlink               uintptr
-	semClose                uintptr
-	semPost                 uintptr
-	semWait                 uintptr
-	semTrywait              uintptr
-	getrlimit               uintptr
-	setrlimit               uintptr
-	dlopen                  uintptr
-	dlsym                   uintptr
-	dlclose                 uintptr
-	dlerror                 uintptr
+	fork                            uintptr
+	pipe                            uintptr
+	clockGettime                    uintptr
+	nanosleep                       uintptr
+	mmap                            uintptr
+	jitSupported                    uintptr
+	jitProtect                      uintptr
+	icacheInv                       uintptr
+	pthreadCreate                   uintptr
+	pthreadExit                     uintptr
+	pthreadKill                     uintptr
+	pthreadSigmask                  uintptr
+	pthreadSetname                  uintptr
+	dispatchSemCreate               uintptr
+	dispatchSemSignal               uintptr
+	dispatchSemWait                 uintptr
+	dispatchWalltime                uintptr
+	pthreadSelf                     uintptr
+	dispatchRelease                 uintptr
+	raise                           uintptr
+	pthreadJoin                     uintptr
+	pthreadYield                    uintptr
+	pthreadStackMin                 int32
+	sizeofPthreadAttr               int32
+	pthreadAttrInit                 uintptr
+	pthreadAttrDestroy              uintptr
+	pthreadAttrSetstacksize         uintptr
+	pthreadAttrSetguardsize         uintptr
+	exit                            uintptr
+	close                           uintptr
+	munmap                          uintptr
+	openat                          uintptr
+	write                           uintptr
+	read                            uintptr
+	sigaction                       uintptr
+	pselect                         uintptr
+	mprotect                        uintptr
+	sigaltstack                     uintptr
+	getentropy                      uintptr
+	semOpen                         uintptr
+	semUnlink                       uintptr
+	semClose                        uintptr
+	semPost                         uintptr
+	semWait                         uintptr
+	semTrywait                      uintptr
+	getrlimit                       uintptr
+	setrlimit                       uintptr
+	dlopen                          uintptr
+	dlsym                           uintptr
+	dlclose                         uintptr
+	dlerror                         uintptr
+	pthreadCPUNumberNP              uintptr
+	sysctl                          uintptr
+	sysctlbyname                    uintptr
+	sysctlnametomib                 uintptr
+	posixSpawn                      uintptr
+	posixSpawnFileActionsInit       uintptr
+	posixSpawnFileActionsDestroy    uintptr
+	posixSpawnFileActionsAddclose   uintptr
+	posixSpawnFileActionsAdddup2    uintptr
+	posixSpawnFileActionsAddchdirNP uintptr
+	sizeofPosixSpawnFileActions     int32
+	gosmoPosixSpawn                 uintptr
 }
 
 type syslibCall2Args struct {
@@ -106,13 +118,6 @@ func syslib_call6_trampoline()
 
 var pthreadKeyCreateName = []byte("pthread_key_create\x00")
 var pthreadSetspecificName = []byte("pthread_setspecific\x00")
-var posixSpawnName = []byte("posix_spawn\x00")
-var posixSpawnFileActionsInitName = []byte("posix_spawn_file_actions_init\x00")
-var posixSpawnFileActionsDestroyName = []byte("posix_spawn_file_actions_destroy\x00")
-var posixSpawnFileActionsAddcloseName = []byte("posix_spawn_file_actions_addclose\x00")
-var posixSpawnFileActionsAdddup2Name = []byte("posix_spawn_file_actions_adddup2\x00")
-var posixSpawnFileActionsAddchdirNPName = []byte("posix_spawn_file_actions_addchdir_np\x00")
-var nsGetExecutablePathName = []byte("_NSGetExecutablePath\x00")
 var cosmoTLSKey pthreadkey
 var cosmoDarwinPosixSpawnFn uintptr
 var cosmoDarwinPosixSpawnFileActionsInitFn uintptr
@@ -120,7 +125,7 @@ var cosmoDarwinPosixSpawnFileActionsDestroyFn uintptr
 var cosmoDarwinPosixSpawnFileActionsAddcloseFn uintptr
 var cosmoDarwinPosixSpawnFileActionsAdddup2Fn uintptr
 var cosmoDarwinPosixSpawnFileActionsAddchdirNPFn uintptr
-var cosmoDarwinNSGetExecutablePathFn uintptr
+var cosmoDarwinGosmoPosixSpawnFn uintptr
 
 //go:nosplit
 func syslibCall2(fn, a1, a2 uintptr) uintptr {
@@ -200,13 +205,17 @@ func cosmoDarwinInitOptionalSymbols() {
 	if cosmoDarwinPosixSpawnFn != 0 {
 		return
 	}
-	cosmoDarwinPosixSpawnFn = cosmoDarwinResolveSymbol(&posixSpawnName[0])
-	cosmoDarwinPosixSpawnFileActionsInitFn = cosmoDarwinResolveSymbol(&posixSpawnFileActionsInitName[0])
-	cosmoDarwinPosixSpawnFileActionsDestroyFn = cosmoDarwinResolveSymbol(&posixSpawnFileActionsDestroyName[0])
-	cosmoDarwinPosixSpawnFileActionsAddcloseFn = cosmoDarwinResolveSymbol(&posixSpawnFileActionsAddcloseName[0])
-	cosmoDarwinPosixSpawnFileActionsAdddup2Fn = cosmoDarwinResolveSymbol(&posixSpawnFileActionsAdddup2Name[0])
-	cosmoDarwinPosixSpawnFileActionsAddchdirNPFn = cosmoDarwinResolveSymbol(&posixSpawnFileActionsAddchdirNPName[0])
-	cosmoDarwinNSGetExecutablePathFn = cosmoDarwinResolveSymbol(&nsGetExecutablePathName[0])
+	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
+	if syslib == nil || syslib.version < 13 {
+		return
+	}
+	cosmoDarwinPosixSpawnFn = syslib.posixSpawn
+	cosmoDarwinPosixSpawnFileActionsInitFn = syslib.posixSpawnFileActionsInit
+	cosmoDarwinPosixSpawnFileActionsDestroyFn = syslib.posixSpawnFileActionsDestroy
+	cosmoDarwinPosixSpawnFileActionsAddcloseFn = syslib.posixSpawnFileActionsAddclose
+	cosmoDarwinPosixSpawnFileActionsAdddup2Fn = syslib.posixSpawnFileActionsAdddup2
+	cosmoDarwinPosixSpawnFileActionsAddchdirNPFn = syslib.posixSpawnFileActionsAddchdirNP
+	cosmoDarwinGosmoPosixSpawnFn = syslib.gosmoPosixSpawn
 }
 
 //go:linkname syscall_cosmoDarwinPosixSpawnAddr syscall.cosmoDarwinPosixSpawnAddr
@@ -245,10 +254,20 @@ func syscall_cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr() uintptr {
 	return cosmoDarwinPosixSpawnFileActionsAddchdirNPFn
 }
 
-//go:linkname syscall_cosmoDarwinNSGetExecutablePathAddr syscall.cosmoDarwinNSGetExecutablePathAddr
+//go:linkname syscall_cosmoDarwinPosixSpawnFileActionsSize syscall.cosmoDarwinPosixSpawnFileActionsSize
 //go:nosplit
-func syscall_cosmoDarwinNSGetExecutablePathAddr() uintptr {
-	return cosmoDarwinNSGetExecutablePathFn
+func syscall_cosmoDarwinPosixSpawnFileActionsSize() uintptr {
+	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
+	if syslib == nil || syslib.version < 12 {
+		return 0
+	}
+	return uintptr(syslib.sizeofPosixSpawnFileActions)
+}
+
+//go:linkname syscall_cosmoDarwinSpawnReqAddr syscall.cosmoDarwinSpawnReqAddr
+//go:nosplit
+func syscall_cosmoDarwinSpawnReqAddr() uintptr {
+	return cosmoDarwinGosmoPosixSpawnFn
 }
 
 //go:linkname syscall_cosmoDarwinCall2 syscall.cosmoDarwinCall2

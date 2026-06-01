@@ -66,6 +66,8 @@ const (
 	darwinSYS_RECVMSG         = 27
 	darwinSYS_SETSOCKOPT      = 105
 	darwinSYS_GETSOCKOPT      = 118
+	darwinSYS_WAIT4           = 7
+	darwinSYS_PIPE            = 42
 	darwinSYS_RENAMEAT        = 465
 	darwinSYS_LINKAT          = 471
 	darwinSYS_UNLINKAT        = 472
@@ -401,6 +403,33 @@ func Pipe2(p []int, flags int) error {
 	if len(p) != 2 {
 		return EINVAL
 	}
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		if flags &^ (O_CLOEXEC | O_NONBLOCK) != 0 {
+			return EINVAL
+		}
+		r0, r1, e1 := cosmo.RawSyscallDarwin(darwinSYS_PIPE, 0, 0, 0, 0, 0, 0)
+		if e1 != 0 {
+			return errnoErr(Errno(e1))
+		}
+		p[0], p[1] = int(r0), int(r1)
+		if flags&O_CLOEXEC != 0 {
+			CloseOnExec(p[0])
+			CloseOnExec(p[1])
+		}
+		if flags&O_NONBLOCK != 0 {
+			if err := SetNonblock(p[0], true); err != nil {
+				Close(p[0])
+				Close(p[1])
+				return err
+			}
+			if err := SetNonblock(p[1], true); err != nil {
+				Close(p[0])
+				Close(p[1])
+				return err
+			}
+		}
+		return nil
+	}
 	var pp [2]_C_int
 	err := pipe2(&pp, flags)
 	if err == nil {
@@ -555,6 +584,17 @@ func (w WaitStatus) TrapCause() int {
 
 func Wait4(pid int, wstatus *WaitStatus, options int, rusage *Rusage) (wpid int, err error) {
 	var status _C_int
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		r0, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_WAIT4, uintptr(pid), uintptr(unsafe.Pointer(&status)), uintptr(options), uintptr(unsafe.Pointer(rusage)), 0, 0)
+		wpid = int(r0)
+		if e1 != 0 {
+			err = errnoErr(Errno(e1))
+		}
+		if wstatus != nil {
+			*wstatus = WaitStatus(status)
+		}
+		return
+	}
 	wpid, err = wait4(pid, &status, options, rusage)
 	if wstatus != nil {
 		*wstatus = WaitStatus(status)

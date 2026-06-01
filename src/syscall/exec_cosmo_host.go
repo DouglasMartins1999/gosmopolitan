@@ -11,6 +11,59 @@ import (
 	"unsafe"
 )
 
+func darwinHostCString(p *byte) string {
+	if p == nil {
+		return ""
+	}
+	n := 0
+	for *(*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(p)) + uintptr(n))) != 0 {
+		n++
+	}
+	return string(unsafe.Slice(p, n))
+}
+
+func darwinHostResolvePath(path *byte, dir *byte) string {
+	name := darwinHostCString(path)
+	if name == "" {
+		return ""
+	}
+	if len(name) > 0 && name[0] == '/' {
+		return name
+	}
+	base := darwinHostCString(dir)
+	if base == "" {
+		return name
+	}
+	if base[len(base)-1] == '/' {
+		return base + name
+	}
+	return base + "/" + name
+}
+
+func darwinHostIsAPE(path *byte, dir *byte) bool {
+	name := darwinHostResolvePath(path, dir)
+	if name == "" {
+		return false
+	}
+	fd, err := Open(name, O_RDONLY, 0)
+	if err != nil {
+		return false
+	}
+	defer Close(fd)
+
+	var hdr [8]byte
+	n, err := Read(fd, hdr[:])
+	if err != nil || n < len(hdr) {
+		return false
+	}
+	switch string(hdr[:]) {
+	case "MZqFpD='", "jartsr='", "APEDBG='":
+		return true
+	default:
+		return false
+	}
+}
+
 func validateDarwinHostProcAttr(attr *ProcAttr, sys *SysProcAttr) error {
 	switch {
 	case sys == nil:
@@ -70,24 +123,12 @@ func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAt
 
 	initDarwinHostSymbols()
 
-	var actions darwinSpawnFileActions
-	if errno := darwinSpawnFileActionsInit(&actions); errno != 0 {
-		return 0, errno
-	}
-	defer darwinSpawnFileActionsDestroy(&actions)
-
 	var dirErr error
-	if dir != nil {
-		if errno := darwinSpawnFileActionsAddchdirNP(&actions, dir); errno != 0 {
-			if errno == ENOSYS {
-				dirErr = errorspkg.New("syscall: Dir requires posix_spawn_file_actions_addchdir_np on Darwin host")
-			} else {
-				dirErr = errno
-			}
-		}
-		if dirErr != nil {
-			return 0, dirErr
-		}
+	if dir != nil && darwinSpawnReqFn == 0 && darwinPosixSpawnAddchdirNPFn == 0 {
+		dirErr = errorspkg.New("syscall: Dir requires posix_spawn_file_actions_addchdir_np on Darwin host")
+	}
+	if dirErr != nil {
+		return 0, dirErr
 	}
 
 	fd := make([]int, len(attr.Files))
@@ -105,46 +146,93 @@ func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAt
 		if fd[i] < 0 {
 			return 0, EBADF
 		}
-		if fd[i] <= i {
-			nfd, err := Fcntl(fd[i], F_DUPFD, minfd)
-			if err != nil {
-				return 0, err
-			}
-			CloseOnExec(nfd)
-			fd[i] = nfd
-			temp = append(temp, nfd)
-			minfd = nfd + 1
+		nfd, err := Fcntl(fd[i], F_DUPFD, minfd)
+		if err != nil {
+			return 0, err
 		}
+		fd[i] = nfd
+		temp = append(temp, nfd)
+		minfd = nfd + 1
 	}
 	defer func() {
 		for _, nfd := range temp {
 			Close(nfd)
 		}
 	}()
+	spawnPath := argv0
+	spawnArgv := argv
+	if darwinHostIsAPE(argv0, dir) {
+		shPath, err := BytePtrFromString("/bin/sh")
+		if err != nil {
+			return 0, err
+		}
+		shArgv := make([]*byte, len(argv)+1)
+		shArgv[0] = shPath
+		shArgv[1] = argv0
+		copy(shArgv[2:], argv[1:])
+		spawnPath = shPath
+		spawnArgv = shArgv
+	}
+
+	var pid32 int32
+	if darwinHostSymbolUsable(darwinSpawnReqFn) {
+		cfds := make([]_C_int, len(fd))
+		for i, nfd := range fd {
+			cfds[i] = _C_int(nfd)
+		}
+		req := darwinSpawnReq{
+			pid:  uintptr(unsafe.Pointer(&pid32)),
+			path: uintptr(unsafe.Pointer(spawnPath)),
+			fds:  uintptr(unsafe.Pointer(&cfds[0])),
+			nfds: uintptr(len(fd)),
+			dir:  uintptr(unsafe.Pointer(dir)),
+			argv: uintptr(unsafe.Pointer(&spawnArgv[0])),
+			envp: uintptr(unsafe.Pointer(&envv[0])),
+		}
+		if errno := darwinSpawnReqCall(&req); errno != 0 {
+			return 0, errno
+		}
+		return int(pid32), nil
+	}
+
+	actionsBuf := make([]byte, darwinPosixSpawnActionsSize)
+	actions := unsafe.Pointer(&actionsBuf[0])
+	if errno := darwinSpawnFileActionsInit(actions); errno != 0 {
+		return 0, errno
+	}
+	defer darwinSpawnFileActionsDestroy(actions)
+
+	if dir != nil {
+		if errno := darwinSpawnFileActionsAddchdirNP(actions, dir); errno != 0 {
+			if errno == ENOSYS {
+				return 0, errorspkg.New("syscall: Dir requires posix_spawn_file_actions_addchdir_np on Darwin host")
+			}
+			return 0, errno
+		}
+	}
 
 	for i, nfd := range fd {
 		if nfd < 0 {
-			if errno := darwinSpawnFileActionsAddclose(&actions, i); errno != 0 {
+			if errno := darwinSpawnFileActionsAddclose(actions, i); errno != 0 {
 				return 0, errno
 			}
 			continue
 		}
-		if errno := darwinSpawnFileActionsAdddup2(&actions, nfd, i); errno != 0 {
+		if errno := darwinSpawnFileActionsAdddup2(actions, nfd, i); errno != 0 {
 			return 0, errno
 		}
 	}
 	for i := len(attr.Files); i < 3; i++ {
-		if errno := darwinSpawnFileActionsAddclose(&actions, i); errno != 0 {
+		if errno := darwinSpawnFileActionsAddclose(actions, i); errno != 0 {
 			return 0, errno
 		}
 	}
 
-	var pid32 int32
 	if errno := darwinPosixSpawn(
 		&pid32,
-		argv0,
-		&actions,
-		(**byte)(unsafe.Pointer(&argv[0])),
+		spawnPath,
+		actions,
+		(**byte)(unsafe.Pointer(&spawnArgv[0])),
 		(**byte)(unsafe.Pointer(&envv[0])),
 	); errno != 0 {
 		return 0, errno

@@ -32,6 +32,7 @@
 #include <pthread.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
@@ -47,7 +48,21 @@
 /* maximum path size that cosmo can take */
 #define PATHSIZE       (PATH_MAX < 1024 ? PATH_MAX : 1024)
 #define SYSLIB_MAGIC   ('s' | 'l' << 8 | 'i' << 16 | 'b' << 24)
-#define SYSLIB_VERSION 10 /* sync with libc/runtime/syslib.internal.h */
+#define SYSLIB_VERSION 13 /* sync with libc/runtime/syslib.internal.h */
+
+extern int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *,
+                                                const char *)
+    __attribute__((weak_import));
+
+struct GosmoSpawnReq {
+  pid_t *pid;
+  const char *path;
+  const int *fds;
+  size_t nfds;
+  const char *dir;
+  char *const *argv;
+  char *const *envp;
+};
 
 struct Syslib {
   int magic;
@@ -118,6 +133,20 @@ struct Syslib {
   long (*sysctl)(int *, u_int, void *, size_t *, void *, size_t);
   long (*sysctlbyname)(const char *, void *, size_t *, void *, size_t);
   long (*sysctlnametomib)(const char *, int *, size_t *);
+  /* v11 (2026-05-31) */
+  int (*posix_spawn)(pid_t *, const char *,
+                     const posix_spawn_file_actions_t *,
+                     const posix_spawnattr_t *restrict, char *const[],
+                     char *const[]);
+  int (*posix_spawn_file_actions_init)(posix_spawn_file_actions_t *);
+  int (*posix_spawn_file_actions_destroy)(posix_spawn_file_actions_t *);
+  int (*posix_spawn_file_actions_addclose)(posix_spawn_file_actions_t *, int);
+  int (*posix_spawn_file_actions_adddup2)(posix_spawn_file_actions_t *, int,
+                                          int);
+  int (*posix_spawn_file_actions_addchdir_np)(posix_spawn_file_actions_t *,
+                                              const char *);
+  int sizeof_posix_spawn_file_actions_t;
+  int (*gosmo_posix_spawn)(const struct GosmoSpawnReq *);
 };
 
 #define ELFCLASS32                  1
@@ -595,6 +624,43 @@ static long sys_sysctlnametomib(const char *name, int *mibp, size_t *sizep) {
   return sysret(sysctlnametomib(name, mibp, sizep));
 }
 
+static int gosmo_posix_spawn(const struct GosmoSpawnReq *req) {
+  int rc;
+  size_t i;
+  posix_spawn_file_actions_t actions;
+
+  if (!req || !req->pid || !req->path || !req->argv || !req->envp) return EINVAL;
+  rc = posix_spawn_file_actions_init(&actions);
+  if (rc) return rc;
+
+  if (req->dir) {
+    if (!posix_spawn_file_actions_addchdir_np) {
+      rc = ENOSYS;
+      goto done;
+    }
+    rc = posix_spawn_file_actions_addchdir_np(&actions, req->dir);
+    if (rc) goto done;
+  }
+
+  for (i = 0; i < req->nfds; ++i) {
+    if (req->fds[i] < 0)
+      rc = posix_spawn_file_actions_addclose(&actions, (int)i);
+    else
+      rc = posix_spawn_file_actions_adddup2(&actions, req->fds[i], (int)i);
+    if (rc) goto done;
+  }
+  for (; i < 3; ++i) {
+    rc = posix_spawn_file_actions_addclose(&actions, (int)i);
+    if (rc) goto done;
+  }
+
+  rc = posix_spawn(req->pid, req->path, &actions, 0, req->argv, req->envp);
+
+done:
+  posix_spawn_file_actions_destroy(&actions);
+  return rc;
+}
+
 __attribute__((__noreturn__)) static void Spawn(const char *exe, int fd,
                                                 long *sp, struct ElfEhdr *e,
                                                 struct ElfPhdr *p,
@@ -1022,6 +1088,15 @@ int main(int argc, char **argv, char **envp) {
   M->lib.sysctl = sys_sysctl;
   M->lib.sysctlbyname = sys_sysctlbyname;
   M->lib.sysctlnametomib = sys_sysctlnametomib;
+  M->lib.posix_spawn = posix_spawn;
+  M->lib.posix_spawn_file_actions_init = posix_spawn_file_actions_init;
+  M->lib.posix_spawn_file_actions_destroy = posix_spawn_file_actions_destroy;
+  M->lib.posix_spawn_file_actions_addclose = posix_spawn_file_actions_addclose;
+  M->lib.posix_spawn_file_actions_adddup2 = posix_spawn_file_actions_adddup2;
+  M->lib.posix_spawn_file_actions_addchdir_np =
+      posix_spawn_file_actions_addchdir_np;
+  M->lib.sizeof_posix_spawn_file_actions_t = sizeof(posix_spawn_file_actions_t);
+  M->lib.gosmo_posix_spawn = gosmo_posix_spawn;
 
   /* getenv("_") is close enough to at_execfn */
   execfn = 0;

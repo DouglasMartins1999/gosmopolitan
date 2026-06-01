@@ -17,23 +17,27 @@ func cosmoDarwinCall3(fn, a1, a2, a3 uintptr) uintptr
 
 func cosmoDarwinCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr
 
+func darwinHostCall2(fn, a1, a2 uintptr) uintptr
+
 func cosmoDarwinPosixSpawnAddr() uintptr
 func cosmoDarwinPosixSpawnFileActionsInitAddr() uintptr
 func cosmoDarwinPosixSpawnFileActionsDestroyAddr() uintptr
 func cosmoDarwinPosixSpawnFileActionsAddcloseAddr() uintptr
 func cosmoDarwinPosixSpawnFileActionsAdddup2Addr() uintptr
 func cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr() uintptr
-func cosmoDarwinNSGetExecutablePathAddr() uintptr
+func cosmoDarwinPosixSpawnFileActionsSize() uintptr
+func cosmoDarwinSpawnReqAddr() uintptr
 
 var (
 	darwinProcOnce                   sync.Once
+	darwinSpawnReqFn                 uintptr
 	darwinPosixSpawnFn               uintptr
 	darwinPosixSpawnActionsInitFn    uintptr
 	darwinPosixSpawnActionsDestroyFn uintptr
 	darwinPosixSpawnAddcloseFn       uintptr
 	darwinPosixSpawnAdddup2Fn        uintptr
 	darwinPosixSpawnAddchdirNPFn     uintptr
-	darwinNSGetExecutablePathFn      uintptr
+	darwinPosixSpawnActionsSize      uintptr
 )
 
 func darwinHostSymbolUsable(fn uintptr) bool {
@@ -42,26 +46,29 @@ func darwinHostSymbolUsable(fn uintptr) bool {
 
 func initDarwinHostSymbols() {
 	darwinProcOnce.Do(func() {
+		darwinSpawnReqFn = cosmoDarwinSpawnReqAddr()
 		darwinPosixSpawnFn = cosmoDarwinPosixSpawnAddr()
 		darwinPosixSpawnActionsInitFn = cosmoDarwinPosixSpawnFileActionsInitAddr()
 		darwinPosixSpawnActionsDestroyFn = cosmoDarwinPosixSpawnFileActionsDestroyAddr()
 		darwinPosixSpawnAddcloseFn = cosmoDarwinPosixSpawnFileActionsAddcloseAddr()
 		darwinPosixSpawnAdddup2Fn = cosmoDarwinPosixSpawnFileActionsAdddup2Addr()
 		darwinPosixSpawnAddchdirNPFn = cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr()
-		darwinNSGetExecutablePathFn = cosmoDarwinNSGetExecutablePathAddr()
+		darwinPosixSpawnActionsSize = cosmoDarwinPosixSpawnFileActionsSize()
 	})
 }
 
 func cosmoDarwinPosixSpawnAvailable() bool {
-	return false
-}
-
-func darwinHostExecutablePathAvailable() bool {
 	if !CosmoDarwinHost() {
 		return false
 	}
 	initDarwinHostSymbols()
-	return darwinHostSymbolUsable(darwinNSGetExecutablePathFn)
+	return darwinHostSymbolUsable(darwinSpawnReqFn) ||
+		(darwinHostSymbolUsable(darwinPosixSpawnFn) &&
+			darwinHostSymbolUsable(darwinPosixSpawnActionsInitFn) &&
+			darwinHostSymbolUsable(darwinPosixSpawnActionsDestroyFn) &&
+			darwinHostSymbolUsable(darwinPosixSpawnAddcloseFn) &&
+			darwinHostSymbolUsable(darwinPosixSpawnAdddup2Fn) &&
+			darwinPosixSpawnActionsSize != 0)
 }
 
 func darwinErrnoToCosmo(errno Errno) Errno {
@@ -102,65 +109,55 @@ func darwinHostErrno(ret uintptr) Errno {
 	return darwinErrnoToCosmo(Errno(ret))
 }
 
-type darwinSpawnFileActions uintptr
-
-func darwinSpawnFileActionsInit(actions *darwinSpawnFileActions) Errno {
-	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnActionsInitFn, uintptr(unsafe.Pointer(actions)), 0))
+func darwinSpawnFileActionsInit(actions unsafe.Pointer) Errno {
+	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnActionsInitFn, uintptr(actions), 0))
 }
 
-func darwinSpawnFileActionsDestroy(actions *darwinSpawnFileActions) Errno {
-	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnActionsDestroyFn, uintptr(unsafe.Pointer(actions)), 0))
+func darwinSpawnFileActionsDestroy(actions unsafe.Pointer) Errno {
+	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnActionsDestroyFn, uintptr(actions), 0))
 }
 
-func darwinSpawnFileActionsAddclose(actions *darwinSpawnFileActions, fd int) Errno {
-	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnAddcloseFn, uintptr(unsafe.Pointer(actions)), uintptr(fd)))
+func darwinSpawnFileActionsAddclose(actions unsafe.Pointer, fd int) Errno {
+	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnAddcloseFn, uintptr(actions), uintptr(fd)))
 }
 
-func darwinSpawnFileActionsAdddup2(actions *darwinSpawnFileActions, from, to int) Errno {
-	return darwinHostErrno(cosmoDarwinCall3(darwinPosixSpawnAdddup2Fn, uintptr(unsafe.Pointer(actions)), uintptr(from), uintptr(to)))
+func darwinSpawnFileActionsAdddup2(actions unsafe.Pointer, from, to int) Errno {
+	return darwinHostErrno(cosmoDarwinCall3(darwinPosixSpawnAdddup2Fn, uintptr(actions), uintptr(from), uintptr(to)))
 }
 
-func darwinSpawnFileActionsAddchdirNP(actions *darwinSpawnFileActions, path *byte) Errno {
+func darwinSpawnFileActionsAddchdirNP(actions unsafe.Pointer, path *byte) Errno {
 	if darwinPosixSpawnAddchdirNPFn == 0 {
 		return ENOSYS
 	}
-	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnAddchdirNPFn, uintptr(unsafe.Pointer(actions)), uintptr(unsafe.Pointer(path))))
+	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnAddchdirNPFn, uintptr(actions), uintptr(unsafe.Pointer(path))))
 }
 
-func darwinPosixSpawn(pid *int32, path *byte, actions *darwinSpawnFileActions, argv, envp **byte) Errno {
+func darwinPosixSpawn(pid *int32, path *byte, actions unsafe.Pointer, argv, envp **byte) Errno {
 	return darwinHostErrno(cosmoDarwinCall6(
 		darwinPosixSpawnFn,
 		uintptr(unsafe.Pointer(pid)),
 		uintptr(unsafe.Pointer(path)),
-		uintptr(unsafe.Pointer(actions)),
+		uintptr(actions),
 		0,
 		uintptr(unsafe.Pointer(argv)),
 		uintptr(unsafe.Pointer(envp)),
 	))
 }
 
+type darwinSpawnReq struct {
+	pid  uintptr
+	path uintptr
+	fds  uintptr
+	nfds uintptr
+	dir  uintptr
+	argv uintptr
+	envp uintptr
+}
+
+func darwinSpawnReqCall(req *darwinSpawnReq) Errno {
+	return darwinHostErrno(darwinHostCall2(darwinSpawnReqFn, uintptr(unsafe.Pointer(req)), 0))
+}
+
 func ExecutablePathDarwinHost() (string, error) {
-	if !darwinHostExecutablePathAvailable() {
-		return "", ENOSYS
-	}
-	size := uint32(1024)
-	for tries := 0; tries < 4; tries++ {
-		buf := make([]byte, size)
-		ret := int32(cosmoDarwinCall2(
-			darwinNSGetExecutablePathFn,
-			uintptr(unsafe.Pointer(&buf[0])),
-			uintptr(unsafe.Pointer(&size)),
-		))
-		if ret == 0 {
-			n := 0
-			for n < len(buf) && buf[n] != 0 {
-				n++
-			}
-			return string(buf[:n]), nil
-		}
-		if size == 0 {
-			size = uint32(len(buf) * 2)
-		}
-	}
-	return "", ENAMETOOLONG
+	return "", ENOSYS
 }
