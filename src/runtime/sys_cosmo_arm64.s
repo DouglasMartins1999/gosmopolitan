@@ -1150,6 +1150,29 @@ TEXT runtime·syslib_call2_trampoline(SB),NOSPLIT,$0
 	MOVD	R0, 24(R19)	// return value
 	RET
 
+TEXT runtime·syslib_call3_trampoline(SB),NOSPLIT,$0
+	MOVD	R0, R19		// preserve call frame pointer across the indirect call
+	MOVD	8(R0), R0	// arg 1
+	MOVD	16(R19), R1	// arg 2
+	MOVD	24(R19), R2	// arg 3
+	MOVD	0(R19), R11	// fn
+	BL	(R11)
+	MOVD	R0, 32(R19)	// return value
+	RET
+
+TEXT runtime·syslib_call6_trampoline(SB),NOSPLIT,$0
+	MOVD	R0, R19		// preserve call frame pointer across the indirect call
+	MOVD	8(R0), R0	// arg 1
+	MOVD	16(R19), R1	// arg 2
+	MOVD	24(R19), R2	// arg 3
+	MOVD	32(R19), R3	// arg 4
+	MOVD	40(R19), R4	// arg 5
+	MOVD	48(R19), R5	// arg 6
+	MOVD	0(R19), R11	// fn
+	BL	(R11)
+	MOVD	R0, 56(R19)	// return value
+	RET
+
 // ARM64 doesn't use settls - TLS is set differently
 TEXT runtime·settls(SB),NOSPLIT,$0
 	RET

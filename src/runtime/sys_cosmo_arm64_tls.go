@@ -81,16 +81,65 @@ type syslibCall2Args struct {
 	r0 uintptr
 }
 
+type syslibCall3Args struct {
+	fn uintptr
+	a1 uintptr
+	a2 uintptr
+	a3 uintptr
+	r0 uintptr
+}
+
+type syslibCall6Args struct {
+	fn uintptr
+	a1 uintptr
+	a2 uintptr
+	a3 uintptr
+	a4 uintptr
+	a5 uintptr
+	a6 uintptr
+	r0 uintptr
+}
+
 func syslib_call2_trampoline()
+func syslib_call3_trampoline()
+func syslib_call6_trampoline()
 
 var pthreadKeyCreateName = []byte("pthread_key_create\x00")
 var pthreadSetspecificName = []byte("pthread_setspecific\x00")
+var posixSpawnName = []byte("posix_spawn\x00")
+var posixSpawnFileActionsInitName = []byte("posix_spawn_file_actions_init\x00")
+var posixSpawnFileActionsDestroyName = []byte("posix_spawn_file_actions_destroy\x00")
+var posixSpawnFileActionsAddcloseName = []byte("posix_spawn_file_actions_addclose\x00")
+var posixSpawnFileActionsAdddup2Name = []byte("posix_spawn_file_actions_adddup2\x00")
+var posixSpawnFileActionsAddchdirNPName = []byte("posix_spawn_file_actions_addchdir_np\x00")
+var nsGetExecutablePathName = []byte("_NSGetExecutablePath\x00")
 var cosmoTLSKey pthreadkey
+var cosmoDarwinPosixSpawnFn uintptr
+var cosmoDarwinPosixSpawnFileActionsInitFn uintptr
+var cosmoDarwinPosixSpawnFileActionsDestroyFn uintptr
+var cosmoDarwinPosixSpawnFileActionsAddcloseFn uintptr
+var cosmoDarwinPosixSpawnFileActionsAdddup2Fn uintptr
+var cosmoDarwinPosixSpawnFileActionsAddchdirNPFn uintptr
+var cosmoDarwinNSGetExecutablePathFn uintptr
 
 //go:nosplit
 func syslibCall2(fn, a1, a2 uintptr) uintptr {
 	call := syslibCall2Args{fn: fn, a1: a1, a2: a2}
 	asmcgocall(unsafe.Pointer(abi.FuncPCABI0(syslib_call2_trampoline)), unsafe.Pointer(&call))
+	return call.r0
+}
+
+//go:nosplit
+func syslibCall3(fn, a1, a2, a3 uintptr) uintptr {
+	call := syslibCall3Args{fn: fn, a1: a1, a2: a2, a3: a3}
+	asmcgocall(unsafe.Pointer(abi.FuncPCABI0(syslib_call3_trampoline)), unsafe.Pointer(&call))
+	return call.r0
+}
+
+//go:nosplit
+func syslibCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
+	call := syslibCall6Args{fn: fn, a1: a1, a2: a2, a3: a3, a4: a4, a5: a5, a6: a6}
+	asmcgocall(unsafe.Pointer(abi.FuncPCABI0(syslib_call6_trampoline)), unsafe.Pointer(&call))
 	return call.r0
 }
 
@@ -132,4 +181,90 @@ func tlsinitCosmoDarwin(tlsg *uintptr, tlsbase *[_PTHREAD_KEYS_MAX]uintptr) {
 		}
 	}
 	abort()
+}
+
+//go:nosplit
+func cosmoDarwinResolveSymbol(name *byte) uintptr {
+	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
+	if syslib == nil || syslib.dlsym == 0 {
+		return 0
+	}
+	return syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(name)))
+}
+
+//go:nosplit
+func cosmoDarwinInitOptionalSymbols() {
+	if !cosmoIsDarwin() {
+		return
+	}
+	if cosmoDarwinPosixSpawnFn != 0 {
+		return
+	}
+	cosmoDarwinPosixSpawnFn = cosmoDarwinResolveSymbol(&posixSpawnName[0])
+	cosmoDarwinPosixSpawnFileActionsInitFn = cosmoDarwinResolveSymbol(&posixSpawnFileActionsInitName[0])
+	cosmoDarwinPosixSpawnFileActionsDestroyFn = cosmoDarwinResolveSymbol(&posixSpawnFileActionsDestroyName[0])
+	cosmoDarwinPosixSpawnFileActionsAddcloseFn = cosmoDarwinResolveSymbol(&posixSpawnFileActionsAddcloseName[0])
+	cosmoDarwinPosixSpawnFileActionsAdddup2Fn = cosmoDarwinResolveSymbol(&posixSpawnFileActionsAdddup2Name[0])
+	cosmoDarwinPosixSpawnFileActionsAddchdirNPFn = cosmoDarwinResolveSymbol(&posixSpawnFileActionsAddchdirNPName[0])
+	cosmoDarwinNSGetExecutablePathFn = cosmoDarwinResolveSymbol(&nsGetExecutablePathName[0])
+}
+
+//go:linkname syscall_cosmoDarwinPosixSpawnAddr syscall.cosmoDarwinPosixSpawnAddr
+//go:nosplit
+func syscall_cosmoDarwinPosixSpawnAddr() uintptr {
+	return cosmoDarwinPosixSpawnFn
+}
+
+//go:linkname syscall_cosmoDarwinPosixSpawnFileActionsInitAddr syscall.cosmoDarwinPosixSpawnFileActionsInitAddr
+//go:nosplit
+func syscall_cosmoDarwinPosixSpawnFileActionsInitAddr() uintptr {
+	return cosmoDarwinPosixSpawnFileActionsInitFn
+}
+
+//go:linkname syscall_cosmoDarwinPosixSpawnFileActionsDestroyAddr syscall.cosmoDarwinPosixSpawnFileActionsDestroyAddr
+//go:nosplit
+func syscall_cosmoDarwinPosixSpawnFileActionsDestroyAddr() uintptr {
+	return cosmoDarwinPosixSpawnFileActionsDestroyFn
+}
+
+//go:linkname syscall_cosmoDarwinPosixSpawnFileActionsAddcloseAddr syscall.cosmoDarwinPosixSpawnFileActionsAddcloseAddr
+//go:nosplit
+func syscall_cosmoDarwinPosixSpawnFileActionsAddcloseAddr() uintptr {
+	return cosmoDarwinPosixSpawnFileActionsAddcloseFn
+}
+
+//go:linkname syscall_cosmoDarwinPosixSpawnFileActionsAdddup2Addr syscall.cosmoDarwinPosixSpawnFileActionsAdddup2Addr
+//go:nosplit
+func syscall_cosmoDarwinPosixSpawnFileActionsAdddup2Addr() uintptr {
+	return cosmoDarwinPosixSpawnFileActionsAdddup2Fn
+}
+
+//go:linkname syscall_cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr syscall.cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr
+//go:nosplit
+func syscall_cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr() uintptr {
+	return cosmoDarwinPosixSpawnFileActionsAddchdirNPFn
+}
+
+//go:linkname syscall_cosmoDarwinNSGetExecutablePathAddr syscall.cosmoDarwinNSGetExecutablePathAddr
+//go:nosplit
+func syscall_cosmoDarwinNSGetExecutablePathAddr() uintptr {
+	return cosmoDarwinNSGetExecutablePathFn
+}
+
+//go:linkname syscall_cosmoDarwinCall2 syscall.cosmoDarwinCall2
+//go:nosplit
+func syscall_cosmoDarwinCall2(fn, a1, a2 uintptr) uintptr {
+	return syslibCall2(fn, a1, a2)
+}
+
+//go:linkname syscall_cosmoDarwinCall3 syscall.cosmoDarwinCall3
+//go:nosplit
+func syscall_cosmoDarwinCall3(fn, a1, a2, a3 uintptr) uintptr {
+	return syslibCall3(fn, a1, a2, a3)
+}
+
+//go:linkname syscall_cosmoDarwinCall6 syscall.cosmoDarwinCall6
+//go:nosplit
+func syscall_cosmoDarwinCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
+	return syslibCall6(fn, a1, a2, a3, a4, a5, a6)
 }

@@ -196,6 +196,10 @@ func forkExec(argv0 string, argv []string, attr *ProcAttr) (pid int, err error) 
 		return 0, errorspkg.New("Setctty set but Ctty not valid in child")
 	}
 
+	if runtime.GOOS == "cosmo" && cosmoDarwinPosixSpawnAvailable() {
+		return forkExecDarwinHost(argv0p, argvp, envvp, dir, attr, sys)
+	}
+
 	acquireForkLock()
 
 	// Allocate child status pipe close on exec.

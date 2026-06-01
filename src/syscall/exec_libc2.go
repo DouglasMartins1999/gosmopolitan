@@ -41,6 +41,14 @@ func runtime_BeforeFork()
 func runtime_AfterFork()
 func runtime_AfterForkInChild()
 
+func cosmoDarwinPosixSpawnAvailable() bool {
+	return false
+}
+
+func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAttr, sys *SysProcAttr) (pid int, err error) {
+	panic("unreachable")
+}
+
 // Fork, dup fd onto 0..len(fd), and exec(argv0, argvv, envv) in child.
 // If a dup or exec fails, write the errno error to pipe.
 // (Pipe is close-on-exec so if exec succeeds, it will be closed.)

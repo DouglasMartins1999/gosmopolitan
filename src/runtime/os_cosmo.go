@@ -19,7 +19,7 @@ import (
 const sigPerThreadSyscall = _SIGRTMIN + 1
 
 type mOS struct {
-	initialized bool
+	initialized  bool
 	waitsemaSema unsafe.Pointer
 
 	// profileTimer holds the ID of the POSIX interval timer for profiling CPU
@@ -302,6 +302,7 @@ func osinit() {
 	cosmo.SetHostOS(cosmoHostOS())
 	if cosmoIsDarwin() {
 		cosmo.SetSyslib(libc___syslib)
+		cosmoDarwinInitOptionalSymbols()
 	}
 	numCPUStartup = getCPUCount()
 }
