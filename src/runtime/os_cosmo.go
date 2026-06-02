@@ -196,6 +196,10 @@ func newosprocDarwin(mp *m) {
 //
 //go:nosplit
 func newosproc0(stacksize uintptr, fn unsafe.Pointer) {
+	if cosmoIsDarwin() {
+		newosproc0Darwin(stacksize, fn)
+		return
+	}
 	stack := sysAlloc(stacksize, &memstats.stacks_sys, "OS thread stack")
 	if stack == nil {
 		writeErrStr(failallocatestack)
@@ -203,6 +207,17 @@ func newosproc0(stacksize uintptr, fn unsafe.Pointer) {
 	}
 	ret := clone(cloneFlags, unsafe.Pointer(uintptr(stack)+stacksize), nil, nil, fn)
 	if ret < 0 {
+		writeErrStr(failthreadcreate)
+		exit(1)
+	}
+}
+
+// newosproc0Darwin creates a bootstrap thread on Darwin using pthread_create.
+//
+//go:nosplit
+func newosproc0Darwin(stacksize uintptr, fn unsafe.Pointer) {
+	ret := pthread_create_trampoline(fn)
+	if ret != 0 {
 		writeErrStr(failthreadcreate)
 		exit(1)
 	}
