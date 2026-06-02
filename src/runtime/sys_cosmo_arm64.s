@@ -1422,16 +1422,3 @@ TEXT runtime·callCgoMmap(SB),NOSPLIT,$0
 TEXT runtime·callCgoMunmap(SB),NOSPLIT,$0
 	BRK
 	RET
-
-// func syslibCall5(fn, a1, a2, a3, a4, a5 uintptr) uintptr
-// Calls a function pointer with 5 arguments.
-TEXT runtime·syslibCall5(SB),NOSPLIT,$0-48
-	MOVD	fn+0(FP), R11
-	MOVD	a1+8(FP), R0
-	MOVD	a2+16(FP), R1
-	MOVD	a3+24(FP), R2
-	MOVD	a4+32(FP), R3
-	MOVD	a5+40(FP), R4
-	BL	(R11)
-	MOVD	R0, ret+48(FP)
-	RET
