@@ -52,3 +52,19 @@ func sigNoteSleep(*note) {
 func sigNoteWakeup(*note) {
 	throw("sigNoteWakeup")
 }
+
+// net_cosmoDarwinGetifaddrs is not available on non-arm64.
+//
+//go:linkname net_cosmoDarwinGetifaddrs runtime.net_cosmoDarwinGetifaddrs
+//go:nosplit
+func net_cosmoDarwinGetifaddrs() uintptr {
+	return 0
+}
+
+// net_cosmoDarwinFreeifaddrs is not available on non-arm64.
+//
+//go:linkname net_cosmoDarwinFreeifaddrs runtime.net_cosmoDarwinFreeifaddrs
+//go:nosplit
+func net_cosmoDarwinFreeifaddrs() uintptr {
+	return 0
+}

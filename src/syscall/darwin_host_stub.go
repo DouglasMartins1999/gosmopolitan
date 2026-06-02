@@ -6,6 +6,18 @@
 
 package syscall
 
+func cosmoDarwinCall2(fn, a1, a2 uintptr) uintptr {
+	return 0
+}
+
+func cosmoDarwinCall3(fn, a1, a2, a3 uintptr) uintptr {
+	return 0
+}
+
+func cosmoDarwinCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
+	return 0
+}
+
 func cosmoDarwinPosixSpawnAvailable() bool {
 	return false
 }

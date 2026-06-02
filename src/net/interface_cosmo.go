@@ -169,29 +169,132 @@ func getIfFlags(fd int, name string) uint32 {
 }
 
 // getIfHWAddr gets the hardware address via ioctl(SIOCGIFHWADDR).
+// On Darwin/BSD where SIOCGIFHWADDR does not exist, falls back to
+// getifaddrs() to read the MAC from AF_LINK sockaddr_dl.
 func getIfHWAddr(fd int, name string) []byte {
-	var ifreq [40]byte
-	copy(ifreq[:16], name)
-	r := ioctl(fd, _SIOCGIFHWADDR, unsafe.Pointer(&ifreq[0]))
-	if r < 0 {
+	if _SIOCGIFHWADDR != 0 {
+		var ifreq [40]byte
+		copy(ifreq[:16], name)
+		r := ioctl(fd, _SIOCGIFHWADDR, unsafe.Pointer(&ifreq[0]))
+		if r >= 0 {
+			// Hardware address is at offset 18 (sa_family at 16, sa_data at 18).
+			hwAddr := make([]byte, 6)
+			copy(hwAddr, ifreq[18:24])
+			if !isAllZero(hwAddr) {
+				return hwAddr
+			}
+		}
 		return nil
 	}
-	// Hardware address is at offset 18 (sa_family at 16, sa_data at 18).
-	hwAddr := make([]byte, 6)
-	copy(hwAddr, ifreq[18:24])
-	// Check if it's all zeros.
-	allZero := true
-	for _, b := range hwAddr {
-		if b != 0 {
-			allZero = false
-			break
+	// SIOCGIFHWADDR not available (Darwin/BSD). Use getifaddrs().
+	return getIfHWAddrBSD(name)
+}
+
+func isAllZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
 		}
 	}
-	if allZero {
+	return true
+}
+
+// getIfHWAddrBSD uses getifaddrs() to retrieve the MAC address on BSD hosts.
+// It walks the ifaddrs linked list, matches by interface name, and extracts
+// the hardware address from sockaddr_dl (AF_LINK) structures.
+func getIfHWAddrBSD(name string) []byte {
+	getifaddrsFn := _netCosmoDarwinGetifaddrs()
+	freeifaddrsFn := _netCosmoDarwinFreeifaddrs()
+	if getifaddrsFn == 0 || freeifaddrsFn == 0 {
 		return nil
 	}
-	return hwAddr
+
+	var ifap *bsdIfaddrs
+	ret := _syscallCosmoDarwinCall2(getifaddrsFn, uintptr(unsafe.Pointer(&ifap)), 0)
+	if int32(ret) != 0 || ifap == nil {
+		return nil
+	}
+	defer _syscallCosmoDarwinCall2(freeifaddrsFn, uintptr(unsafe.Pointer(ifap)), 0)
+
+	for ifa := ifap; ifa != nil; ifa = ifa.Next {
+		if ifa.Addr == nil {
+			continue
+		}
+		// Match interface name.
+		if ifa.Name == nil {
+			continue
+		}
+		if !cStringEqual(ifa.Name, name) {
+			continue
+		}
+		// Check if this is an AF_LINK address.
+		sa := (*bsdSockaddrDatalink)(ifa.Addr)
+		if sa.Family != _AF_LINK {
+			continue
+		}
+		// MAC address is in the sdl_data field at offset sdl_nlen.
+		if sa.Alen == 0 || int(sa.Nlen)+int(sa.Alen) > len(sa.Data) {
+			continue
+		}
+		hwAddr := make([]byte, sa.Alen)
+		copy(hwAddr, sa.Data[sa.Nlen:sa.Nlen+sa.Alen])
+		if !isAllZero(hwAddr) {
+			return hwAddr
+		}
+	}
+	return nil
 }
+
+// cStringEqual checks if a C string at ptr equals the Go string s.
+func cStringEqual(ptr *byte, s string) bool {
+	for i := 0; i < len(s); i++ {
+		if *(*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(ptr)) + uintptr(i))) != s[i] {
+			return false
+		}
+	}
+	// Check null terminator.
+	if *(*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(ptr)) + uintptr(len(s)))) != 0 {
+		return false
+	}
+	return true
+}
+
+// BSD structures for getifaddrs on Darwin/BSD hosts.
+
+//go:linkname _netCosmoDarwinGetifaddrs runtime.net_cosmoDarwinGetifaddrs
+func _netCosmoDarwinGetifaddrs() uintptr
+
+//go:linkname _netCosmoDarwinFreeifaddrs runtime.net_cosmoDarwinFreeifaddrs
+func _netCosmoDarwinFreeifaddrs() uintptr
+
+//go:linkname _syscallCosmoDarwinCall2 syscall.cosmoDarwinCall2
+func _syscallCosmoDarwinCall2(fn, a1, a2 uintptr) uintptr
+
+// bsdIfaddrs mirrors struct ifaddrs from <ifaddrs.h>.
+type bsdIfaddrs struct {
+	Next     *bsdIfaddrs
+	Name     *byte
+	Flags    uint32
+	_        [4]byte // padding
+	Addr     unsafe.Pointer
+	Netmask  unsafe.Pointer
+	Dstaddr  unsafe.Pointer
+	Data     unsafe.Pointer
+}
+
+// bsdSockaddrDatalink mirrors struct sockaddr_dl from <net/if_dl.h>.
+type bsdSockaddrDatalink struct {
+	Len    uint8
+	Family uint8
+	Index  uint16
+	Type   uint8
+	Nlen   uint8
+	Alen   uint8
+	Slen   uint8
+	Data   [12]byte
+}
+
+const _AF_LINK = 0x12
 
 // getMTU gets the MTU of an interface via ioctl(SIOCGIFMTU).
 func getMTU(fd int, name string) int {

@@ -87,6 +87,8 @@ const (
 	darwinSYS_MUNMAP          = 73
 	darwinF_GETPATH           = 0x32
 	darwinSOL_SOCKET          = 0xffff
+	darwinIP_MULTICAST_IF     = 0x9
+	darwinIP_MULTICAST_IFINDEX = 0x42
 	darwinIPV6_V6ONLY         = 0x1b
 	darwinSO_ACCEPTCONN       = 0x2
 	darwinSO_BROADCAST        = 0x20
@@ -126,6 +128,9 @@ const (
 	darwinMAP_ANON            = 0x1000
 	darwinMAP_PRIVATE         = 0x2
 	darwinMAP_SHARED          = 0x1
+	darwinTCP_KEEPALIVE       = 0x10
+	darwinTCP_KEEPINTVL       = 0x101
+	darwinTCP_KEEPCNT         = 0x102
 )
 
 func CosmoDarwinHost() bool {
@@ -222,6 +227,19 @@ func darwinSockoptName(level, name int) (int, Errno) {
 			return darwinSO_SNDTIMEO, 0
 		case SO_TYPE:
 			return darwinSO_TYPE, 0
+		}
+	case SOL_TCP:
+		switch name {
+		case TCP_KEEPIDLE:
+			return darwinTCP_KEEPALIVE, 0
+		case TCP_KEEPINTVL:
+			return darwinTCP_KEEPINTVL, 0
+		case TCP_KEEPCNT:
+			return darwinTCP_KEEPCNT, 0
+		}
+	case SOL_IP:
+		if name == IP_MULTICAST_IF {
+			return darwinIP_MULTICAST_IFINDEX, 0
 		}
 	case SOL_IPV6:
 		if name == IPV6_V6ONLY {
@@ -999,6 +1017,10 @@ func munmapHostAware(addr uintptr, length uintptr) error {
 //sys	getsockname(fd int, rsa *RawSockaddrAny, addrlen *_Socklen) (err error)
 
 func SetsockoptIPMreqn(fd, level, opt int, mreq *IPMreqn) (err error) {
+	if CosmoDarwinHost() && opt == IP_MULTICAST_IF {
+		ifindex := mreq.Ifindex
+		return setsockopt(fd, level, opt, unsafe.Pointer(&ifindex), unsafe.Sizeof(ifindex))
+	}
 	return setsockopt(fd, level, opt, unsafe.Pointer(mreq), unsafe.Sizeof(*mreq))
 }
 
