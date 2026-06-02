@@ -4,7 +4,10 @@
 
 package os
 
-import "syscall"
+import (
+	"internal/runtime/syscall/cosmo"
+	"syscall"
+)
 
 func hostname() (name string, err error) {
 	// Use uname to get hostname
@@ -26,6 +29,14 @@ func hostname() (name string, err error) {
 	// (Nodename is 65 bytes), return it.
 	if len(name) > 0 && len(name) < 64 {
 		return name, nil
+	}
+
+	// /proc/sys/kernel/hostname does not exist on Darwin.
+	if cosmo.HostOS()&cosmo.HOSTXNU != 0 {
+		if len(name) > 0 {
+			return name, nil
+		}
+		return "", syscall.ENOENT
 	}
 
 	f, err := Open("/proc/sys/kernel/hostname")

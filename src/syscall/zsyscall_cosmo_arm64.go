@@ -303,7 +303,7 @@ func wait4(pid int, wstatus *_C_int, options int, rusage *Rusage) (wpid int, err
 
 // Mkdirat is implemented in syscall_cosmo.go for Darwin compatibility.
 
-func Mknodat(dirfd int, path string, mode uint32, dev int) (err error) {
+func mknodat(dirfd int, path string, mode uint32, dev int) (err error) {
 	var _p0 *byte
 	_p0, err = BytePtrFromString(path)
 	if err != nil {
@@ -316,7 +316,7 @@ func Mknodat(dirfd int, path string, mode uint32, dev int) (err error) {
 	return
 }
 
-func Fchownat(dirfd int, path string, uid int, gid int, flags int) (err error) {
+func fchownat(dirfd int, path string, uid int, gid int, flags int) (err error) {
 	var _p0 *byte
 	_p0, err = BytePtrFromString(path)
 	if err != nil {
@@ -787,7 +787,7 @@ func Umask(mask int) (oldmask int) {
 	return
 }
 
-func Uname(buf *Utsname) (err error) {
+func uname(buf *Utsname) (err error) {
 	_, _, e1 := RawSyscall(SYS_UNAME, uintptr(unsafe.Pointer(buf)), 0, 0)
 	if e1 != 0 {
 		err = errnoErr(e1)

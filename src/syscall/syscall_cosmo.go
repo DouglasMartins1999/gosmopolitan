@@ -78,7 +78,9 @@ const (
 	darwinSYS_SYMLINKAT       = 474
 	darwinSYS_MKDIRAT         = 475
 	darwinSYS_FCHMODAT        = 467
+	darwinSYS_FCHOWNAT        = 470
 	darwinSYS_FCNTL           = 92
+	darwinSYS_MKNOD           = 14
 	darwinSYS_SENDFILE        = 337
 	darwinSYS_GETDIRENTRIES64 = 344
 	darwinSYS_MMAP            = 197
@@ -739,8 +741,68 @@ func Symlinkat(oldpath string, newdirfd int, newpath string) error {
 	return symlinkat(oldpath, newdirfd, newpath)
 }
 
-//sys	Mknodat(dirfd int, path string, mode uint32, dev int) (err error)
-//sys	Fchownat(dirfd int, path string, uid int, gid int, flags int) (err error)
+//sys	mknodat(dirfd int, path string, mode uint32, dev int) (err error)
+//sys	fchownat(dirfd int, path string, uid int, gid int, flags int) (err error)
+
+func Mknodat(dirfd int, path string, mode uint32, dev int) error {
+	if CosmoDarwinHost() {
+		_p0, err := BytePtrFromString(path)
+		if err != nil {
+			return err
+		}
+		// Darwin mknod(2) takes (path, mode, dev) — no dirfd.
+		// If dirfd != AT_FDCWD, we need to resolve the path first.
+		if dirfd != _AT_FDCWD {
+			return EINVAL
+		}
+		_, _, e1 := cosmo.RawSyscallDarwin(
+			darwinSYS_MKNOD,
+			uintptr(unsafe.Pointer(_p0)),
+			uintptr(mode),
+			uintptr(dev),
+			0,
+			0,
+			0,
+		)
+		if e1 != 0 {
+			return errnoErr(Errno(e1))
+		}
+		return nil
+	}
+	return mknodat(dirfd, path, mode, dev)
+}
+
+func Fchownat(dirfd int, path string, uid int, gid int, flags int) error {
+	if CosmoDarwinHost() {
+		_p0, err := BytePtrFromString(path)
+		if err != nil {
+			return err
+		}
+		darwinFlags := 0
+		switch flags {
+		case 0:
+		case _AT_SYMLINK_NOFOLLOW:
+			darwinFlags = darwinAT_SYMLINK_NOFOLLOW
+		default:
+			return EINVAL
+		}
+		_, _, e1 := cosmo.RawSyscallDarwin(
+			darwinSYS_FCHOWNAT,
+			uintptr(darwinAtDirfd(dirfd)),
+			uintptr(unsafe.Pointer(_p0)),
+			uintptr(uid),
+			uintptr(gid),
+			uintptr(darwinFlags),
+			0,
+		)
+		if e1 != 0 {
+			return errnoErr(Errno(e1))
+		}
+		return nil
+	}
+	return fchownat(dirfd, path, uid, gid, flags)
+}
+
 //sys	Renameat(olddirfd int, oldpath string, newdirfd int, newpath string) (err error)
 
 //sys	sendfile(outfd int, infd int, offset *int64, count int) (written int, err error)
@@ -752,7 +814,7 @@ const (
 	_AT_FDCWD            = -0x64
 	_AT_REMOVEDIR        = 0x200
 	_AT_SYMLINK_NOFOLLOW = 0x100
-	_AT_EACCESS          = 0x200
+	_AT_EACCESS          = 0x20
 )
 
 // fstat, fstatat, Lstat, Stat are implemented in stat_cosmo_arm64.go
@@ -843,7 +905,71 @@ func Dup2(oldfd int, newfd int) (err error) {
 //sys	Sync()
 //sys	Truncate(path string, length int64) (err error)
 //sys	Umask(mask int) (oldmask int)
-//sys	Uname(buf *Utsname) (err error)
+//sys	uname(buf *Utsname) (err error)
+
+func Uname(buf *Utsname) error {
+	if CosmoDarwinHost() {
+		return unameDarwin(buf)
+	}
+	return uname(buf)
+}
+
+func unameDarwin(buf *Utsname) error {
+	// Use __sysctl syscall (202) on Darwin to fill Utsname.
+	// MIB names for each field:
+	//   sysname  = {CTL_KERN, KERN_OSTYPE}    = {1, 1}
+	//   nodename = {CTL_KERN, KERN_HOSTNAME}  = {1, 10}
+	//   release  = {CTL_KERN, KERN_OSRELEASE} = {1, 2}
+	//   version  = {CTL_KERN, KERN_VERSION}   = {1, 4}
+	//   machine  = {CTL_HW, HW_MACHINE}       = {6, 1}
+
+	type sysctlReq struct {
+		mib    [2]int32
+		oldp   *byte
+		oldlen uintptr
+	}
+
+	fillField := func(mib0, mib1 int32, dst *[65]byte) error {
+		var mib = [2]int32{mib0, mib1}
+		var outLen uintptr = 65
+		_, _, e1 := cosmo.RawSyscallDarwin(
+			202, // __sysctl
+			uintptr(unsafe.Pointer(&mib[0])),
+			2,
+			uintptr(unsafe.Pointer(dst)),
+			uintptr(unsafe.Pointer(&outLen)),
+			0,
+			0,
+		)
+		if e1 != 0 {
+			return Errno(e1)
+		}
+		// Ensure null-terminated.
+		if outLen > 0 && dst[outLen-1] != 0 && outLen < 65 {
+			dst[outLen] = 0
+		}
+		return nil
+	}
+
+	if err := fillField(1, 1, &buf.Sysname); err != nil {
+		return err
+	}
+	if err := fillField(1, 10, &buf.Nodename); err != nil {
+		return err
+	}
+	if err := fillField(1, 2, &buf.Release); err != nil {
+		return err
+	}
+	if err := fillField(1, 4, &buf.Version); err != nil {
+		return err
+	}
+	if err := fillField(6, 1, &buf.Machine); err != nil {
+		return err
+	}
+	// Domainname: not available via sysctl, leave empty.
+	return nil
+}
+
 //sys	Write(fd int, p []byte) (n int, err error)
 //sys	munmap(addr uintptr, length uintptr) (err error)
 //sys	mmap(addr uintptr, length uintptr, prot int, flags int, fd int, offset int64) (xaddr uintptr, err error)

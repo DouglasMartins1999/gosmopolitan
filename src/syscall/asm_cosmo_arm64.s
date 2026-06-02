@@ -227,6 +227,40 @@ darwin_lstat_err:
 // Translate Darwin/XNU errno values to Cosmopolitan/Linux errno values.
 // Input/output in R0.
 TEXT darwin_errno_to_cosmo<>(SB),NOSPLIT|NOFRAME,$0
+	CMP	$1, R0		// EPERM
+	BEQ	darwin_eperm
+	CMP	$2, R0		// ENOENT
+	BEQ	darwin_enoent
+	CMP	$4, R0		// EINTR
+	BEQ	darwin_eintr
+	CMP	$5, R0		// EIO
+	BEQ	darwin_eio
+	CMP	$9, R0		// EBADF
+	BEQ	darwin_ebadf
+	CMP	$12, R0		// ENOMEM
+	BEQ	darwin_enomem
+	CMP	$13, R0		// EACCES
+	BEQ	darwin_eacces
+	CMP	$14, R0		// EFAULT
+	BEQ	darwinefault
+	CMP	$17, R0		// EEXIST
+	BEQ	darwin_eexist
+	CMP	$20, R0		// ENOTDIR
+	BEQ	darwin_enotdir
+	CMP	$21, R0		// EISDIR
+	BEQ	darwin_eisdir
+	CMP	$22, R0		// EINVAL
+	BEQ	darwin_einval
+	CMP	$23, R0		// ENFILE
+	BEQ	darwin_enfile
+	CMP	$24, R0		// EMFILE
+	BEQ	darwin_emfile
+	CMP	$28, R0		// ENOSPC
+	BEQ	darwin_enospc
+	CMP	$30, R0		// EROFS
+	BEQ	darwin_erofs
+	CMP	$34, R0		// ERANGE
+	BEQ	darwin_erange
 	CMP	$35, R0		// EAGAIN / EWOULDBLOCK
 	BEQ	darwin_errno_eagain
 	CMP	$36, R0		// EINPROGRESS
@@ -257,8 +291,63 @@ TEXT darwin_errno_to_cosmo<>(SB),NOSPLIT|NOFRAME,$0
 	BEQ	darwin_errno_eloop
 	CMP	$63, R0		// ENAMETOOLONG
 	BEQ	darwin_errno_enametoolong
+	CMP	$66, R0		// ENOTEMPTY
+	BEQ	darwin_enotempty
+	CMP	$78, R0		// ENOSYS
+	BEQ	darwin_enosys
 	RET
 
+darwin_eperm:
+	MOVD	$1, R0
+	RET
+darwin_enoent:
+	MOVD	$2, R0
+	RET
+darwin_eintr:
+	MOVD	$4, R0
+	RET
+darwin_eio:
+	MOVD	$5, R0
+	RET
+darwin_ebadf:
+	MOVD	$9, R0
+	RET
+darwin_enomem:
+	MOVD	$12, R0
+	RET
+darwin_eacces:
+	MOVD	$13, R0
+	RET
+darwinefault:
+	MOVD	$14, R0
+	RET
+darwin_eexist:
+	MOVD	$17, R0
+	RET
+darwin_enotdir:
+	MOVD	$20, R0
+	RET
+darwin_eisdir:
+	MOVD	$21, R0
+	RET
+darwin_einval:
+	MOVD	$22, R0
+	RET
+darwin_enfile:
+	MOVD	$23, R0
+	RET
+darwin_emfile:
+	MOVD	$24, R0
+	RET
+darwin_enospc:
+	MOVD	$28, R0
+	RET
+darwin_erofs:
+	MOVD	$30, R0
+	RET
+darwin_erange:
+	MOVD	$34, R0
+	RET
 darwin_errno_eagain:
 	MOVD	$11, R0
 	RET
@@ -303,4 +392,10 @@ darwin_errno_eloop:
 	RET
 darwin_errno_enametoolong:
 	MOVD	$36, R0
+	RET
+darwin_enotempty:
+	MOVD	$39, R0
+	RET
+darwin_enosys:
+	MOVD	$38, R0
 	RET
