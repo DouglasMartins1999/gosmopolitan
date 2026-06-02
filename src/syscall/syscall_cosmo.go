@@ -915,60 +915,19 @@ func Uname(buf *Utsname) error {
 }
 
 func unameDarwin(buf *Utsname) error {
-	// Use __sysctl syscall (202) on Darwin to fill Utsname.
-	// MIB names for each field:
-	//   sysname  = {CTL_KERN, KERN_OSTYPE}    = {1, 1}
-	//   nodename = {CTL_KERN, KERN_HOSTNAME}  = {1, 10}
-	//   release  = {CTL_KERN, KERN_OSRELEASE} = {1, 2}
-	//   version  = {CTL_KERN, KERN_VERSION}   = {1, 4}
-	//   machine  = {CTL_HW, HW_MACHINE}       = {6, 1}
-
-	type sysctlReq struct {
-		mib    [2]int32
-		oldp   *byte
-		oldlen uintptr
-	}
-
-	fillField := func(mib0, mib1 int32, dst *[65]byte) error {
-		var mib = [2]int32{mib0, mib1}
-		var outLen uintptr = 65
-		_, _, e1 := cosmo.RawSyscallDarwin(
-			202, // __sysctl
-			uintptr(unsafe.Pointer(&mib[0])),
-			2,
-			uintptr(unsafe.Pointer(dst)),
-			uintptr(unsafe.Pointer(&outLen)),
-			0,
-			0,
-		)
-		if e1 != 0 {
-			return Errno(e1)
-		}
-		// Ensure null-terminated.
-		if outLen > 0 && dst[outLen-1] != 0 && outLen < 65 {
-			dst[outLen] = 0
-		}
-		return nil
-	}
-
-	if err := fillField(1, 1, &buf.Sysname); err != nil {
-		return err
-	}
-	if err := fillField(1, 10, &buf.Nodename); err != nil {
-		return err
-	}
-	if err := fillField(1, 2, &buf.Release); err != nil {
-		return err
-	}
-	if err := fillField(1, 4, &buf.Version); err != nil {
-		return err
-	}
-	if err := fillField(6, 1, &buf.Machine); err != nil {
-		return err
-	}
-	// Domainname: not available via sysctl, leave empty.
-	return nil
+	// On Darwin, SVC #0x80 for __sysctl doesn't work in APE binaries.
+	// We can't easily access the Syslib table from the syscall package.
+	// Return ENOSYS - os.Hostname() will fall back to /proc or empty string.
+	return ENOSYS
 }
+
+// runtimeUnameDarwin is implemented in runtime/os_cosmo.go
+// and uses the Syslib table to call sysctlbyname.
+//
+//go:linkname runtimeUnameDarwin runtime.runtimeUnameDarwin
+func runtimeUnameDarwin(buf *byte) int32
+
+
 
 //sys	Write(fd int, p []byte) (n int, err error)
 //sys	munmap(addr uintptr, length uintptr) (err error)

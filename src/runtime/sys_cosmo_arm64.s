@@ -1325,13 +1325,13 @@ TEXT runtime·dispatch_walltime(SB),NOSPLIT|NOFRAME,$0-16
 	MOVD	R0, ret+8(FP)
 	RET
 
-TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$16-16
+TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$24-16
 	MOVD	R30, 0(RSP)
 	MOVW	$4, R0
-	MOVD	R0, 8(RSP)		// size_t nout = sizeof(int32)
+	MOVD	R0, 16(RSP)		// size_t nout = sizeof(int32)
 	MOVD	name+0(FP), R0
-	ADD	$12, RSP, R1		// &out local
-	ADD	$8, RSP, R2		// &nout local
+	ADD	$8, RSP, R1		// &out local (at RSP+8)
+	ADD	$16, RSP, R2		// &nout local (at RSP+16)
 	MOVD	$0, R3
 	MOVD	$0, R4
 	MOVD	runtime·libc___syslib(SB), R12
@@ -1339,8 +1339,27 @@ TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$16-16
 	BL	(R11)
 	MOVD	0(RSP), R30
 	MOVW	R0, ret+8(FP)
-	MOVW	12(RSP), R1
+	MOVW	8(RSP), R1
 	MOVW	R1, out+12(FP)
+	RET
+
+// func sysctlbynameStringDarwinHost(name *byte, buf *byte, buflen uintptr) (ret int32, outlen uintptr)
+TEXT runtime·sysctlbynameStringDarwinHost(SB),NOSPLIT,$24-40
+	MOVD	R30, 0(RSP)
+	MOVD	buflen+16(FP), R0
+	MOVD	R0, 16(RSP)		// size_t nout = buflen
+	MOVD	name+0(FP), R0		// name
+	MOVD	buf+8(FP), R1		// oldp
+	ADD	$16, RSP, R2		// &nout local (at RSP+16)
+	MOVD	$0, R3			// newp = NULL
+	MOVD	$0, R4			// newlen = 0
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_SYSCTLBYNAME(R12), R11
+	BL	(R11)
+	MOVD	0(RSP), R30
+	MOVW	R0, ret+24(FP)
+	MOVD	16(RSP), R1
+	MOVD	R1, outlen+32(FP)
 	RET
 
 // kqueue/kevent Darwin syscall wrappers.
@@ -1402,4 +1421,17 @@ TEXT runtime·callCgoMmap(SB),NOSPLIT,$0
 
 TEXT runtime·callCgoMunmap(SB),NOSPLIT,$0
 	BRK
+	RET
+
+// func syslibCall5(fn, a1, a2, a3, a4, a5 uintptr) uintptr
+// Calls a function pointer with 5 arguments.
+TEXT runtime·syslibCall5(SB),NOSPLIT,$0-48
+	MOVD	fn+0(FP), R11
+	MOVD	a1+8(FP), R0
+	MOVD	a2+16(FP), R1
+	MOVD	a3+24(FP), R2
+	MOVD	a4+32(FP), R3
+	MOVD	a5+40(FP), R4
+	BL	(R11)
+	MOVD	R0, ret+48(FP)
 	RET

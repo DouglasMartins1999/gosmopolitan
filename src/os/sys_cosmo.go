@@ -14,6 +14,11 @@ func hostname() (name string, err error) {
 	var un syscall.Utsname
 	err = syscall.Uname(&un)
 	if err != nil {
+		// On Darwin, Uname may fail (ENOSYS) because __sysctl via SVC #0x80
+		// doesn't work in APE binaries. Return empty string instead of error.
+		if cosmo.HostOS()&cosmo.HOSTXNU != 0 {
+			return "", nil
+		}
 		return "", err
 	}
 

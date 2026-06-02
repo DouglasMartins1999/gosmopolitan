@@ -55,6 +55,9 @@ func dispatch_walltime(delta int64) uintptr
 //go:noescape
 func sysctlbynameInt32DarwinHost(name *byte) (ret int32, out int32)
 
+//go:noescape
+func sysctlbynameStringDarwinHost(name *byte, buf *byte, buflen uintptr) (ret int32, outlen uintptr)
+
 // Darwin thread entry point (called by pthread_create).
 func darwinThreadEntry()
 

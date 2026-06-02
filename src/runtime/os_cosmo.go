@@ -667,3 +667,62 @@ func runPerThreadSyscall() {
 //
 //go:noescape
 func futex(addr unsafe.Pointer, op int32, val uint32, ts, addr2 *timespec, val3 uint32) int32
+
+// runtimeUnameDarwin fills the Utsname struct using sysctlbyname via the Syslib table.
+// Called from the syscall package. Returns 0 on success, -1 on failure.
+//
+//go:nosplit
+func runtimeUnameDarwin(buf *byte) int32 {
+	if !cosmoIsDarwin() {
+		return -1
+	}
+	syslib := libc___syslib
+	if syslib == 0 {
+		return -1
+	}
+	// sysctlbyname is at offset 424 in the Syslib table
+	sysctlbyname := *(*uintptr)(unsafe.Pointer(syslib + 424))
+	if sysctlbyname == 0 {
+		return -1
+	}
+
+	// Helper to fill a field (65 bytes each)
+	fillField := func(name *byte, dst *byte) bool {
+		var nout uintptr = 65
+		ret := syslibCall5(sysctlbyname,
+			uintptr(unsafe.Pointer(name)),
+			uintptr(unsafe.Pointer(dst)),
+			uintptr(unsafe.Pointer(&nout)),
+			0, 0)
+		return ret == 0
+	}
+
+	// Utsname layout: Sysname[65], Nodename[65], Release[65], Version[65], Machine[65], Domainname[65]
+	if !fillField(&kernOstype[0], buf) {
+		return -1
+	}
+	if !fillField(&kernHostname[0], (*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(buf)) + 65))) {
+		return -1
+	}
+	if !fillField(&kernOsrelease[0], (*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(buf)) + 130))) {
+		return -1
+	}
+	if !fillField(&kernVersion[0], (*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(buf)) + 195))) {
+		return -1
+	}
+	if !fillField(&hwMachine[0], (*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(buf)) + 260))) {
+		return -1
+	}
+	return 0
+}
+
+var kernOstype = [...]byte{'k', 'e', 'r', 'n', '.', 'o', 's', 't', 'y', 'p', 'e', 0}
+var kernHostname = [...]byte{'k', 'e', 'r', 'n', '.', 'h', 'o', 's', 't', 'n', 'a', 'm', 'e', 0}
+var kernOsrelease = [...]byte{'k', 'e', 'r', 'n', '.', 'o', 's', 'r', 'e', 'l', 'e', 'a', 's', 'e', 0}
+var kernVersion = [...]byte{'k', 'e', 'r', 'n', '.', 'v', 'e', 'r', 's', 'i', 'o', 'n', 0}
+var hwMachine = [...]byte{'h', 'w', '.', 'm', 'a', 'c', 'h', 'i', 'n', 'e', 0}
+
+// syslibCall5 calls a function from the Syslib table with 5 arguments.
+//
+//go:nosplit
+func syslibCall5(fn, a1, a2, a3, a4, a5 uintptr) uintptr
