@@ -96,12 +96,10 @@ func darwinHostSocketControlMessageHeaderAndData(b []byte) (*Cmsghdr, []byte, er
 	if l < darwinHostSizeofCmsghdr || l > len(b) {
 		return nil, nil, EINVAL
 	}
-	h := &Cmsghdr{
-		Len:   uint64(l),
-		Level: int32(byteorder.LEUint32(b[4:8])),
-		Type:  int32(byteorder.LEUint32(b[8:12])),
-	}
-	return h, b[darwinHostCmsgAlignOf(darwinHostSizeofCmsghdr):l], nil
+	h := cmsghdrLen(l)
+	h.Level = int32(byteorder.LEUint32(b[4:8]))
+	h.Type = int32(byteorder.LEUint32(b[8:12]))
+	return &h, b[darwinHostCmsgAlignOf(darwinHostSizeofCmsghdr):l], nil
 }
 
 // UnixRights encodes a set of open file descriptors into a socket

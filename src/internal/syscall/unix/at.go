@@ -7,47 +7,22 @@
 package unix
 
 import (
-	"internal/runtime/syscall/cosmo"
 	"syscall"
 	"unsafe"
 )
 
 func Unlinkat(dirfd int, path string, flags int) error {
+	if syscall.CosmoDarwinHost() {
+		return syscall.UnlinkatFlags(dirfd, path, flags)
+	}
 	p, err := syscall.BytePtrFromString(path)
 	if err != nil {
 		return err
 	}
-
-	if syscall.CosmoDarwinHost() {
-		const (
-			darwinSYS_UNLINKAT = 472
-			darwinAT_FDCWD     = -0x2
-			darwinAT_REMOVEDIR = 0x80
-		)
-		if dirfd == AT_FDCWD {
-			dirfd = darwinAT_FDCWD
-		}
-		if flags == AT_REMOVEDIR {
-			flags = darwinAT_REMOVEDIR
-		}
-		_, _, errno := cosmo.RawSyscallDarwin(
-			darwinSYS_UNLINKAT,
-			uintptr(dirfd),
-			uintptr(unsafe.Pointer(p)),
-			uintptr(flags),
-			0, 0, 0,
-		)
-		if errno != 0 {
-			return syscall.Errno(errno)
-		}
-		return nil
-	}
-
 	_, _, errno := syscall.Syscall(unlinkatTrap, uintptr(dirfd), uintptr(unsafe.Pointer(p)), uintptr(flags))
 	if errno != 0 {
 		return errno
 	}
-
 	return nil
 }
 
@@ -116,39 +91,12 @@ func Mkdirat(dirfd int, path string, mode uint32) error {
 }
 
 func Fchmodat(dirfd int, path string, mode uint32, flags int) error {
+	if syscall.CosmoDarwinHost() {
+		return syscall.Fchmodat(dirfd, path, mode, flags)
+	}
 	p, err := syscall.BytePtrFromString(path)
 	if err != nil {
 		return err
-	}
-	if syscall.CosmoDarwinHost() {
-		const (
-			darwinSYS_FCHMODAT        = 467
-			darwinAT_FDCWD            = -0x2
-			darwinAT_SYMLINK_NOFOLLOW = 0x20
-		)
-		if dirfd == AT_FDCWD {
-			dirfd = darwinAT_FDCWD
-		}
-		switch flags {
-		case 0:
-		case AT_SYMLINK_NOFOLLOW:
-			flags = darwinAT_SYMLINK_NOFOLLOW
-		default:
-			return syscall.EINVAL
-		}
-		_, _, errno := cosmo.RawSyscallDarwin(
-			darwinSYS_FCHMODAT,
-			uintptr(dirfd),
-			uintptr(unsafe.Pointer(p)),
-			uintptr(mode),
-			uintptr(flags),
-			0,
-			0,
-		)
-		if errno != 0 {
-			return syscall.Errno(errno)
-		}
-		return nil
 	}
 	_, _, errno := syscall.Syscall6(fchmodatTrap,
 		uintptr(dirfd),

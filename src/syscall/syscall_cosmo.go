@@ -576,6 +576,10 @@ func Unlinkat(dirfd int, path string) error {
 	return unlinkat(dirfd, path, 0)
 }
 
+func UnlinkatFlags(dirfd int, path string, flags int) error {
+	return unlinkat(dirfd, path, flags)
+}
+
 func Utimes(path string, tv []Timeval) (err error) {
 	if len(tv) != 2 {
 		return EINVAL
