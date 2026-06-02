@@ -12,6 +12,7 @@ package syscall
 const (
 	AF_INET      = 0x2
 	AF_INET6     = 0xa
+	AF_LOCAL     = 0x1
 	AF_NETLINK   = 0x10
 	AF_UNIX      = 0x1
 	AF_UNSPEC    = 0x0
@@ -84,6 +85,7 @@ const (
 	IPV6_JOIN_GROUP     = 0x14
 	IPV6_MULTICAST_IF   = 0x11
 	IPV6_MULTICAST_LOOP = 0x13
+	IPV6_UNICAST_HOPS   = 0x10
 	IPV6_V6ONLY         = 0x1a
 
 	IP_ADD_MEMBERSHIP = 0x23
