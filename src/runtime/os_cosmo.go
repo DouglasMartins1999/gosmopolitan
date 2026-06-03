@@ -20,7 +20,16 @@ const sigPerThreadSyscall = _SIGRTMIN + 1
 
 type mOS struct {
 	initialized  bool
-	waitsemaSema unsafe.Pointer
+	waitsemaSema unsafe.Pointer // dispatch_semaphore for Darwin (legacy)
+
+	// Darwin pthread-based synchronization (replaces dispatch_semaphore)
+	darwinMutex     pthreadmutex
+	darwinCond      pthreadcond
+	darwinSemaCount int
+
+	// Darwin pipe-based synchronization (async-signal-safe)
+	darwinPipeRead  int32
+	darwinPipeWrite int32
 
 	// profileTimer holds the ID of the POSIX interval timer for profiling CPU
 	// usage on this thread.
@@ -342,7 +351,12 @@ func gettid() uint32
 // Called to initialize a new m (including the bootstrap m).
 // Called on the new thread, cannot allocate memory.
 func minit() {
-	minitSignals()
+	if cosmoIsDarwin() {
+		minitSignalStack()
+		minitSignalMaskCosmo()
+	} else {
+		minitSignals()
+	}
 
 	getg().m.procid = uint64(gettid())
 }
@@ -362,9 +376,17 @@ func unminit() {
 //
 //go:nowritebarrierrec
 func mdestroy(mp *m) {
-	if cosmoIsDarwin() && mp.waitsemaSema != nil {
-		dispatch_release(mp.waitsemaSema)
-		atomic.StorepNoWB(unsafe.Pointer(&mp.waitsemaSema), nil)
+	if cosmoIsDarwin() {
+		// Clean up pthread resources if initialized
+		if mp.initialized && pthreadMutexDestroyFn != 0 {
+			syslibCall2(pthreadMutexDestroyFn, uintptr(unsafe.Pointer(&mp.darwinMutex)), 0)
+			syslibCall2(pthreadCondDestroyFn, uintptr(unsafe.Pointer(&mp.darwinCond)), 0)
+		}
+		// Legacy: clean up dispatch_semaphore if present
+		if mp.waitsemaSema != nil {
+			dispatch_release(mp.waitsemaSema)
+			atomic.StorepNoWB(unsafe.Pointer(&mp.waitsemaSema), nil)
+		}
 	}
 }
 

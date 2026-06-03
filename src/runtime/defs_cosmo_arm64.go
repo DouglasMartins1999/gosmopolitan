@@ -74,6 +74,8 @@ const (
 
 	_SIGRTMIN = 0x20
 
+	_POLLIN = 0x1
+
 	_FPE_INTDIV = 0x1
 	_FPE_INTOVF = 0x2
 	_FPE_FLTDIV = 0x3
@@ -111,6 +113,10 @@ const (
 	_O_CLOEXEC  = 0x80000
 )
 
+const (
+	_F_SETFL = 0x4
+)
+
 // Futex operations
 const (
 	_FUTEX_PRIVATE_FLAG = 128
@@ -145,6 +151,12 @@ const (
 	_sigev_max_size = 64
 )
 
+type pollfd struct {
+	fd      int32
+	events  int16
+	revents int16
+}
+
 type timespec struct {
 	tv_sec  int64
 	tv_nsec int64
@@ -162,6 +174,24 @@ type timeval struct {
 }
 
 type pthreadkey uint64
+
+// pthread types for Darwin APE (same layout as native Darwin)
+type pthreadmutex struct {
+	X__sig    int64
+	X__opaque [56]int8
+}
+type pthreadmutexattr struct {
+	X__sig    int64
+	X__opaque [8]int8
+}
+type pthreadcond struct {
+	X__sig    int64
+	X__opaque [40]int8
+}
+type pthreadcondattr struct {
+	X__sig    int64
+	X__opaque [8]int8
+}
 
 func (tv *timeval) set_usec(x int32) {
 	tv.tv_usec = int64(x)

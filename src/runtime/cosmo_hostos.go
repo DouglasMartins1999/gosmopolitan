@@ -85,3 +85,11 @@ var libc___hostos uint32
 // __syslib points at the Apple Silicon APE loader's Syslib table when
 // running on Darwin. Other hosts leave it nil.
 var libc___syslib uintptr
+
+// CosmoSyslib returns the Syslib pointer for Darwin APE binaries.
+// This is used by runtime functions that need to call loader services.
+//
+//go:nosplit
+func CosmoSyslib() uintptr {
+	return libc___syslib
+}

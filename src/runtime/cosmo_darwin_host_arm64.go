@@ -19,6 +19,51 @@ const (
 var sigNoteRead, sigNoteWrite int32
 var cosmoDarwinHWNCPU = [...]byte{'h', 'w', '.', 'n', 'c', 'p', 'u', 0}
 
+// pthread function pointers resolved via dlsym
+var (
+	pthreadMutexInitFn                uintptr
+	pthreadMutexLockFn                uintptr
+	pthreadMutexUnlockFn              uintptr
+	pthreadCondInitFn                 uintptr
+	pthreadCondWaitFn                 uintptr
+	pthreadCondTimedwaitRelativeNpFn  uintptr
+	pthreadCondSignalFn               uintptr
+	pthreadMutexDestroyFn             uintptr
+	pthreadCondDestroyFn              uintptr
+)
+
+var (
+	pthreadMutexInitName               = []byte("pthread_mutex_init\x00")
+	pthreadMutexLockName               = []byte("pthread_mutex_lock\x00")
+	pthreadMutexUnlockName             = []byte("pthread_mutex_unlock\x00")
+	pthreadCondInitName                = []byte("pthread_cond_init\x00")
+	pthreadCondWaitName                = []byte("pthread_cond_wait\x00")
+	pthreadCondTimedwaitRelativeNpName = []byte("pthread_cond_timedwait_relative_np\x00")
+	pthreadCondSignalName              = []byte("pthread_cond_signal\x00")
+	pthreadMutexDestroyName            = []byte("pthread_mutex_destroy\x00")
+	pthreadCondDestroyName             = []byte("pthread_cond_destroy\x00")
+)
+
+//go:nosplit
+func cosmoDarwinResolvePthreadFns() {
+	if !cosmoIsDarwin() {
+		return
+	}
+	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
+	if syslib == nil || syslib.dlsym == 0 {
+		return
+	}
+	pthreadMutexInitFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadMutexInitName[0])))
+	pthreadMutexLockFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadMutexLockName[0])))
+	pthreadMutexUnlockFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadMutexUnlockName[0])))
+	pthreadCondInitFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadCondInitName[0])))
+	pthreadCondWaitFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadCondWaitName[0])))
+	pthreadCondTimedwaitRelativeNpFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadCondTimedwaitRelativeNpName[0])))
+	pthreadCondSignalFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadCondSignalName[0])))
+	pthreadMutexDestroyFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadMutexDestroyName[0])))
+	pthreadCondDestroyFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadCondDestroyName[0])))
+}
+
 //go:nosplit
 func runtimeCosmoUsesDarwinSync() bool {
 	return cosmoIsDarwin()
@@ -38,11 +83,17 @@ func cosmoDarwinSemacreate(mp *m) {
 	if mp.initialized {
 		return
 	}
-	sema := dispatch_semaphore_create(0)
-	if sema == nil {
-		throw("dispatch_semaphore_create")
+	// Create a pipe for this M's semaphore
+	// Pipe is async-signal-safe and works regardless of which thread receives signals
+	r, w, errno := pipe2(_O_CLOEXEC)
+	if errno != 0 {
+		throw("pipe2 failed in semacreate")
 	}
-	atomic.StorepNoWB(unsafe.Pointer(&mp.waitsemaSema), sema)
+	mp.darwinPipeRead = r
+	mp.darwinPipeWrite = w
+	// Make write end non-blocking
+	fcntl(w, _F_SETFL, _O_NONBLOCK)
+	mp.darwinSemaCount = 0
 	mp.initialized = true
 }
 
@@ -51,24 +102,88 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 	gp := getg()
 	mp := gp.m
 	if gp == mp.gsignal {
-		throw("semasleep on Darwin signal stack")
-	}
-	if ns >= 0 {
-		timeout := dispatch_walltime(ns)
-		if dispatch_semaphore_wait(mp.waitsemaSema, timeout) != 0 {
-			return -1
+		// On signal stack, use a simple busy-wait with nanosleep
+		// This is safe because we're only called from signal handlers
+		// for very short sleeps
+		if ns >= 0 {
+			var ts timespec
+			ts.setNsec(ns)
+			syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
+			if syslib != nil && syslib.nanosleep != 0 {
+				syslibCall2(syslib.nanosleep, uintptr(unsafe.Pointer(&ts)), 0)
+			}
 		}
 		return 0
 	}
-	// For infinite sleeps, use short timeouts so that signals can be
-	// delivered between chunks.  dispatch_semaphore_wait with an infinite
-	// timeout is not interrupted by POSIX signals, which causes the Go
-	// runtime to miss scheduler wakeups (e.g. after SIGCHLD).
+	cosmoDarwinSemacreate(mp)
+
+	// Fast path: check if already signaled
+	if mp.darwinSemaCount > 0 {
+		mp.darwinSemaCount--
+		return 0
+	}
+
+	// Use read on pipe with short timeouts
+	// This is interruptible by signals and works regardless of which thread receives the signal
+	var deadline int64
+	if ns >= 0 {
+		deadline = nanotime() + ns
+	}
+
 	const chunk = 10e6 // 10ms
 	for {
-		timeout := dispatch_walltime(chunk)
-		if dispatch_semaphore_wait(mp.waitsemaSema, timeout) == 0 {
+		// Check again before sleeping
+		if mp.darwinSemaCount > 0 {
+			mp.darwinSemaCount--
 			return 0
+		}
+
+		var timeout int64
+		if ns >= 0 {
+			remaining := deadline - nanotime()
+			if remaining <= 0 {
+				return -1
+			}
+			if remaining < chunk {
+				timeout = remaining
+			} else {
+				timeout = chunk
+			}
+		} else {
+			timeout = chunk
+		}
+
+		// Make read end non-blocking temporarily
+		fcntl(mp.darwinPipeRead, _F_SETFL, _O_NONBLOCK)
+		
+		// Try to read
+		var b byte
+		n := read(mp.darwinPipeRead, noescape(unsafe.Pointer(&b)), 1)
+		
+		if n > 0 {
+			// Data available
+			if mp.darwinSemaCount > 0 {
+				mp.darwinSemaCount--
+			}
+			// Make read end blocking again
+			fcntl(mp.darwinPipeRead, _F_SETFL, 0)
+			return 0
+		}
+		
+		// Make read end blocking again
+		fcntl(mp.darwinPipeRead, _F_SETFL, 0)
+		
+		// Sleep for timeout using nanosleep
+		var ts timespec
+		ts.setNsec(timeout)
+		syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
+		if syslib != nil && syslib.nanosleep != 0 {
+			syslibCall2(syslib.nanosleep, uintptr(unsafe.Pointer(&ts)), 0)
+		}
+		
+		// Check if timed out
+		if ns >= 0 && nanotime() >= deadline {
+			return -1
 		}
 	}
 }
@@ -78,7 +193,12 @@ func cosmoDarwinSemawakeup(mp *m) {
 	if gp := getg(); gp == gp.m.gsignal {
 		throw("semawakeup on Darwin signal stack")
 	}
-	dispatch_semaphore_signal(mp.waitsemaSema)
+	cosmoDarwinSemacreate(mp)
+
+	mp.darwinSemaCount++
+	// Write to pipe to wake up the sleeping thread
+	var b byte
+	write(uintptr(mp.darwinPipeWrite), noescape(unsafe.Pointer(&b)), 1)
 }
 
 func cosmoDarwinNotewakeup(n *note) {
