@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"syscall"
 	"time"
 )
 
@@ -70,13 +71,18 @@ func testCommandContextTimeout() error {
 		return fmt.Errorf("process took too long to die: %v", elapsed)
 	}
 	if !cmd.ProcessState.Exited() {
-		return fmt.Errorf("process state not exited after context timeout")
+		ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		if !ok || !ws.Signaled() {
+			return fmt.Errorf("process state not exited/signaled after context timeout")
+		}
 	}
 	return nil
 }
 
 func testCmdCancel() error {
-	cmd := exec.Command("/bin/sh", "-c", "sleep 10")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 10")
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start: %w", err)
 	}
@@ -99,7 +105,8 @@ func testCmdCancel() error {
 }
 
 func testWaitDelay() error {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 10")
 	cmd.Cancel = func() error {
 		// Don't kill the process — let WaitDelay handle it
@@ -121,7 +128,9 @@ func testWaitDelay() error {
 }
 
 func testStdoutPipeCancel() error {
-	cmd := exec.Command("/bin/sh", "-c", "for i in 1 2 3; do echo line $i; sleep 1; done")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "for i in 1 2 3; do echo line $i; sleep 1; done")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("StdoutPipe: %w", err)

@@ -18,6 +18,19 @@ const (
 	pidReleased = -1
 )
 
+// cosmoWaitForProcess is set on Cosmopolitan Darwin to use polling
+// with WNOHANG to wait for process exit. This works around wait4
+// not waking up when a child is killed from another thread.
+var cosmoWaitForProcess func(int) error
+
+// cosmoReaped* stores the result of a reap done by cosmoWaitForProcess.
+// Only used on Cosmopolitan; on other platforms these remain zero-valued.
+var (
+	cosmoReapedPid    int
+	cosmoReapedStatus syscall.WaitStatus
+	cosmoReapedRusage syscall.Rusage
+)
+
 func (p *Process) wait() (ps *ProcessState, err error) {
 	// Which type of Process do we have?
 	if p.handle != nil {
@@ -60,6 +73,27 @@ func (p *Process) pidWait() (*ProcessState, error) {
 		status syscall.WaitStatus
 		rusage syscall.Rusage
 	)
+
+	// On Cosmopolitan Darwin, wait4 may not wake up when a child is
+	// killed from another thread. Use polling with WNOHANG to wait
+	// for the process to exit first, then call wait4 to collect the status.
+	if cosmoWaitForProcess != nil {
+		cosmoWaitForProcess(p.Pid)
+		// Check if the process was already reaped by the polling loop
+		if cosmoReapedPid > 0 {
+			pid1 := cosmoReapedPid
+			status = cosmoReapedStatus
+			rusage = cosmoReapedRusage
+			cosmoReapedPid = 0
+			p.doRelease(statusDone)
+			return &ProcessState{
+				pid:    pid1,
+				status: status,
+				rusage: &rusage,
+			}, nil
+		}
+	}
+
 	pid1, err := ignoringEINTR2(func() (int, error) {
 		return syscall.Wait4(p.Pid, &status, 0, &rusage)
 	})

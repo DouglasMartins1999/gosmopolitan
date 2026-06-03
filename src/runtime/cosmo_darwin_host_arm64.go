@@ -201,6 +201,40 @@ func cosmoDarwinSemawakeup(mp *m) {
 	write(uintptr(mp.darwinPipeWrite), noescape(unsafe.Pointer(&b)), 1)
 }
 
+// waitProcessExit uses kqueue with EVFILT_PROC to wait for a process to exit.
+// This is a workaround for Cosmopolitan's wait4 not waking up when a child
+// process dies if the kill comes from a different thread.
+//
+//go:nosplit
+func waitProcessExit(pid int32) int32 {
+	// Create kqueue
+	kq := kqueue()
+	if kq < 0 {
+		return -1
+	}
+
+	// Register for process exit
+	var ev keventt
+	*(*int32)(unsafe.Pointer(&ev.ident)) = pid
+	ev.filter = _EVFILT_PROC
+	ev.flags = _EV_ADD | _EV_ENABLE
+	ev.fflags = _NOTE_EXIT
+
+	n := kevent(kq, &ev, 1, nil, 0, nil)
+	if n < 0 {
+		closefd(kq)
+		return -1
+	}
+
+	// Wait for the process to exit
+	n = kevent(kq, nil, 0, &ev, 1, nil)
+	closefd(kq)
+	if n < 0 {
+		return -1
+	}
+	return 0
+}
+
 func cosmoDarwinNotewakeup(n *note) {
 	var v uintptr
 	for {

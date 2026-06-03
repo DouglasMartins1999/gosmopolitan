@@ -12,6 +12,7 @@ const (
 
 	_EV_ADD    = 0x1
 	_EV_DELETE = 0x2
+	_EV_ENABLE = 0x4
 	_EV_CLEAR  = 0x20
 	_EV_ERROR  = 0x4000
 	_EV_EOF    = 0x8000
@@ -19,8 +20,10 @@ const (
 	_EVFILT_READ  = -0x1
 	_EVFILT_WRITE = -0x2
 	_EVFILT_USER  = -0xa
+	_EVFILT_PROC  = -0x5
 
 	_NOTE_TRIGGER = 0x1000000
+	_NOTE_EXIT    = 0x80000000
 )
 
 // keventt is the Darwin kevent structure.

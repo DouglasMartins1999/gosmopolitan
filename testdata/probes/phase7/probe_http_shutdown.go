@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"time"
 )
@@ -90,11 +91,15 @@ func testShutdownActiveConn() error {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	server := &http.Server{Addr: "127.0.0.1:0", Handler: mux}
-	go server.ListenAndServe()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("Listen: %w", err)
+	}
+	server := &http.Server{Handler: mux}
+	go server.Serve(ln)
 	time.Sleep(50 * time.Millisecond)
 
-	port := server.Addr
+	port := ln.Addr().String()
 
 	// Start a slow request
 	errCh := make(chan error, 1)
@@ -115,7 +120,7 @@ func testShutdownActiveConn() error {
 	defer cancel()
 
 	start := time.Now()
-	err := server.Shutdown(ctx)
+	err = server.Shutdown(ctx)
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -138,11 +143,15 @@ func testShutdownTimeout() error {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	server := &http.Server{Addr: "127.0.0.1:0", Handler: mux}
-	go server.ListenAndServe()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("Listen: %w", err)
+	}
+	server := &http.Server{Handler: mux}
+	go server.Serve(ln)
 	time.Sleep(50 * time.Millisecond)
 
-	port := server.Addr
+	port := ln.Addr().String()
 
 	go http.Get(fmt.Sprintf("http://%s/hang", port))
 	time.Sleep(100 * time.Millisecond)
@@ -151,7 +160,7 @@ func testShutdownTimeout() error {
 	defer cancel()
 
 	start := time.Now()
-	err := server.Shutdown(ctx)
+	err = server.Shutdown(ctx)
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -186,15 +195,22 @@ func testIdleTeardown() error {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	server := &http.Server{Addr: "127.0.0.1:0", Handler: mux}
-	go server.ListenAndServe()
+	var ln net.Listener
+	var err error
+	ln, err = net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("Listen: %w", err)
+	}
+	server := &http.Server{Handler: mux}
+	go server.Serve(ln)
 	time.Sleep(50 * time.Millisecond)
 
-	port := server.Addr
+	port := ln.Addr().String()
 
 	// Make a request with a client that keeps conn alive
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("http://%s/", port))
+	var resp *http.Response
+	resp, err = client.Get(fmt.Sprintf("http://%s/", port))
 	if err != nil {
 		return fmt.Errorf("GET: %w", err)
 	}
