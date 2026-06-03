@@ -14,6 +14,7 @@ import (
 func netpollinit() {
 	kqfd = kqueue()
 	if kqfd < 0 {
+		println("runtime: kqueue failed with", -kqfd)
 		throw("runtime: netpollinit failed")
 	}
 	closeonexec(kqfd)
@@ -30,6 +31,7 @@ func netpollinit() {
 		if n == -_EINTR {
 			continue
 		}
+		println("runtime: kevent for EVFILT_USER failed with", -n)
 		throw("runtime: kevent failed")
 	}
 }
@@ -83,6 +85,7 @@ func netpollBreak() {
 		if n == -_EINTR {
 			continue
 		}
+		println("runtime: netpollBreak write failed with", -n)
 		throw("runtime: netpollBreak write failed")
 	}
 }

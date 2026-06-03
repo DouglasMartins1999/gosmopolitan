@@ -153,7 +153,7 @@ func syslibCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
 //
 //go:nosplit
 func tlsinitCosmoDarwin(tlsg *uintptr, tlsbase *[_PTHREAD_KEYS_MAX]uintptr) {
-	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
+	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
 	if syslib == nil || syslib.dlsym == 0 {
 		abort()
 	}
@@ -190,7 +190,7 @@ func tlsinitCosmoDarwin(tlsg *uintptr, tlsbase *[_PTHREAD_KEYS_MAX]uintptr) {
 
 //go:nosplit
 func cosmoDarwinResolveSymbol(name *byte) uintptr {
-	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
+	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
 	if syslib == nil || syslib.dlsym == 0 {
 		return 0
 	}
@@ -205,7 +205,7 @@ func cosmoDarwinInitOptionalSymbols() {
 	if cosmoDarwinPosixSpawnFn != 0 {
 		return
 	}
-	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
+	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
 	if syslib == nil || syslib.version < 13 {
 		return
 	}
@@ -257,7 +257,7 @@ func syscall_cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr() uintptr {
 //go:linkname syscall_cosmoDarwinPosixSpawnFileActionsSize syscall.cosmoDarwinPosixSpawnFileActionsSize
 //go:nosplit
 func syscall_cosmoDarwinPosixSpawnFileActionsSize() uintptr {
-	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
+	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
 	if syslib == nil || syslib.version < 12 {
 		return 0
 	}
@@ -274,33 +274,6 @@ func syscall_cosmoDarwinSpawnReqAddr() uintptr {
 //go:nosplit
 func syscall_cosmoDarwinCall2(fn, a1, a2 uintptr) uintptr {
 	return syslibCall2(fn, a1, a2)
-}
-
-var cosmoDarwinGetifaddrsFn uintptr
-var cosmoDarwinFreeifaddrsFn uintptr
-var cosmoGetifaddrsName = []byte("getifaddrs\x00")
-var cosmoFreeifaddrsName = []byte("freeifaddrs\x00")
-
-// net_cosmoDarwinGetifaddrs returns the libc getifaddrs function pointer.
-//
-//go:linkname net_cosmoDarwinGetifaddrs runtime.net_cosmoDarwinGetifaddrs
-//go:nosplit
-func net_cosmoDarwinGetifaddrs() uintptr {
-	if cosmoDarwinGetifaddrsFn == 0 {
-		cosmoDarwinGetifaddrsFn = cosmoDarwinResolveSymbol(&cosmoGetifaddrsName[0])
-	}
-	return cosmoDarwinGetifaddrsFn
-}
-
-// net_cosmoDarwinFreeifaddrs returns the libc freeifaddrs function pointer.
-//
-//go:linkname net_cosmoDarwinFreeifaddrs runtime.net_cosmoDarwinFreeifaddrs
-//go:nosplit
-func net_cosmoDarwinFreeifaddrs() uintptr {
-	if cosmoDarwinFreeifaddrsFn == 0 {
-		cosmoDarwinFreeifaddrsFn = cosmoDarwinResolveSymbol(&cosmoFreeifaddrsName[0])
-	}
-	return cosmoDarwinFreeifaddrsFn
 }
 
 //go:linkname syscall_cosmoDarwinCall3 syscall.cosmoDarwinCall3

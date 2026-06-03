@@ -196,10 +196,6 @@ func newosprocDarwin(mp *m) {
 //
 //go:nosplit
 func newosproc0(stacksize uintptr, fn unsafe.Pointer) {
-	if cosmoIsDarwin() {
-		newosproc0Darwin(stacksize, fn)
-		return
-	}
 	stack := sysAlloc(stacksize, &memstats.stacks_sys, "OS thread stack")
 	if stack == nil {
 		writeErrStr(failallocatestack)
@@ -207,17 +203,6 @@ func newosproc0(stacksize uintptr, fn unsafe.Pointer) {
 	}
 	ret := clone(cloneFlags, unsafe.Pointer(uintptr(stack)+stacksize), nil, nil, fn)
 	if ret < 0 {
-		writeErrStr(failthreadcreate)
-		exit(1)
-	}
-}
-
-// newosproc0Darwin creates a bootstrap thread on Darwin using pthread_create.
-//
-//go:nosplit
-func newosproc0Darwin(stacksize uintptr, fn unsafe.Pointer) {
-	ret := pthread_create_trampoline(fn)
-	if ret != 0 {
 		writeErrStr(failthreadcreate)
 		exit(1)
 	}
@@ -316,7 +301,7 @@ func sysauxv(auxv []uintptr) (pairs int) {
 func osinit() {
 	cosmo.SetHostOS(cosmoHostOS())
 	if cosmoIsDarwin() {
-		cosmo.SetSyslib(CosmoSyslib())
+		cosmo.SetSyslib(libc___syslib)
 		cosmoDarwinInitOptionalSymbols()
 	}
 	numCPUStartup = getCPUCount()
@@ -667,8 +652,3 @@ func runPerThreadSyscall() {
 //
 //go:noescape
 func futex(addr unsafe.Pointer, op int32, val uint32, ts, addr2 *timespec, val3 uint32) int32
-
-// syslibCall5 calls a function from the Syslib table with 5 arguments.
-//
-//go:nosplit
-func syslibCall5(fn, a1, a2, a3, a4, a5 uintptr) uintptr

@@ -6,10 +6,6 @@
 
 package runtime
 
-import "unsafe"
-
-var _ = unsafe.Pointer(nil)
-
 // Cosmopolitan Libc sets __hostos at startup to indicate which
 // operating system the binary is actually running on.
 //
@@ -25,7 +21,7 @@ var _ = unsafe.Pointer(nil)
 
 //go:nosplit
 func cosmoHostOS() uint32 {
-	return CosmoHostOS()
+	return libc___hostos
 }
 
 //go:nosplit
@@ -50,14 +46,11 @@ func runtimeCosmoIsDarwinHost() bool {
 
 // CosmoHostOS exposes the effective Cosmopolitan host OS to low-level
 // packages that can't import runtime directly.
-// Implemented in assembly (sys_cosmo_arm64.s) to allow //go:linkname from
-// other packages.
 //
 //go:nosplit
-func CosmoHostOS() uint32
-
-//go:nosplit
-func CosmoSyslib() uintptr
+func CosmoHostOS() uint32 {
+	return cosmoHostOS()
+}
 
 //go:nosplit
 func cosmoIsFreeBSD() bool {
@@ -84,8 +77,11 @@ const (
 	_HOSTNETBSD  = 64
 )
 
+// __hostos is a global int set by Cosmopolitan at startup.
+// When building standalone Go binaries (CGO_ENABLED=0), the APE loader
+// sets this via register x3 before jumping to the Go entry point.
+var libc___hostos uint32
+
 // __syslib points at the Apple Silicon APE loader's Syslib table when
 // running on Darwin. Other hosts leave it nil.
-// Accessed from assembly via absolute addressing to avoid a Go linker
-// bug on arm64 where PCREL relocations resolve to wrong offsets.
 var libc___syslib uintptr

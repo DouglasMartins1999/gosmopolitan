@@ -151,8 +151,7 @@
 // Helper: check if running on macOS
 // Returns 1 in R10 if macOS, 0 if Linux
 TEXT runtime·isDarwin(SB),NOSPLIT|NOFRAME,$0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	CSET	EQ, R10
 	RET
@@ -163,8 +162,7 @@ TEXT runtime·isDarwin(SB),NOSPLIT|NOFRAME,$0
 
 TEXT runtime·exit(SB),NOSPLIT|NOFRAME,$0-4
 	MOVW	code+0(FP), R0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_exit
 	MOVD	$SYS_darwin_exit, R16
@@ -182,8 +180,7 @@ TEXT runtime·exitThread(SB),NOSPLIT|NOFRAME,$0-8
 	MOVW	$0, R1
 	STLRW	R1, (R0)
 	MOVW	$0, R0	// exit code
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_exitthread
 	// macOS: exit via raw syscall
@@ -197,8 +194,7 @@ linux_exitthread:
 	JMP	0(PC)
 
 TEXT runtime·open(SB),NOSPLIT|NOFRAME,$0-20
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_open
 	// macOS: open via raw syscall
@@ -226,8 +222,7 @@ done:
 
 TEXT runtime·closefd(SB),NOSPLIT|NOFRAME,$0-12
 	MOVW	fd+0(FP), R0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_close
 	// macOS: close via raw syscall
@@ -249,8 +244,7 @@ TEXT runtime·write1(SB),NOSPLIT|NOFRAME,$0-28
 	MOVD	fd+0(FP), R0
 	MOVD	p+8(FP), R1
 	MOVW	n+16(FP), R2
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_write
 	// macOS: write via raw syscall
@@ -271,8 +265,7 @@ TEXT runtime·read(SB),NOSPLIT|NOFRAME,$0-28
 	MOVW	fd+0(FP), R0
 	MOVD	p+8(FP), R1
 	MOVW	n+16(FP), R2
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_read
 	// macOS: read via raw syscall
@@ -290,8 +283,7 @@ TEXT runtime·fcntl(SB),NOSPLIT|NOFRAME,$0-20
 	MOVW	fd+0(FP), R0
 	MOVW	cmd+4(FP), R1
 	MOVW	arg+8(FP), R2
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_fcntl
 	MOVD	$SYS_darwin_fcntl, R16
@@ -324,8 +316,7 @@ linux_fcntl_ok:
 
 // func pipe2(flags int32) (r, w int32, errno int32)
 TEXT runtime·pipe2(SB),NOSPLIT|NOFRAME,$0-20
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_pipe
 	// macOS: pipe(2) returns readfd in R0 and writefd in R1.
@@ -363,13 +354,11 @@ TEXT runtime·usleep(SB),NOSPLIT,$24-4
 	// nanosleep(&ts, 0)
 	ADD	$8, RSP, R0
 	MOVD	$0, R1
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_usleep
 	// macOS: nanosleep via loader Syslib
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_NANOSLEEP(R12), R11
 	BL	(R11)
 	RET
@@ -379,8 +368,7 @@ linux_usleep:
 	RET
 
 TEXT runtime·gettid(SB),NOSPLIT,$0-4
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_gettid
 	// macOS: thread_selfid via raw syscall
@@ -395,8 +383,7 @@ linux_gettid:
 	RET
 
 TEXT runtime·raise(SB),NOSPLIT|NOFRAME,$0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_raise
 	// macOS: kill(getpid(), sig) via raw syscalls
@@ -423,8 +410,7 @@ linux_raise:
 
 TEXT runtime·raiseproc(SB),NOSPLIT|NOFRAME,$0
 	MOVW	sig+0(FP), R19	// save signal
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_raiseproc
 	// macOS: kill(getpid(), sig) via raw syscalls
@@ -445,8 +431,7 @@ linux_raiseproc:
 	RET
 
 TEXT ·getpid(SB),NOSPLIT|NOFRAME,$0-8
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_getpid
 	// macOS: use Syslib (no getpid in Syslib, use syscall)
@@ -461,15 +446,13 @@ linux_getpid:
 	RET
 
 TEXT ·tgkill(SB),NOSPLIT,$0-24
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_tgkill
 	// macOS: use pthread_kill(tid, sig)
 	MOVD	tid+8(FP), R0
 	MOVW	sig+16(FP), R1
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_PTHREAD_KILL(R12), R11
 	BL	(R11)
 	RET
@@ -485,8 +468,7 @@ TEXT runtime·setitimer(SB),NOSPLIT|NOFRAME,$0-24
 	MOVW	mode+0(FP), R0
 	MOVD	new+8(FP), R1
 	MOVD	old+16(FP), R2
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_setitimer
 	MOVD	$SYS_darwin_setitimer, R16
@@ -501,8 +483,7 @@ TEXT runtime·mincore(SB),NOSPLIT|NOFRAME,$0-28
 	MOVD	addr+0(FP), R0
 	MOVD	n+8(FP), R1
 	MOVD	dst+16(FP), R2
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_mincore
 	MOVD	$SYS_darwin_mincore, R16
@@ -545,15 +526,13 @@ noswitch:
 	BIC	$15, R1	// Align for C code
 	MOVD	R1, RSP
 
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_walltime
 	// macOS: clock_gettime via loader Syslib
 	MOVW	$CLOCK_REALTIME, R0
 	MOVD	RSP, R1
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_CLOCK_GETTIME(R12), R11
 	BL	(R11)
 	B	walltime_done
@@ -606,15 +585,13 @@ noswitch:
 	BIC	$15, R1
 	MOVD	R1, RSP
 
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_nanotime
 	// macOS: clock_gettime via loader Syslib with Darwin clock id.
 	MOVW	$CLOCK_MONOTONIC_DARWIN, R0
 	MOVD	RSP, R1
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_CLOCK_GETTIME(R12), R11
 	BL	(R11)
 	B	nanotime_done
@@ -648,8 +625,7 @@ TEXT runtime·rtsigprocmask(SB),NOSPLIT|NOFRAME,$0-28
 	MOVD	new+8(FP), R1
 	MOVD	old+16(FP), R2
 	MOVW	size+24(FP), R3
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_sigprocmask
 	// macOS: pthread_sigmask uses Darwin's constants and a 32-bit sigset_t.
@@ -668,8 +644,7 @@ sigprocmask_no_new:
 sigprocmask_no_old:
 	MOVD	$0, R2
 sigprocmask_call:
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_PTHREAD_SIGMASK(R12), R11
 	BL	(R11)
 	CBZ	R19, sigprocmask_done
@@ -693,8 +668,7 @@ done:
 	RET
 
 TEXT runtime·rt_sigaction(SB),NOSPLIT|NOFRAME,$0-36
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_sigaction
 	// macOS: sigaction via raw syscall
@@ -720,8 +694,7 @@ TEXT runtime·sigactionDarwinHost(SB),NOSPLIT|NOFRAME,$0-28
 	MOVW	sig+0(FP), R0
 	MOVD	new+8(FP), R1
 	MOVD	old+16(FP), R2
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_SIGACTION(R12), R11
 	BL	(R11)
 	MOVD	R19, R30		// restore LR
@@ -733,8 +706,7 @@ TEXT runtime·pthreadSigmaskDarwinHost(SB),NOSPLIT|NOFRAME,$0-28
 	MOVW	how+0(FP), R0
 	MOVD	new+8(FP), R1
 	MOVD	old+16(FP), R2
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_PTHREAD_SIGMASK(R12), R11
 	BL	(R11)
 	MOVD	R19, R30		// restore LR
@@ -779,8 +751,7 @@ TEXT runtime·cgoSigtramp(SB),NOSPLIT|NOFRAME,$0
 	B	runtime·sigtramp(SB)
 
 TEXT runtime·sysMmap(SB),NOSPLIT|NOFRAME,$0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_mmap
 	// macOS raw syscall: number in X16, SVC #0x80
@@ -828,8 +799,7 @@ ok:
 	RET
 
 TEXT runtime·sysMunmap(SB),NOSPLIT|NOFRAME,$0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_munmap
 	// macOS raw syscall
@@ -856,8 +826,7 @@ cool:
 	RET
 
 TEXT runtime·madvise(SB),NOSPLIT|NOFRAME,$0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_madvise
 	// macOS: use direct syscall
@@ -881,8 +850,7 @@ TEXT runtime·mprotect(SB),NOSPLIT|NOFRAME,$0-24
 	MOVD	addr+0(FP), R0
 	MOVD	n+8(FP), R1
 	MOVW	prot+16(FP), R2
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_mprotect
 	MOVD	$SYS_darwin_mprotect, R16
@@ -994,8 +962,7 @@ again:
 	B	again	// keep exiting
 
 TEXT runtime·sigaltstack(SB),NOSPLIT|NOFRAME,$0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_sigaltstack
 	// macOS: use Syslib.sigaltstack and translate stack_t layout.
@@ -1029,8 +996,7 @@ sigaltstack_have_new:
 sigaltstack_no_old:
 	MOVD	$0, R1
 sigaltstack_call:
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_SIGALTSTACK(R12), R11
 	BL	(R11)
 	MOVD	72(RSP), R20	// restore x20 (may have been clobbered by C)
@@ -1063,8 +1029,7 @@ ok:
 	RET
 
 TEXT runtime·osyield(SB),NOSPLIT|NOFRAME,$0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_yield
 	// macOS: sched_yield via raw syscall
@@ -1077,8 +1042,7 @@ linux_yield:
 	RET
 
 TEXT runtime·sched_getaffinity(SB),NOSPLIT|NOFRAME,$0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_sched_getaffinity
 	// macOS: sched_getaffinity not available, fill buffer with 0xFF
@@ -1107,8 +1071,7 @@ linux_sched_getaffinity:
 
 // int access(const char *name, int mode)
 TEXT runtime·access(SB),NOSPLIT,$0-20
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_access
 	// macOS: use faccessat syscall
@@ -1133,8 +1096,7 @@ TEXT runtime·connect(SB),NOSPLIT,$0-28
 	MOVW	fd+0(FP), R0
 	MOVD	addr+8(FP), R1
 	MOVW	len+16(FP), R2
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_connect
 	// macOS: use connect syscall
@@ -1153,8 +1115,7 @@ TEXT runtime·socket(SB),NOSPLIT,$0-20
 	MOVW	domain+0(FP), R0
 	MOVW	typ+4(FP), R1
 	MOVW	prot+8(FP), R2
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_socket
 	// macOS: use socket syscall
@@ -1171,8 +1132,7 @@ socket_done:
 // func sbrk0() uintptr
 TEXT runtime·sbrk0(SB),NOSPLIT,$0-8
 	// Implemented as brk(NULL).
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_brk
 	// macOS: use brk syscall
@@ -1253,8 +1213,7 @@ TEXT runtime·pthread_create_trampoline(SB),NOSPLIT|NOFRAME,$0-12
 	MOVD	RSP, R0			// &thread
 	MOVD	$0, R1			// attr = NULL
 	MOVD	$runtime·darwinThreadEntry(SB), R2	// start_routine
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_PTHREAD_CREATE(R12), R11
 	BL	(R11)
 	ADD	$16, RSP
@@ -1318,8 +1277,7 @@ TEXT runtime·ulock_wake(SB),NOSPLIT|NOFRAME,$0-12
 TEXT runtime·dispatch_semaphore_create(SB),NOSPLIT|NOFRAME,$0-16
 	MOVD	R30, R19
 	MOVD	value+0(FP), R0
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_DISPATCH_SEMAPHORE_CREATE(R12), R11
 	BL	(R11)
 	MOVD	R19, R30
@@ -1329,8 +1287,7 @@ TEXT runtime·dispatch_semaphore_create(SB),NOSPLIT|NOFRAME,$0-16
 TEXT runtime·dispatch_semaphore_signal(SB),NOSPLIT|NOFRAME,$0-16
 	MOVD	R30, R19
 	MOVD	sema+0(FP), R0
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_DISPATCH_SEMAPHORE_SIGNAL(R12), R11
 	BL	(R11)
 	MOVD	R19, R30
@@ -1341,8 +1298,7 @@ TEXT runtime·dispatch_semaphore_wait(SB),NOSPLIT|NOFRAME,$0-20
 	MOVD	R30, R19
 	MOVD	sema+0(FP), R0
 	MOVD	timeout+8(FP), R1
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_DISPATCH_SEMAPHORE_WAIT(R12), R11
 	BL	(R11)
 	MOVD	R19, R30
@@ -1352,8 +1308,7 @@ TEXT runtime·dispatch_semaphore_wait(SB),NOSPLIT|NOFRAME,$0-20
 TEXT runtime·dispatch_release(SB),NOSPLIT|NOFRAME,$0-8
 	MOVD	R30, R19
 	MOVD	sema+0(FP), R0
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_DISPATCH_RELEASE(R12), R11
 	BL	(R11)
 	MOVD	R19, R30
@@ -1363,51 +1318,29 @@ TEXT runtime·dispatch_walltime(SB),NOSPLIT|NOFRAME,$0-16
 	MOVD	R30, R19
 	MOVD	$0, R0
 	MOVD	delta+0(FP), R1
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_DISPATCH_WALLTIME(R12), R11
 	BL	(R11)
 	MOVD	R19, R30
 	MOVD	R0, ret+8(FP)
 	RET
 
-TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$24-16
+TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$16-16
 	MOVD	R30, 0(RSP)
 	MOVW	$4, R0
-	MOVD	R0, 16(RSP)		// size_t nout = sizeof(int32)
+	MOVD	R0, 8(RSP)		// size_t nout = sizeof(int32)
 	MOVD	name+0(FP), R0
-	ADD	$8, RSP, R1		// &out local (at RSP+8)
-	ADD	$16, RSP, R2		// &nout local (at RSP+16)
+	ADD	$12, RSP, R1		// &out local
+	ADD	$8, RSP, R2		// &nout local
 	MOVD	$0, R3
 	MOVD	$0, R4
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
+	MOVD	runtime·libc___syslib(SB), R12
 	MOVD	SYSLIB_SYSCTLBYNAME(R12), R11
 	BL	(R11)
 	MOVD	0(RSP), R30
 	MOVW	R0, ret+8(FP)
-	MOVW	8(RSP), R1
+	MOVW	12(RSP), R1
 	MOVW	R1, out+12(FP)
-	RET
-
-// func sysctlbynameStringDarwinHost(name *byte, buf *byte, buflen uintptr) (ret int32, outlen uintptr)
-TEXT runtime·sysctlbynameStringDarwinHost(SB),NOSPLIT,$24-40
-	MOVD	R30, 0(RSP)
-	MOVD	buflen+16(FP), R0
-	MOVD	R0, 16(RSP)		// size_t nout = buflen
-	MOVD	name+0(FP), R0		// name
-	MOVD	buf+8(FP), R1		// oldp
-	ADD	$16, RSP, R2		// &nout local (at RSP+16)
-	MOVD	$0, R3			// newp = NULL
-	MOVD	$0, R4			// newlen = 0
-	MOVD	$runtime·cosmoSyslibPtr(SB), R26
-	MOVD	(R26), R12
-	MOVD	SYSLIB_SYSCTLBYNAME(R12), R11
-	BL	(R11)
-	MOVD	0(RSP), R30
-	MOVW	R0, ret+24(FP)
-	MOVD	16(RSP), R1
-	MOVD	R1, outlen+32(FP)
 	RET
 
 // kqueue/kevent Darwin syscall wrappers.
@@ -1417,8 +1350,7 @@ TEXT runtime·sysctlbynameStringDarwinHost(SB),NOSPLIT,$24-40
 // func kqueue() int32
 // Returns kqueue fd on success, negative errno on failure.
 TEXT runtime·kqueue(SB),NOSPLIT,$0-4
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	kqueue_linux
 	MOVD	$SYS_DARWIN_KQUEUE, R16
@@ -1439,8 +1371,7 @@ kqueue_linux:
 // func kevent(kq int32, ch *keventt, nch int32, ev *keventt, nev int32, ts *timespec) int32
 // Returns number of events on success, negative errno on failure.
 TEXT runtime·kevent(SB),NOSPLIT,$0-52
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R10
+	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	kevent_linux
 	MOVW	kq+0(FP), R0
@@ -1471,13 +1402,4 @@ TEXT runtime·callCgoMmap(SB),NOSPLIT,$0
 
 TEXT runtime·callCgoMunmap(SB),NOSPLIT,$0
 	BRK
-	RET
-
-// func CosmoHostOS() uint32
-// Returns the host OS bitmask set by the APE loader.
-// Uses absolute addressing to avoid a Go linker bug on arm64 where
-// PCREL relocations for Go-declared variables resolve to wrong offsets.
-TEXT runtime·CosmoHostOS(SB),NOSPLIT|NOFRAME,$0
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R0
 	RET

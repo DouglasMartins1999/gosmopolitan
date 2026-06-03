@@ -137,8 +137,7 @@ TEXT runtime·rt0_go_body(SB),NOSPLIT|NOFRAME,$0
 	// When a cosmo/arm64 binary runs on Darwin, the host uses a Darwin-style
 	// TLS base even though the target GOOS is not darwin. Initialize a
 	// dedicated offset for save_g/load_g on that host only.
-	MOVD	$runtime·cosmoHostOSValue(SB), R26
-	MOVWU	(R26), R3
+	MOVW	runtime·libc___hostos(SB), R3
 	CMP	$8, R3
 	BNE	cosmo_tls_done
 	MOVD	ZR, g // clear g, make sure it's not junk.

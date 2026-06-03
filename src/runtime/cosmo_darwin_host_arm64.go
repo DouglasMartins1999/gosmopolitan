@@ -53,24 +53,14 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 	if gp == mp.gsignal {
 		throw("semasleep on Darwin signal stack")
 	}
+	timeout := uintptr(darwinDispatchTimeForever)
 	if ns >= 0 {
-		timeout := dispatch_walltime(ns)
-		if dispatch_semaphore_wait(mp.waitsemaSema, timeout) != 0 {
-			return -1
-		}
-		return 0
+		timeout = dispatch_walltime(ns)
 	}
-	// For infinite sleeps, use short timeouts so that signals can be
-	// delivered between chunks.  dispatch_semaphore_wait with an infinite
-	// timeout is not interrupted by POSIX signals, which causes the Go
-	// runtime to miss scheduler wakeups (e.g. after SIGCHLD).
-	const chunk = 10e6 // 10ms
-	for {
-		timeout := dispatch_walltime(chunk)
-		if dispatch_semaphore_wait(mp.waitsemaSema, timeout) == 0 {
-			return 0
-		}
+	if dispatch_semaphore_wait(mp.waitsemaSema, timeout) != 0 {
+		return -1
 	}
+	return 0
 }
 
 //go:nosplit
