@@ -153,7 +153,7 @@ func syslibCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
 //
 //go:nosplit
 func tlsinitCosmoDarwin(tlsg *uintptr, tlsbase *[_PTHREAD_KEYS_MAX]uintptr) {
-	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
+	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
 	if syslib == nil || syslib.dlsym == 0 {
 		abort()
 	}
@@ -190,7 +190,7 @@ func tlsinitCosmoDarwin(tlsg *uintptr, tlsbase *[_PTHREAD_KEYS_MAX]uintptr) {
 
 //go:nosplit
 func cosmoDarwinResolveSymbol(name *byte) uintptr {
-	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
+	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
 	if syslib == nil || syslib.dlsym == 0 {
 		return 0
 	}
@@ -205,7 +205,7 @@ func cosmoDarwinInitOptionalSymbols() {
 	if cosmoDarwinPosixSpawnFn != 0 {
 		return
 	}
-	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
+	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
 	if syslib == nil || syslib.version < 13 {
 		return
 	}
@@ -257,7 +257,7 @@ func syscall_cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr() uintptr {
 //go:linkname syscall_cosmoDarwinPosixSpawnFileActionsSize syscall.cosmoDarwinPosixSpawnFileActionsSize
 //go:nosplit
 func syscall_cosmoDarwinPosixSpawnFileActionsSize() uintptr {
-	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
+	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
 	if syslib == nil || syslib.version < 12 {
 		return 0
 	}

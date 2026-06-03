@@ -1,0 +1,107 @@
+// Phase 6 probe: SysProcAttr advanced features on Darwin APE
+//
+// Tests which SysProcAttr features work and which are blocked
+// on Darwin-host via posix_spawn.
+//
+// This is critical for: daemon processes, privilege dropping,
+// process groups, session management, and container-like isolation.
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"syscall"
+	"time"
+)
+
+func main() {
+	var failures, blocks, passes int
+
+	tests := []struct {
+		name string
+		sys  *syscall.SysProcAttr
+	}{
+		{"Setsid", &syscall.SysProcAttr{Setsid: true}},
+		{"Setpgid=true_Pgid=0", &syscall.SysProcAttr{Setpgid: true, Pgid: 0}},
+		{"Setpgid=true_Pgid=42", &syscall.SysProcAttr{Setpgid: true, Pgid: 42}},
+		{"Pdeathsig", &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}},
+		{"Foreground", &syscall.SysProcAttr{Foreground: true}},
+		{"Credential (Uid=0)", &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 0}}},
+		{"Credential (Uid=501)", &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 501}}},
+		{"Noctty", &syscall.SysProcAttr{Noctty: true}},
+		{"Ctty=0", &syscall.SysProcAttr{Ctty: 0}},
+		{"Chroot=/tmp", &syscall.SysProcAttr{Chroot: "/tmp"}},
+	}
+
+	for _, tc := range tests {
+		cmd := exec.Command("/bin/echo", "ok")
+		cmd.SysProcAttr = tc.sys
+		err := cmd.Start()
+		if err == nil {
+			cmd.Wait()
+			fmt.Printf("[%-25s] PASS\n", tc.name)
+			passes++
+		} else {
+			// Check if it's a known "blocked" error from validateDarwinHostProcAttr
+			if isBlockedError(err) {
+				fmt.Printf("[%-25s] BLOCKED: %v\n", tc.name, err)
+				blocks++
+			} else {
+				fmt.Printf("[%-25s] FAIL: %v\n", tc.name, err)
+				failures++
+			}
+		}
+		// Small delay to avoid overwhelming the system
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	fmt.Printf("\n%d pass, %d blocked, %d fail\n", passes, blocks, failures)
+
+	if failures > 0 {
+		fmt.Println("\nGAP: Some SysProcAttr features fail unexpectedly (not just blocked).")
+		os.Exit(1)
+	}
+
+	if blocks > 0 {
+		fmt.Println("\nNOTE: Some SysProcAttr features are intentionally blocked on Darwin APE.")
+		fmt.Println("This is expected because posix_spawnattr_setflags/setpgroup are not")
+		fmt.Println("exposed in the ape-m1 syslib surface.")
+	}
+}
+
+func isBlockedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	errStr := err.Error()
+	blockedMsgs := []string{
+		"Setsid not supported",
+		"Setpgid not supported",
+		"Pdeathsig not supported",
+		"Foreground not supported",
+		"Credential not supported",
+		"Noctty not supported",
+		"Ctty not supported",
+		"Chroot not supported",
+	}
+	for _, msg := range blockedMsgs {
+		if contains(errStr, msg) {
+			return true
+		}
+	}
+	return false
+}
+
+func contains(s, substr string) bool {
+	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsHelper(s, substr))
+}
+
+func containsHelper(s, substr string) bool {
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
+}

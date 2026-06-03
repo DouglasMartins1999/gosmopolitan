@@ -58,3 +58,4 @@ _testmain.go
 /ape/gosmopolitan/
 /src/gosmopolitan/
 /src/os.test
+*.macho

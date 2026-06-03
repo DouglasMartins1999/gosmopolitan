@@ -316,7 +316,7 @@ func sysauxv(auxv []uintptr) (pairs int) {
 func osinit() {
 	cosmo.SetHostOS(cosmoHostOS())
 	if cosmoIsDarwin() {
-		cosmo.SetSyslib(libc___syslib)
+		cosmo.SetSyslib(CosmoSyslib())
 		cosmoDarwinInitOptionalSymbols()
 	}
 	numCPUStartup = getCPUCount()

@@ -17,7 +17,8 @@
 
 TEXT runtime·load_g(SB),NOSPLIT,$0
 #ifdef GOOS_cosmo
-	MOVW	runtime·libc___hostos(SB), R1
+	MOVD	$runtime·cosmoHostOSValue(SB), R26
+	MOVWU	(R26), R1
 	CMP	$_HOSTXNU, R1
 	BNE	load_g_non_darwin
 
@@ -51,7 +52,8 @@ nocgo:
 
 TEXT runtime·save_g(SB),NOSPLIT,$0
 #ifdef GOOS_cosmo
-	MOVW	runtime·libc___hostos(SB), R1
+	MOVD	$runtime·cosmoHostOSValue(SB), R26
+	MOVWU	(R26), R1
 	CMP	$_HOSTXNU, R1
 	BNE	save_g_non_darwin
 
