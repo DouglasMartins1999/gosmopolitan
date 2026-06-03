@@ -222,7 +222,7 @@ DATA darwin_syscall_table+0x078(SB)/4, $0		// 30
 DATA darwin_syscall_table+0x07c(SB)/4, $0		// 31
 
 // Linux 0x20-0x2f
-DATA darwin_syscall_table+0x080(SB)/4, $0		// 32
+DATA darwin_syscall_table+0x080(SB)/4, $131		// 32 FLOCK→flock(131)
 DATA darwin_syscall_table+0x084(SB)/4, $14		// 33 MKNODAT→mknod(14)
 DATA darwin_syscall_table+0x088(SB)/4, $475		// 34 MKDIRAT→mkdirat(475)
 DATA darwin_syscall_table+0x08c(SB)/4, $472		// 35 UNLINKAT→unlinkat(472)

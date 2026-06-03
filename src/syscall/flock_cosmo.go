@@ -45,6 +45,24 @@ func darwinFlockTypeFromHost(typ int16) int16 {
 	}
 }
 
+// Flock performs a flock syscall for the LOCK_SH, LOCK_EX, or LOCK_UN command.
+func Flock(fd int, how int) (err error) {
+	if CosmoDarwinHost() {
+		// Darwin flock is syscall 131. Use RawSyscallDarwin to bypass
+		// the translation table which doesn't have this mapping.
+		_, _, errno := cosmo.RawSyscallDarwin(131, uintptr(fd), uintptr(how), 0, 0, 0, 0)
+		if errno != 0 {
+			return Errno(darwinErrnoToCosmo(Errno(errno)))
+		}
+		return nil
+	}
+	_, _, e1 := Syscall(SYS_FLOCK, uintptr(fd), uintptr(how), 0)
+	if e1 != 0 {
+		err = errnoErr(e1)
+	}
+	return
+}
+
 // FcntlFlock performs a fcntl syscall for the [F_GETLK], [F_SETLK] or [F_SETLKW] command.
 func FcntlFlock(fd uintptr, cmd int, lk *Flock_t) error {
 	if CosmoDarwinHost() {
