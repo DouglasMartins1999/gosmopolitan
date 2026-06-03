@@ -12,8 +12,6 @@ package cosmo
 
 import "unsafe"
 
-var _ = unsafe.Pointer(nil)
-
 // Host OS bitmask values from Cosmopolitan Libc's libc/dce.h.
 const (
 	HostLinux   = 1
@@ -25,29 +23,36 @@ const (
 	HostNetBSD  = 64
 )
 
-//go:linkname cosmoHostOS runtime.CosmoHostOS
-func cosmoHostOS() uint32
+//go:linkname libc___hostos __hostos
+var libc___hostos uint32
+
+// hostOS returns the bitmask of the current host operating system.
+//
+//go:nosplit
+func hostOS() uint32 {
+	return *(*uint32)(unsafe.Pointer(&libc___hostos))
+}
 
 // IsLinux reports whether the binary is running on Linux.
-func IsLinux() bool { return cosmoHostOS()&HostLinux != 0 }
+func IsLinux() bool { return hostOS()&HostLinux != 0 }
 
 // IsWindows reports whether the binary is running on Windows.
-func IsWindows() bool { return cosmoHostOS()&HostWindows != 0 }
+func IsWindows() bool { return hostOS()&HostWindows != 0 }
 
 // IsDarwin reports whether the binary is running on macOS (XNU).
-func IsDarwin() bool { return cosmoHostOS()&HostDarwin != 0 }
+func IsDarwin() bool { return hostOS()&HostDarwin != 0 }
 
 // IsFreeBSD reports whether the binary is running on FreeBSD.
-func IsFreeBSD() bool { return cosmoHostOS()&HostFreeBSD != 0 }
+func IsFreeBSD() bool { return hostOS()&HostFreeBSD != 0 }
 
 // IsOpenBSD reports whether the binary is running on OpenBSD.
-func IsOpenBSD() bool { return cosmoHostOS()&HostOpenBSD != 0 }
+func IsOpenBSD() bool { return hostOS()&HostOpenBSD != 0 }
 
 // IsNetBSD reports whether the binary is running on NetBSD.
-func IsNetBSD() bool { return cosmoHostOS()&HostNetBSD != 0 }
+func IsNetBSD() bool { return hostOS()&HostNetBSD != 0 }
 
 // IsBSD reports whether the binary is running on any BSD variant.
 func IsBSD() bool { return IsDarwin() || IsFreeBSD() || IsOpenBSD() || IsNetBSD() }
 
 // HostOS returns the raw host OS bitmask.
-func HostOS() uint32 { return cosmoHostOS() }
+func HostOS() uint32 { return hostOS() }
