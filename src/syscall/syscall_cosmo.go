@@ -81,12 +81,15 @@ const (
 	darwinSYS_FCHMODAT        = 467
 	darwinSYS_FCHOWNAT        = 470
 	darwinSYS_FCNTL           = 92
+	darwinSYS_IOCTL           = 54
 	darwinSYS_MKNOD           = 14
 	darwinSYS_SENDFILE        = 337
 	darwinSYS_GETDIRENTRIES64 = 344
 	darwinSYS_MMAP            = 197
 	darwinSYS_MUNMAP          = 73
 	darwinF_GETPATH           = 0x32
+	darwinTIOCGETA            = 0x40487413
+	darwinTIOCGWINSZ          = 0x40087468
 	darwinSOL_SOCKET          = 0xffff
 	darwinIP_MULTICAST_IF     = 0x9
 	darwinIP_MULTICAST_IFINDEX = 0x42
@@ -497,6 +500,20 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			r2 = 0
 			err = 0
 			return
+		case SYS_IOCTL:
+			cmd := int(a2)
+			switch cmd {
+			case 0x5401: // TCGETS → TIOCGETA
+				var errno uintptr
+				r1, r2, errno = cosmo.RawSyscallDarwin(darwinSYS_IOCTL, a1, uintptr(darwinTIOCGETA), a3, 0, 0, 0)
+				err = Errno(darwinErrnoToCosmo(Errno(errno)))
+				return
+			case 0x5413: // TIOCGWINSZ (Linux) → TIOCGWINSZ (Darwin)
+				var errno uintptr
+				r1, r2, errno = cosmo.RawSyscallDarwin(darwinSYS_IOCTL, a1, uintptr(darwinTIOCGWINSZ), a3, 0, 0, 0)
+				err = Errno(darwinErrnoToCosmo(Errno(errno)))
+				return
+			}
 		}
 	}
 	var errno uintptr
