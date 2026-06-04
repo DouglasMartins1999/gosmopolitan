@@ -17,7 +17,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1670,12 +1669,6 @@ func (r *runTestActor) Act(b *work.Builder, ctx context.Context, a *work.Action)
 		if addToEnv != "" {
 			cmd.Env = append(cmd.Env, addToEnv)
 		}
-		// Set APE loader path for Cosmopolitan binaries on Darwin host.
-		if cfg.Goos == "cosmo" && runtime.GOOS == "darwin" {
-			if apeLoader := findAPELoaderForTest(); apeLoader != "" {
-				cmd.Env = append(cmd.Env, "GOSMOPOLITAN_APE_LOADER="+apeLoader)
-			}
-		}
 
 		cmd.Stdout = stdout
 		cmd.Stderr = stdout
@@ -2305,14 +2298,4 @@ func testBinaryName(p *load.Package) string {
 	}
 
 	return elem + ".test"
-}
-
-// findAPELoaderForTest locates the APE loader for running Cosmopolitan
-// test binaries on Darwin host. It checks GOROOT/bin/ape-loader.
-func findAPELoaderForTest() string {
-	loader := filepath.Join(cfg.GOROOT, "bin", "ape-loader")
-	if _, err := os.Stat(loader); err == nil {
-		return loader
-	}
-	return ""
 }
