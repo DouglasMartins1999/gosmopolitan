@@ -505,10 +505,53 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 	return
 }
 
-//go:uintptrkeepalive
+// darwinGetcwd implements getcwd for Darwin host using fcntl(F_GETPATH).
+// Called from Syscall6 when trap == SYS_GETCWD on Darwin.
+func darwinGetcwd(buf, size uintptr) (r1, r2 uintptr, err Errno) {
+	// Open current directory
+	var dot = [2]byte{'.', 0}
+	fd, _, errno := cosmo.RawSyscallDarwin(darwinSYS_OPENAT,
+		^uintptr(1), // AT_FDCWD on Darwin (-2 as unsigned)
+		uintptr(unsafe.Pointer(&dot[0])),
+		uintptr(0), // no O_CLOEXEC — not needed for F_GETPATH
+		0, 0, 0)
+	if errno != 0 {
+		return 0, 0, Errno(darwinErrnoToCosmo(Errno(errno)))
+	}
+	defer cosmo.RawSyscallDarwin(6 /* close */, fd, 0, 0, 0, 0, 0)
+
+	// Get full path via fcntl(F_GETPATH)
+	var pathBuf [1024]byte
+	_, _, errno = cosmo.RawSyscallDarwin(darwinSYS_FCNTL,
+		fd, uintptr(darwinF_GETPATH),
+		uintptr(unsafe.Pointer(&pathBuf[0])),
+		0, 0, 0)
+	if errno != 0 {
+		return 0, 0, Errno(darwinErrnoToCosmo(Errno(errno)))
+	}
+
+	// Find the length of the path
+	n := 0
+	for n < len(pathBuf) && pathBuf[n] != 0 {
+		n++
+	}
+
+	// Copy to output buffer
+	if uintptr(n) >= size {
+		return 0, 0, ERANGE
+	}
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(buf)), n), pathBuf[:n])
+	*(*byte)(unsafe.Pointer(buf + uintptr(n))) = 0
+	r1 = uintptr(n)
+	return r1, 0, 0
+}
+
 //go:nosplit
 //go:linkname Syscall
 func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
+	if _cosmo_hostOS&cosmo.HOSTXNU != 0 && trap == SYS_GETCWD {
+		return darwinGetcwd(a1, a2)
+	}
 	runtime_entersyscall()
 	r1, r2, err = RawSyscall6(trap, a1, a2, a3, 0, 0, 0)
 	runtime_exitsyscall()
@@ -519,6 +562,9 @@ func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 //go:nosplit
 //go:linkname Syscall6
 func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
+	if _cosmo_hostOS&cosmo.HOSTXNU != 0 && trap == SYS_GETCWD {
+		return darwinGetcwd(a1, a2)
+	}
 	runtime_entersyscall()
 	r1, r2, err = RawSyscall6(trap, a1, a2, a3, a4, a5, a6)
 	runtime_exitsyscall()
