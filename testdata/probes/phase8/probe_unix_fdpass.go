@@ -20,8 +20,6 @@ func check(name string, err error) {
 }
 
 func main() {
-	fmt.Printf("GOOS=%s GOARCH=%s\n", os.Getenv("GOOS"), os.Getenv("GOARCH"))
-
 	testUnixStream()
 	testUnixDatagram()
 	testSCMRights()

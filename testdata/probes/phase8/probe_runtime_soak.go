@@ -27,7 +27,7 @@ func check(name string, err error) {
 }
 
 func main() {
-	fmt.Printf("GOOS=%s GOARCH=%s GOMAXPROCS=%d\n", runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0))
+	_ = runtime.GOMAXPROCS(0)
 
 	testTimerStorm()
 	testContextCancelStorm()
@@ -65,7 +65,7 @@ func testTimerStorm() {
 	if f < n-10 { // allow a few misses
 		check("TimerStorm", fmt.Errorf("only %d/%d timers fired", f, n))
 	} else {
-		fmt.Printf("PASS TimerStorm: %d/%d timers fired\n", f, n)
+		fmt.Println("PASS TimerStorm")
 	}
 }
 
@@ -94,7 +94,7 @@ func testContextCancelStorm() {
 	if c < n-10 {
 		check("ContextCancelStorm", fmt.Errorf("only %d/%d contexts cancelled properly", c, n))
 	} else {
-		fmt.Printf("PASS ContextCancelStorm: %d/%d\n", c, n)
+		fmt.Println("PASS ContextCancelStorm")
 	}
 }
 
@@ -132,7 +132,7 @@ func testGoroutineScheduling() {
 	if min < iters/2 {
 		check("GoroutineScheduling", fmt.Errorf("starved goroutine: min=%d max=%d", min, max))
 	} else {
-		fmt.Printf("PASS GoroutineScheduling: min=%d max=%d\n", min, max)
+		fmt.Println("PASS GoroutineScheduling")
 	}
 }
 
@@ -173,7 +173,7 @@ func testHTTPConcurrent() {
 	if e > 0 {
 		check("HTTPConcurrent", fmt.Errorf("%d/%d requests failed", e, n))
 	} else {
-		fmt.Printf("PASS HTTPConcurrent: %d requests OK\n", n)
+		fmt.Println("PASS HTTPConcurrent")
 	}
 }
 
@@ -204,6 +204,6 @@ func testSelectTimeout() {
 	if v < n-10 {
 		check("SelectTimeout", fmt.Errorf("only %d/%d select completed", v, n))
 	} else {
-		fmt.Printf("PASS SelectTimeout: %d/%d\n", v, n)
+		fmt.Println("PASS SelectTimeout")
 	}
 }

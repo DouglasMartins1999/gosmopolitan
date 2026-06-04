@@ -21,8 +21,6 @@ func check(name string, err error) {
 }
 
 func main() {
-	fmt.Printf("GOOS=%s GOARCH=%s\n", os.Getenv("GOOS"), os.Getenv("GOARCH"))
-
 	testMmapFile()
 	testMmapAnon()
 	testReadDir()
@@ -297,5 +295,5 @@ func testOsExecutable() {
 		return
 	}
 	_ = unsafe.Pointer(nil) // avoid unused import
-	fmt.Printf("PASS OsExecutable: %s\n", exe)
+	fmt.Println("PASS OsExecutable")
 }

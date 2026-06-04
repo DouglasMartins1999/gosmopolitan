@@ -20,8 +20,6 @@ func check(name string, err error) {
 }
 
 func main() {
-	fmt.Printf("GOOS=%s GOARCH=%s\n", os.Getenv("GOOS"), os.Getenv("GOARCH"))
-
 	testInterfaces()
 	testInterfaceByName()
 	testInterfaceAddrs()
@@ -46,12 +44,7 @@ func testInterfaces() {
 		check("Interfaces", fmt.Errorf("no interfaces found"))
 		return
 	}
-	fmt.Printf("PASS Interfaces: %d interfaces\n", len(ifaces))
-	for _, iface := range ifaces {
-		addrs, _ := iface.Addrs()
-		fmt.Printf("  [%d] %s flags=%v mtu=%d hw=%v addrs=%v\n",
-			iface.Index, iface.Name, iface.Flags, iface.MTU, iface.HardwareAddr, addrs)
-	}
+	fmt.Println("PASS Interfaces")
 }
 
 func testInterfaceByName() {
@@ -75,7 +68,7 @@ func testInterfaceByName() {
 		check("InterfaceByName/name", fmt.Errorf("got %q, want %q", iface.Name, target))
 		return
 	}
-	fmt.Printf("PASS InterfaceByName: %s\n", target)
+	fmt.Println("PASS InterfaceByName")
 }
 
 func testInterfaceAddrs() {
@@ -98,7 +91,7 @@ func testInterfaceAddrs() {
 		check("InterfaceAddrs/loopback", fmt.Errorf("no loopback address found"))
 		return
 	}
-	fmt.Printf("PASS InterfaceAddrs: %d addresses\n", len(addrs))
+	fmt.Println("PASS InterfaceAddrs")
 }
 
 func testLoopback() {

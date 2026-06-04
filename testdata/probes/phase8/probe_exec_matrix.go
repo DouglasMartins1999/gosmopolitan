@@ -22,8 +22,6 @@ func check(name string, err error) {
 }
 
 func main() {
-	fmt.Printf("GOOS=%s GOARCH=%s\n", os.Getenv("GOOS"), os.Getenv("GOARCH"))
-
 	testBasicExec()
 	testCommandContextTimeout()
 	testStdoutStderrPipes()
@@ -67,7 +65,9 @@ func testCommandContextTimeout() {
 		check("CommandContextTimeout", fmt.Errorf("took too long: %v", elapsed))
 		return
 	}
-	fmt.Printf("PASS CommandContextTimeout: %v (err=%v)\n", elapsed, err)
+	_ = elapsed
+	_ = err
+	fmt.Println("PASS CommandContextTimeout")
 }
 
 func testStdoutStderrPipes() {
@@ -178,7 +178,9 @@ func testCancelWithPipes() {
 		check("CancelWithPipes/slow", fmt.Errorf("took %v", elapsed))
 		return
 	}
-	fmt.Printf("PASS CancelWithPipes: %v (read %d bytes)\n", elapsed, buf.Len())
+	_ = elapsed
+	_ = buf.Len()
+	fmt.Println("PASS CancelWithPipes")
 }
 
 func testWaitDelay() {
@@ -201,5 +203,6 @@ func testWaitDelay() {
 		return
 	}
 	_ = err
-	fmt.Printf("PASS WaitDelay: %v\n", elapsed)
+	_ = elapsed
+	fmt.Println("PASS WaitDelay")
 }

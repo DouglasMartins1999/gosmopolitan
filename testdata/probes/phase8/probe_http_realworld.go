@@ -27,8 +27,6 @@ func check(name string, err error) {
 }
 
 func main() {
-	fmt.Printf("GOOS=%s GOARCH=%s\n", os.Getenv("GOOS"), os.Getenv("GOARCH"))
-
 	testSystemRoots()
 	testPublicHTTPS()
 	testHTTPServerShutdown()
@@ -72,7 +70,11 @@ func testPublicHTTPS() {
 		check("PublicHTTPS/empty", fmt.Errorf("empty body"))
 		return
 	}
-	fmt.Printf("PASS PublicHTTPS: status=%d body=%d bytes\n", resp.StatusCode, len(body))
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		check("PublicHTTPS/status", fmt.Errorf("status %d", resp.StatusCode))
+		return
+	}
+	fmt.Println("PASS PublicHTTPS")
 }
 
 func testHTTPServerShutdown() {
@@ -108,7 +110,8 @@ func testHTTPServerShutdown() {
 		check("Shutdown", err)
 		return
 	}
-	fmt.Printf("PASS HTTPServerShutdown: %v\n", elapsed)
+	_ = elapsed
+	fmt.Println("PASS HTTPServerShutdown")
 }
 
 func testHTTPKeepalive() {
@@ -209,5 +212,6 @@ func testHTTPServerGraceful() {
 		check("Graceful/shutdown", err)
 		return
 	}
-	fmt.Printf("PASS HTTPServerGraceful: shutdown in %v\n", elapsed)
+	_ = elapsed
+	fmt.Println("PASS HTTPServerGraceful")
 }
