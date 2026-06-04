@@ -221,7 +221,8 @@ rm -f ./cmd/dist/dist
 
 # Build APE loader for Darwin ARM64 (embedded in GOOS=cosmo binaries).
 # Must run after bootstrap because bootstrap recreates pkg/tool/.
-# On other platforms this is a no-op.
+# On Darwin ARM64, compiles from source. On other platforms, uses the
+# pre-compiled fallback in ape/ape-m1.gz.
 case "$(uname)-$(uname -m)" in
 Darwin-arm64)
 	if [[ -f ../ape/ape-m1.c ]]; then
@@ -235,12 +236,21 @@ Darwin-arm64)
 				|| echo "WARNING: failed to compile APE loader" >&2
 			if [[ -f "$ape_tool_dir/ape-m1" ]]; then
 				gzip -c "$ape_tool_dir/ape-m1" > "$ape_tool_dir/ape-m1.gz"
+				cp "$ape_tool_dir/ape-m1.gz" "$GOROOT/ape/ape-m1.gz"
 				rm -f "$ape_tool_dir/ape-m1"
 				echo "APE loader: $ape_tool_dir/ape-m1.gz"
 			fi
 		else
 			echo "WARNING: clang not found, skipping APE loader build" >&2
 		fi
+	fi
+	;;
+*)
+	# Non-Darwin: copy pre-compiled fallback to pkg/tool for the linker.
+	if [[ -f "$GOROOT/ape/ape-m1.gz" ]]; then
+		ape_tool_dir="$GOROOT/pkg/tool/darwin_arm64"
+		mkdir -p "$ape_tool_dir"
+		cp "$GOROOT/ape/ape-m1.gz" "$ape_tool_dir/ape-m1.gz"
 	fi
 	;;
 esac

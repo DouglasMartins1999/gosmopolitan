@@ -62,8 +62,12 @@ const (
 	machoProtExec    = 0x4
 )
 
-// findAPEM1Loader looks for the pre-signed macOS ARM64 APE loader
-// (ape-m1.gz) in the Go toolchain's bin directory.
+// findAPEM1Loader looks for the macOS ARM64 APE loader (ape-m1.gz).
+// Search order:
+// 1. pkg/tool/darwin_arm64/ape-m1.gz (created by make.bash on Darwin)
+// 2. src/gosmopolitan/pkg/tool/darwin_arm64/ape-m1.gz
+// 3. ape/gosmopolitan/pkg/tool/darwin_arm64/ape-m1.gz
+// 4. ape/ape-m1.gz (committed fallback for cross-compilation)
 func findAPEM1Loader() []byte {
 	goroot := runtime.GOROOT()
 	if goroot == "" {
@@ -73,6 +77,7 @@ func findAPEM1Loader() []byte {
 		filepath.Join(goroot, "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-m1.gz"),
 		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-m1.gz"),
 		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-m1.gz"),
+		filepath.Join(goroot, "ape", "ape-m1.gz"),
 	}
 	for _, loaderPath := range candidates {
 		data, err := os.ReadFile(loaderPath)
