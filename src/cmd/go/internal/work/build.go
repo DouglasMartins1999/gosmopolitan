@@ -907,6 +907,16 @@ func FindExecCmd() []string {
 	path, err := pathcache.LookPath(fmt.Sprintf("go_%s_%s_exec", cfg.Goos, cfg.Goarch))
 	if err == nil {
 		ExecCmd = []string{path}
+		return ExecCmd
+	}
+	// When cross-compiling for cosmo on a Darwin host, look for the
+	// APE loader wrapper in GOROOT/bin. APE binaries are not directly
+	// executable on macOS, so they need an external loader.
+	if cfg.Goos == "cosmo" && runtime.GOOS == "darwin" {
+		wrapper := filepath.Join(cfg.GOROOT, "bin", fmt.Sprintf("go_%s_%s_exec", cfg.Goos, cfg.Goarch))
+		if _, err := os.Stat(wrapper); err == nil {
+			ExecCmd = []string{wrapper}
+		}
 	}
 	return ExecCmd
 }

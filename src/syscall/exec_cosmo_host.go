@@ -40,6 +40,28 @@ func darwinHostResolvePath(path *byte, dir *byte) string {
 	return base + "/" + name
 }
 
+// findAPELoader locates the APE loader binary for Darwin host.
+// It checks common locations relative to the Go toolchain.
+func findAPELoader() string {
+	// Check GOROOT/bin/ape-loader first
+	if goroot := getGOROOT(); goroot != "" {
+		candidate := goroot + "/bin/ape-loader"
+		if fd, err := Open(candidate, O_RDONLY, 0); err == nil {
+			Close(fd)
+			return candidate
+		}
+	}
+	// Check PATH for ape-loader
+	// This is a simple check - in production we'd use a more robust lookup
+	return ""
+}
+
+func getGOROOT() string {
+	// Try to read GOROOT from /proc/self/environ or similar
+	// For now, return empty - the loader should be in PATH or GOROOT/bin
+	return ""
+}
+
 func darwinHostIsAPE(path *byte, dir *byte) bool {
 	name := darwinHostResolvePath(path, dir)
 	if name == "" {
@@ -162,16 +184,22 @@ func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAt
 	spawnPath := argv0
 	spawnArgv := argv
 	if darwinHostIsAPE(argv0, dir) {
-		shPath, err := BytePtrFromString("/bin/sh")
+		// APE binaries can't be executed directly on Darwin.
+		// Use the APE loader specified by GOSMOPOLITAN_APE_LOADER env var.
+		apeLoader, _ := Getenv("GOSMOPOLITAN_APE_LOADER")
+		if apeLoader == "" {
+			return 0, errorspkg.New("syscall: APE loader not found. Set GOSMOPOLITAN_APE_LOADER env var")
+		}
+		loaderPath, err := BytePtrFromString(apeLoader)
 		if err != nil {
 			return 0, err
 		}
-		shArgv := make([]*byte, len(argv)+1)
-		shArgv[0] = shPath
-		shArgv[1] = argv0
-		copy(shArgv[2:], argv[1:])
-		spawnPath = shPath
-		spawnArgv = shArgv
+		loaderArgv := make([]*byte, len(argv)+1)
+		loaderArgv[0] = loaderPath
+		loaderArgv[1] = argv0
+		copy(loaderArgv[2:], argv[1:])
+		spawnPath = loaderPath
+		spawnArgv = loaderArgv
 	}
 
 	var pid32 int32

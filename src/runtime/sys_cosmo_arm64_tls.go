@@ -206,7 +206,13 @@ func cosmoDarwinInitOptionalSymbols() {
 		return
 	}
 	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
-	if syslib == nil || syslib.version < 13 {
+	if syslib == nil {
+		return
+	}
+	// posix_spawn fields are available from syslib version 10+.
+	// The sizeofPosixSpawnFileActions field was added later, but the
+	// function pointers themselves are present in earlier versions.
+	if syslib.posixSpawn == 0 {
 		return
 	}
 	cosmoDarwinPosixSpawnFn = syslib.posixSpawn
@@ -271,10 +277,14 @@ func syscall_cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr() uintptr {
 //go:nosplit
 func syscall_cosmoDarwinPosixSpawnFileActionsSize() uintptr {
 	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
-	if syslib == nil || syslib.version < 12 {
+	if syslib == nil {
 		return 0
 	}
-	return uintptr(syslib.sizeofPosixSpawnFileActions)
+	if syslib.sizeofPosixSpawnFileActions != 0 {
+		return uintptr(syslib.sizeofPosixSpawnFileActions)
+	}
+	// Fallback: posix_spawn_file_actions_t is 8 bytes on Darwin arm64.
+	return 8
 }
 
 //go:linkname syscall_cosmoDarwinSpawnReqAddr syscall.cosmoDarwinSpawnReqAddr
