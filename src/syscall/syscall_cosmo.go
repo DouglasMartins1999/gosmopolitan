@@ -52,6 +52,7 @@ func cosmoRefreshHostState() uint32 {
 
 const (
 	darwinSYS_OPENAT          = 463
+	darwinSYS_ACCESS          = 33
 	darwinSYS_SOCKET          = 97
 	darwinSYS_ACCEPT          = 30
 	darwinSYS_SOCKETPAIR      = 135
@@ -327,6 +328,7 @@ func darwinUnlinkatFlags(flags int) (int, Errno) {
 	return out, 0
 }
 
+//go:nosplit
 func darwinMmapFlags(flags int) (int, Errno) {
 	out := 0
 	rest := flags
@@ -379,7 +381,121 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
 			return
 		case SYS_OPENAT:
-			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
+			darwinFlags, ferr := darwinOpenFlags(int(a3))
+			if ferr != 0 {
+				err = ferr
+				return
+			}
+			var errno uintptr
+			r1, r2, errno = cosmo.RawSyscallDarwin(
+				darwinSYS_OPENAT,
+				uintptr(darwinAtDirfd(int(a1))),
+				a2,
+				uintptr(darwinFlags),
+				a4,
+				0,
+				0,
+			)
+			err = Errno(darwinErrnoToCosmo(Errno(errno)))
+			return
+		case SYS_MMAP:
+			darwinFlags, ferr := darwinMmapFlags(int(a4))
+			if ferr != 0 {
+				err = ferr
+				return
+			}
+			var errno uintptr
+			r1, r2, errno = cosmo.RawSyscallDarwin(
+				darwinSYS_MMAP,
+				a1,
+				a2,
+				a3,
+				uintptr(darwinFlags),
+				a5,
+				a6,
+			)
+			err = Errno(darwinErrnoToCosmo(Errno(errno)))
+			return
+		case SYS_FCNTL:
+			darwinCmd := darwinFcntlCmd(int(a2))
+			darwinArg := a3
+			var host darwinHostFlock
+			switch int(a2) {
+			case F_GETFL, F_SETFL:
+				flags, ferr := darwinFcntlStatusFlagsToHost(int(a3))
+				if ferr != 0 {
+					err = ferr
+					return
+				}
+				darwinArg = uintptr(flags)
+			case F_GETLK, F_SETLK, F_SETLKW:
+				lk := (*Flock_t)(unsafe.Pointer(a3))
+				host = darwinHostFlock{
+					Start:  lk.Start,
+					Len:    lk.Len,
+					Pid:    lk.Pid,
+					Type:   darwinFlockTypeToHost(lk.Type),
+					Whence: lk.Whence,
+				}
+				darwinArg = uintptr(unsafe.Pointer(&host))
+			}
+			var errno uintptr
+			r1, r2, errno = cosmo.RawSyscallDarwin(darwinSYS_FCNTL, a1, uintptr(darwinCmd), darwinArg, 0, 0, 0)
+			err = Errno(darwinErrnoToCosmo(Errno(errno)))
+			if err != 0 {
+				return
+			}
+			switch int(a2) {
+			case F_GETFL:
+				r1 = uintptr(darwinFcntlStatusFlagsFromHost(int(r1)))
+			case F_GETLK:
+				lk := (*Flock_t)(unsafe.Pointer(a3))
+				lk.Start = host.Start
+				lk.Len = host.Len
+				lk.Pid = host.Pid
+				lk.Type = darwinFlockTypeFromHost(host.Type)
+				lk.Whence = host.Whence
+			}
+			return
+		case SYS_FACCESSAT:
+			if int(a1) != _AT_FDCWD {
+				err = EBADF
+				return
+			}
+			if a4 != 0 && int(a4) != _AT_EACCESS {
+				err = EINVAL
+				return
+			}
+			var errno uintptr
+			r1, r2, errno = cosmo.RawSyscallDarwin(darwinSYS_ACCESS, a2, a3, 0, 0, 0, 0)
+			err = Errno(darwinErrnoToCosmo(Errno(errno)))
+			return
+		case SYS_NEWFSTATAT:
+			if err = darwinRawFstatat(int(a1), (*byte)(unsafe.Pointer(a2)), (*Stat_t)(unsafe.Pointer(a3)), int(a4)); err != 0 {
+				return
+			}
+			r1 = 0
+			r2 = 0
+			err = 0
+			return
+		case SYS_FSTAT:
+			if err = darwinRawFstat(int(a1), (*Stat_t)(unsafe.Pointer(a2))); err != 0 {
+				return
+			}
+			r1 = 0
+			r2 = 0
+			err = 0
+			return
+		case SYS_FSTATFS:
+			st := (*Statfs_t)(unsafe.Pointer(a2))
+			*st = Statfs_t{
+				Bsize:   4096,
+				Frsize:  4096,
+				Namelen: 255,
+			}
+			r1 = 0
+			r2 = 0
+			err = 0
 			return
 		}
 	}

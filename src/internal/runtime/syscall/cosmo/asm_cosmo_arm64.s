@@ -272,8 +272,8 @@ DATA darwin_syscall_table+0x138(SB)/4, $473		// 78 READLINKAT→readlinkat(473)
 DATA darwin_syscall_table+0x13c(SB)/4, $337		// 79 NEWFSTATAT→fstatat(337)
 DATA darwin_syscall_table+0x140(SB)/4, $338		// 80 FSTAT→fstat(338)
 DATA darwin_syscall_table+0x144(SB)/4, $36		// 81 SYNC→sync(36)
-DATA darwin_syscall_table+0x148(SB)/4, $118		// 82 FSYNC→fsync(118)
-DATA darwin_syscall_table+0x14c(SB)/4, $118		// 83 FDATASYNC→fsync(118)
+DATA darwin_syscall_table+0x148(SB)/4, $95		// 82 FSYNC→fsync(95)
+DATA darwin_syscall_table+0x14c(SB)/4, $95		// 83 FDATASYNC→fsync(95)
 DATA darwin_syscall_table+0x150(SB)/4, $0		// 84
 DATA darwin_syscall_table+0x154(SB)/4, $0		// 85
 DATA darwin_syscall_table+0x158(SB)/4, $0		// 86 UTIMENSAT→(special)
@@ -393,106 +393,107 @@ DATA darwin_syscall_table+0x304(SB)/4, $0		// 193
 DATA darwin_syscall_table+0x308(SB)/4, $0		// 194
 DATA darwin_syscall_table+0x30c(SB)/4, $0		// 195
 DATA darwin_syscall_table+0x310(SB)/4, $0		// 196
-DATA darwin_syscall_table+0x314(SB)/4, $97		// 198 SOCKET→socket(97)
-DATA darwin_syscall_table+0x318(SB)/4, $135		// 199 SOCKETPAIR→socketpair(135)
-DATA darwin_syscall_table+0x31c(SB)/4, $104		// 200 BIND→bind(104)
-DATA darwin_syscall_table+0x320(SB)/4, $106		// 201 LISTEN→listen(106)
-DATA darwin_syscall_table+0x324(SB)/4, $0		// 202
-DATA darwin_syscall_table+0x328(SB)/4, $98		// 203 CONNECT→connect(98)
-DATA darwin_syscall_table+0x32c(SB)/4, $32		// 204 GETSOCKNAME→getsockname(32)
-DATA darwin_syscall_table+0x330(SB)/4, $31		// 205 GETPEERNAME→getpeername(31)
-DATA darwin_syscall_table+0x334(SB)/4, $133		// 206 SENDTO→sendto(133)
-DATA darwin_syscall_table+0x338(SB)/4, $29		// 207 RECVFROM→recvfrom(29)
-DATA darwin_syscall_table+0x33c(SB)/4, $105		// 208 SETSOCKOPT→setsockopt(105)
-DATA darwin_syscall_table+0x340(SB)/4, $118		// 209 GETSOCKOPT→getsockopt(118)
-DATA darwin_syscall_table+0x344(SB)/4, $134		// 210 SHUTDOWN→shutdown(134)
-DATA darwin_syscall_table+0x348(SB)/4, $28		// 211 SENDMSG→sendmsg(28)
-DATA darwin_syscall_table+0x34c(SB)/4, $27		// 212 RECVMSG→recvmsg(27)
+DATA darwin_syscall_table+0x314(SB)/4, $0		// 197 SHMDT→(no equiv)
+DATA darwin_syscall_table+0x318(SB)/4, $97		// 198 SOCKET→socket(97)
+DATA darwin_syscall_table+0x31c(SB)/4, $135		// 199 SOCKETPAIR→socketpair(135)
+DATA darwin_syscall_table+0x320(SB)/4, $104		// 200 BIND→bind(104)
+DATA darwin_syscall_table+0x324(SB)/4, $106		// 201 LISTEN→listen(106)
+DATA darwin_syscall_table+0x328(SB)/4, $0		// 202
+DATA darwin_syscall_table+0x32c(SB)/4, $98		// 203 CONNECT→connect(98)
+DATA darwin_syscall_table+0x330(SB)/4, $32		// 204 GETSOCKNAME→getsockname(32)
+DATA darwin_syscall_table+0x334(SB)/4, $31		// 205 GETPEERNAME→getpeername(31)
+DATA darwin_syscall_table+0x338(SB)/4, $133		// 206 SENDTO→sendto(133)
+DATA darwin_syscall_table+0x33c(SB)/4, $29		// 207 RECVFROM→recvfrom(29)
+DATA darwin_syscall_table+0x340(SB)/4, $105		// 208 SETSOCKOPT→setsockopt(105)
+DATA darwin_syscall_table+0x344(SB)/4, $118		// 209 GETSOCKOPT→getsockopt(118)
+DATA darwin_syscall_table+0x348(SB)/4, $134		// 210 SHUTDOWN→shutdown(134)
+DATA darwin_syscall_table+0x34c(SB)/4, $28		// 211 SENDMSG→sendmsg(28)
+DATA darwin_syscall_table+0x350(SB)/4, $27		// 212 RECVMSG→recvmsg(27)
 
 // Linux 0xd5-0xff
-DATA darwin_syscall_table+0x350(SB)/4, $0		// 213
-DATA darwin_syscall_table+0x354(SB)/4, $0		// 214
-DATA darwin_syscall_table+0x358(SB)/4, $73		// 215 MUNMAP→munmap(73)
-DATA darwin_syscall_table+0x35c(SB)/4, $0		// 216
-DATA darwin_syscall_table+0x360(SB)/4, $0		// 217
-DATA darwin_syscall_table+0x364(SB)/4, $0		// 218
-DATA darwin_syscall_table+0x368(SB)/4, $0		// 219
-DATA darwin_syscall_table+0x36c(SB)/4, $0		// 220 CLONE→(handled by runtime)
-DATA darwin_syscall_table+0x370(SB)/4, $0		// 221
-DATA darwin_syscall_table+0x374(SB)/4, $197		// 222 MMAP→mmap(197)
-DATA darwin_syscall_table+0x378(SB)/4, $0		// 223
-DATA darwin_syscall_table+0x37c(SB)/4, $0		// 224
-DATA darwin_syscall_table+0x380(SB)/4, $0		// 225
-DATA darwin_syscall_table+0x384(SB)/4, $74		// 226 MPROTECT→mprotect(74)
-DATA darwin_syscall_table+0x388(SB)/4, $0		// 227
-DATA darwin_syscall_table+0x38c(SB)/4, $0		// 228
-DATA darwin_syscall_table+0x390(SB)/4, $0		// 229
-DATA darwin_syscall_table+0x394(SB)/4, $0		// 230
-DATA darwin_syscall_table+0x398(SB)/4, $0		// 231
-DATA darwin_syscall_table+0x39c(SB)/4, $78		// 232 MINCORE→mincore(78)
-DATA darwin_syscall_table+0x3a0(SB)/4, $75		// 233 MADVISE→madvise(75)
-DATA darwin_syscall_table+0x3a4(SB)/4, $0		// 234
-DATA darwin_syscall_table+0x3a8(SB)/4, $0		// 235
-DATA darwin_syscall_table+0x3ac(SB)/4, $0		// 236
-DATA darwin_syscall_table+0x3b0(SB)/4, $0		// 237
-DATA darwin_syscall_table+0x3b4(SB)/4, $0		// 238
-DATA darwin_syscall_table+0x3b8(SB)/4, $0		// 239
-DATA darwin_syscall_table+0x3bc(SB)/4, $0		// 240
-DATA darwin_syscall_table+0x3c0(SB)/4, $0		// 241
-DATA darwin_syscall_table+0x3c4(SB)/4, $30		// 242 ACCEPT4→accept(30)
-DATA darwin_syscall_table+0x3c8(SB)/4, $0		// 243
-DATA darwin_syscall_table+0x3cc(SB)/4, $0		// 244
-DATA darwin_syscall_table+0x3d0(SB)/4, $0		// 245
-DATA darwin_syscall_table+0x3d4(SB)/4, $0		// 246
-DATA darwin_syscall_table+0x3d8(SB)/4, $0		// 247
-DATA darwin_syscall_table+0x3dc(SB)/4, $0		// 248
-DATA darwin_syscall_table+0x3e0(SB)/4, $0		// 249
-DATA darwin_syscall_table+0x3e4(SB)/4, $0		// 250
-DATA darwin_syscall_table+0x3e8(SB)/4, $0		// 251
-DATA darwin_syscall_table+0x3ec(SB)/4, $0		// 252
-DATA darwin_syscall_table+0x3f0(SB)/4, $0		// 253
-DATA darwin_syscall_table+0x3f4(SB)/4, $0		// 254
-DATA darwin_syscall_table+0x3f8(SB)/4, $0		// 255
-DATA darwin_syscall_table+0x3fc(SB)/4, $0		// 256
-DATA darwin_syscall_table+0x400(SB)/4, $0		// 257
-DATA darwin_syscall_table+0x404(SB)/4, $0		// 258
-DATA darwin_syscall_table+0x408(SB)/4, $0		// 259
-DATA darwin_syscall_table+0x40c(SB)/4, $7		// 260 WAIT4→wait4(7)
-DATA darwin_syscall_table+0x410(SB)/4, $0		// 261 PRLIMIT64→(no equiv)
+DATA darwin_syscall_table+0x354(SB)/4, $0		// 213
+DATA darwin_syscall_table+0x358(SB)/4, $0		// 214
+DATA darwin_syscall_table+0x35c(SB)/4, $73		// 215 MUNMAP→munmap(73)
+DATA darwin_syscall_table+0x360(SB)/4, $0		// 216
+DATA darwin_syscall_table+0x364(SB)/4, $0		// 217
+DATA darwin_syscall_table+0x368(SB)/4, $0		// 218
+DATA darwin_syscall_table+0x36c(SB)/4, $0		// 219
+DATA darwin_syscall_table+0x370(SB)/4, $0		// 220 CLONE→(handled by runtime)
+DATA darwin_syscall_table+0x374(SB)/4, $0		// 221
+DATA darwin_syscall_table+0x378(SB)/4, $197		// 222 MMAP→mmap(197)
+DATA darwin_syscall_table+0x37c(SB)/4, $0		// 223
+DATA darwin_syscall_table+0x380(SB)/4, $0		// 224
+DATA darwin_syscall_table+0x384(SB)/4, $0		// 225
+DATA darwin_syscall_table+0x388(SB)/4, $74		// 226 MPROTECT→mprotect(74)
+DATA darwin_syscall_table+0x38c(SB)/4, $0		// 227
+DATA darwin_syscall_table+0x390(SB)/4, $0		// 228
+DATA darwin_syscall_table+0x394(SB)/4, $0		// 229
+DATA darwin_syscall_table+0x398(SB)/4, $0		// 230
+DATA darwin_syscall_table+0x39c(SB)/4, $0		// 231
+DATA darwin_syscall_table+0x3a0(SB)/4, $78		// 232 MINCORE→mincore(78)
+DATA darwin_syscall_table+0x3a4(SB)/4, $75		// 233 MADVISE→madvise(75)
+DATA darwin_syscall_table+0x3a8(SB)/4, $0		// 234
+DATA darwin_syscall_table+0x3ac(SB)/4, $0		// 235
+DATA darwin_syscall_table+0x3b0(SB)/4, $0		// 236
+DATA darwin_syscall_table+0x3b4(SB)/4, $0		// 237
+DATA darwin_syscall_table+0x3b8(SB)/4, $0		// 238
+DATA darwin_syscall_table+0x3bc(SB)/4, $0		// 239
+DATA darwin_syscall_table+0x3c0(SB)/4, $0		// 240
+DATA darwin_syscall_table+0x3c4(SB)/4, $0		// 241
+DATA darwin_syscall_table+0x3c8(SB)/4, $30		// 242 ACCEPT4→accept(30)
+DATA darwin_syscall_table+0x3cc(SB)/4, $0		// 243
+DATA darwin_syscall_table+0x3d0(SB)/4, $0		// 244
+DATA darwin_syscall_table+0x3d4(SB)/4, $0		// 245
+DATA darwin_syscall_table+0x3d8(SB)/4, $0		// 246
+DATA darwin_syscall_table+0x3dc(SB)/4, $0		// 247
+DATA darwin_syscall_table+0x3e0(SB)/4, $0		// 248
+DATA darwin_syscall_table+0x3e4(SB)/4, $0		// 249
+DATA darwin_syscall_table+0x3e8(SB)/4, $0		// 250
+DATA darwin_syscall_table+0x3ec(SB)/4, $0		// 251
+DATA darwin_syscall_table+0x3f0(SB)/4, $0		// 252
+DATA darwin_syscall_table+0x3f4(SB)/4, $0		// 253
+DATA darwin_syscall_table+0x3f8(SB)/4, $0		// 254
+DATA darwin_syscall_table+0x3fc(SB)/4, $0		// 255
+DATA darwin_syscall_table+0x400(SB)/4, $0		// 256
+DATA darwin_syscall_table+0x404(SB)/4, $0		// 257
+DATA darwin_syscall_table+0x408(SB)/4, $0		// 258
+DATA darwin_syscall_table+0x40c(SB)/4, $0		// 259
+DATA darwin_syscall_table+0x410(SB)/4, $7		// 260 WAIT4→wait4(7)
+DATA darwin_syscall_table+0x414(SB)/4, $0		// 261 PRLIMIT64→(no equiv)
 
 // Fill remaining entries up to index 295 with 0
-DATA darwin_syscall_table+0x414(SB)/4, $0		// 262
-DATA darwin_syscall_table+0x418(SB)/4, $0		// 263
-DATA darwin_syscall_table+0x41c(SB)/4, $0		// 264
-DATA darwin_syscall_table+0x420(SB)/4, $0		// 265
-DATA darwin_syscall_table+0x424(SB)/4, $0		// 266
-DATA darwin_syscall_table+0x428(SB)/4, $0		// 267
-DATA darwin_syscall_table+0x42c(SB)/4, $0		// 268
-DATA darwin_syscall_table+0x430(SB)/4, $0		// 269
-DATA darwin_syscall_table+0x434(SB)/4, $0		// 270
-DATA darwin_syscall_table+0x438(SB)/4, $0		// 271
-DATA darwin_syscall_table+0x43c(SB)/4, $0		// 272
-DATA darwin_syscall_table+0x440(SB)/4, $0		// 273
-DATA darwin_syscall_table+0x444(SB)/4, $0		// 274
-DATA darwin_syscall_table+0x448(SB)/4, $0		// 275
-DATA darwin_syscall_table+0x44c(SB)/4, $0		// 276
-DATA darwin_syscall_table+0x450(SB)/4, $0		// 277
-DATA darwin_syscall_table+0x454(SB)/4, $0		// 278
-DATA darwin_syscall_table+0x458(SB)/4, $0		// 279
-DATA darwin_syscall_table+0x45c(SB)/4, $0		// 280
-DATA darwin_syscall_table+0x460(SB)/4, $0		// 281
-DATA darwin_syscall_table+0x464(SB)/4, $0		// 282
-DATA darwin_syscall_table+0x468(SB)/4, $0		// 283
-DATA darwin_syscall_table+0x46c(SB)/4, $0		// 284
-DATA darwin_syscall_table+0x470(SB)/4, $0		// 285
-DATA darwin_syscall_table+0x474(SB)/4, $0		// 286
-DATA darwin_syscall_table+0x478(SB)/4, $0		// 287
-DATA darwin_syscall_table+0x47c(SB)/4, $0		// 288
-DATA darwin_syscall_table+0x480(SB)/4, $0		// 289
-DATA darwin_syscall_table+0x484(SB)/4, $0		// 290
-DATA darwin_syscall_table+0x488(SB)/4, $0		// 291
-DATA darwin_syscall_table+0x48c(SB)/4, $0		// 292
-DATA darwin_syscall_table+0x490(SB)/4, $0		// 293
-DATA darwin_syscall_table+0x494(SB)/4, $0		// 294
-DATA darwin_syscall_table+0x498(SB)/4, $0		// 295
-GLOBL darwin_syscall_table(SB), RODATA, $0x4A0
+DATA darwin_syscall_table+0x418(SB)/4, $0		// 262
+DATA darwin_syscall_table+0x41c(SB)/4, $0		// 263
+DATA darwin_syscall_table+0x420(SB)/4, $0		// 264
+DATA darwin_syscall_table+0x424(SB)/4, $0		// 265
+DATA darwin_syscall_table+0x428(SB)/4, $0		// 266
+DATA darwin_syscall_table+0x42c(SB)/4, $0		// 267
+DATA darwin_syscall_table+0x430(SB)/4, $0		// 268
+DATA darwin_syscall_table+0x434(SB)/4, $0		// 269
+DATA darwin_syscall_table+0x438(SB)/4, $0		// 270
+DATA darwin_syscall_table+0x43c(SB)/4, $0		// 271
+DATA darwin_syscall_table+0x440(SB)/4, $0		// 272
+DATA darwin_syscall_table+0x444(SB)/4, $0		// 273
+DATA darwin_syscall_table+0x448(SB)/4, $0		// 274
+DATA darwin_syscall_table+0x44c(SB)/4, $0		// 275
+DATA darwin_syscall_table+0x450(SB)/4, $0		// 276
+DATA darwin_syscall_table+0x454(SB)/4, $0		// 277
+DATA darwin_syscall_table+0x458(SB)/4, $0		// 278
+DATA darwin_syscall_table+0x45c(SB)/4, $0		// 279
+DATA darwin_syscall_table+0x460(SB)/4, $0		// 280
+DATA darwin_syscall_table+0x464(SB)/4, $0		// 281
+DATA darwin_syscall_table+0x468(SB)/4, $0		// 282
+DATA darwin_syscall_table+0x46c(SB)/4, $0		// 283
+DATA darwin_syscall_table+0x470(SB)/4, $0		// 284
+DATA darwin_syscall_table+0x474(SB)/4, $0		// 285
+DATA darwin_syscall_table+0x478(SB)/4, $0		// 286
+DATA darwin_syscall_table+0x47c(SB)/4, $0		// 287
+DATA darwin_syscall_table+0x480(SB)/4, $0		// 288
+DATA darwin_syscall_table+0x484(SB)/4, $0		// 289
+DATA darwin_syscall_table+0x488(SB)/4, $0		// 290
+DATA darwin_syscall_table+0x48c(SB)/4, $0		// 291
+DATA darwin_syscall_table+0x490(SB)/4, $0		// 292
+DATA darwin_syscall_table+0x494(SB)/4, $0		// 293
+DATA darwin_syscall_table+0x498(SB)/4, $0		// 294
+DATA darwin_syscall_table+0x49c(SB)/4, $0		// 295
+GLOBL darwin_syscall_table(SB), RODATA, $0x4A4

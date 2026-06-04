@@ -49,6 +49,7 @@ func darwinLstat(path *byte, buf *byte) int32
 //go:noescape
 func darwinFstatat(dirfd int, path *byte, buf *byte, flags int) int32
 
+//go:nosplit
 // convertDarwinStat fills a Go Stat_t from a raw Darwin struct stat.
 func convertDarwinStat(st *Stat_t, raw *darwinStatT) {
 	st.Dev = uint64(raw.Dev)
@@ -64,6 +65,34 @@ func convertDarwinStat(st *Stat_t, raw *darwinStatT) {
 	st.Atim = raw.Atimespec
 	st.Mtim = raw.Mtimespec
 	st.Ctim = raw.Ctimespec
+}
+
+//go:nosplit
+func darwinRawFstatat(dirfd int, path *byte, stat *Stat_t, flags int) Errno {
+	dirfd = darwinAtDirfd(dirfd)
+	switch flags {
+	case 0:
+	case _AT_SYMLINK_NOFOLLOW:
+		flags = darwinAT_SYMLINK_NOFOLLOW
+	default:
+		return EINVAL
+	}
+	var raw darwinStatT
+	if e := darwinFstatat(dirfd, path, (*byte)(unsafe.Pointer(&raw)), flags); e != 0 {
+		return Errno(darwinErrnoToCosmo(Errno(e)))
+	}
+	convertDarwinStat(stat, &raw)
+	return 0
+}
+
+//go:nosplit
+func darwinRawFstat(fd int, stat *Stat_t) Errno {
+	var raw darwinStatT
+	if e := darwinFstat(fd, (*byte)(unsafe.Pointer(&raw))); e != 0 {
+		return Errno(darwinErrnoToCosmo(Errno(e)))
+	}
+	convertDarwinStat(stat, &raw)
+	return 0
 }
 
 func fstatat(dirfd int, path *byte, stat *Stat_t, flags int) (err error) {
