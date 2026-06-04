@@ -219,8 +219,32 @@ fi
 ./cmd/dist/dist bootstrap -a $vflag $GO_DISTFLAGS "$@"
 rm -f ./cmd/dist/dist
 
-# DO NOT ADD ANY NEW CODE HERE.
-# The bootstrap+rm above are the final step of make.bash.
-# If something must be added, add it to cmd/dist's cmdbootstrap,
-# to avoid needing three copies in three different shell languages
-# (make.bash, make.bat, make.rc).
+# Build APE loader for Darwin ARM64 (embedded in GOOS=cosmo binaries).
+# Must run after bootstrap because bootstrap recreates pkg/tool/.
+# On other platforms this is a no-op.
+case "$(uname)-$(uname -m)" in
+Darwin-arm64)
+	if [[ -f ../ape/ape-m1.c ]]; then
+		ape_tool_dir="$GOROOT/pkg/tool/darwin_arm64"
+		mkdir -p "$ape_tool_dir"
+		if command -v clang >/dev/null 2>&1; then
+			echo "Building APE loader (ape-m1.gz)..."
+			clang -O2 -o "$ape_tool_dir/ape-m1" ../ape/ape-m1.c \
+				-framework CoreFoundation -framework Security 2>/dev/null \
+				|| clang -O2 -o "$ape_tool_dir/ape-m1" ../ape/ape-m1.c 2>/dev/null \
+				|| echo "WARNING: failed to compile APE loader" >&2
+			if [[ -f "$ape_tool_dir/ape-m1" ]]; then
+				gzip -c "$ape_tool_dir/ape-m1" > "$ape_tool_dir/ape-m1.gz"
+				rm -f "$ape_tool_dir/ape-m1"
+				echo "APE loader: $ape_tool_dir/ape-m1.gz"
+			fi
+		else
+			echo "WARNING: clang not found, skipping APE loader build" >&2
+		fi
+	fi
+	;;
+esac
+
+# APE loader build (above) is the last step of make.bash.
+# If additional host-specific post-bootstrap steps are needed,
+# add them in the case block above, not after this comment.
