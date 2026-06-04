@@ -89,6 +89,9 @@ const (
 	darwinSYS_MUNMAP          = 73
 	darwinF_GETPATH           = 0x32
 	darwinTIOCGETA            = 0x40487413
+	darwinTIOCSETA            = 0x80487414
+	darwinTIOCSETAW           = 0x80487415
+	darwinTIOCSETAF           = 0x80487416
 	darwinTIOCGWINSZ          = 0x40087468
 	darwinSOL_SOCKET          = 0xffff
 	darwinIP_MULTICAST_IF     = 0x9
@@ -503,9 +506,31 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 		case SYS_IOCTL:
 			cmd := int(a2)
 			switch cmd {
-			case 0x5401: // TCGETS → TIOCGETA
+			case 0x5401: // TCGETS → TIOCGETA (with struct conversion)
+				var dt [darwinTermiosSize]byte
 				var errno uintptr
-				r1, r2, errno = cosmo.RawSyscallDarwin(darwinSYS_IOCTL, a1, uintptr(darwinTIOCGETA), a3, 0, 0, 0)
+				r1, r2, errno = cosmo.RawSyscallDarwin(darwinSYS_IOCTL, a1, uintptr(darwinTIOCGETA), uintptr(unsafe.Pointer(&dt[0])), 0, 0, 0)
+				if errno != 0 {
+					err = Errno(darwinErrnoToCosmo(Errno(errno)))
+					return
+				}
+				darwinToLinuxTermios(uintptr(unsafe.Pointer(&dt[0])), (*Termios)(unsafe.Pointer(a3)))
+				err = 0
+				return
+			case 0x5402, 0x5403, 0x5404: // TCSETS/TCSETSW/TCSETSF (with struct conversion)
+				var dt [darwinTermiosSize]byte
+				linuxToDarwinTermios((*Termios)(unsafe.Pointer(a3)), uintptr(unsafe.Pointer(&dt[0])))
+				var darwinCmd uintptr
+				switch cmd {
+				case 0x5402:
+					darwinCmd = darwinTIOCSETA
+				case 0x5403:
+					darwinCmd = darwinTIOCSETAW
+				case 0x5404:
+					darwinCmd = darwinTIOCSETAF
+				}
+				var errno uintptr
+				r1, r2, errno = cosmo.RawSyscallDarwin(darwinSYS_IOCTL, a1, darwinCmd, uintptr(unsafe.Pointer(&dt[0])), 0, 0, 0)
 				err = Errno(darwinErrnoToCosmo(Errno(errno)))
 				return
 			case 0x5413: // TIOCGWINSZ (Linux) → TIOCGWINSZ (Darwin)
