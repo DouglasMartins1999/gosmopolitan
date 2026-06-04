@@ -1,7 +1,3 @@
-// Copyright 2024 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
 // Package cosmo provides runtime detection of the host operating
 // system for Cosmopolitan Libc binaries.
 //
@@ -10,27 +6,32 @@
 // via the __hostos variable set by Cosmopolitan Libc.
 package cosmo
 
-import "unsafe"
-
 // Host OS bitmask values from Cosmopolitan Libc's libc/dce.h.
 const (
 	HostLinux   = 1
 	HostMetal   = 2
 	HostWindows = 4
-	HostDarwin  = 8  // XNU (macOS)
+	HostDarwin  = 8 // XNU (macOS)
 	HostOpenBSD = 16
 	HostFreeBSD = 32
 	HostNetBSD  = 64
 )
 
-//go:linkname libc___hostos __hostos
-var libc___hostos uint32
+// hostOSVal is the cached host OS bitmask.
+// Set by initCosmoHostOS() which is called from the syscall package's init.
+var hostOSVal uint32
+
+// SetHostOS sets the host OS bitmask. Called by the syscall package
+// during init after the runtime has propagated the value.
+func SetHostOS(v uint32) {
+	hostOSVal = v
+}
 
 // hostOS returns the bitmask of the current host operating system.
 //
 //go:nosplit
 func hostOS() uint32 {
-	return *(*uint32)(unsafe.Pointer(&libc___hostos))
+	return hostOSVal
 }
 
 // IsLinux reports whether the binary is running on Linux.

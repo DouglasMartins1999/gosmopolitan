@@ -22,7 +22,6 @@ func interfaceTable(ifindex int) ([]Interface, error) {
 	}
 	// Try sysctl NET_RT_IFLIST on non-Linux platforms (macOS, BSD).
 	// This avoids getifaddrs/dlsym which requires a codesigned APE loader.
-	println("interfaceTable: hostOS=", cosmo.HostOS(), "IsDarwin=", cosmo.IsDarwin(), "IsFreeBSD=", cosmo.IsFreeBSD())
 	ift, err := interfaceTableDarwin(ifindex)
 	if err == nil && len(ift) > 0 {
 		return ift, nil

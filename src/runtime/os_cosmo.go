@@ -8,6 +8,7 @@ package runtime
 
 import (
 	"internal/abi"
+	cosmopkg "internal/cosmo"
 	"internal/goarch"
 	"internal/runtime/atomic"
 	"internal/runtime/syscall/cosmo"
@@ -309,6 +310,7 @@ func sysauxv(auxv []uintptr) (pairs int) {
 //go:nosplit
 func osinit() {
 	cosmo.SetHostOS(cosmoHostOS())
+	cosmopkg.SetHostOS(cosmoHostOS())
 	if cosmoIsDarwin() {
 		cosmo.SetSyslib(libc___syslib)
 		cosmoDarwinInitOptionalSymbols()

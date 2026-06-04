@@ -29,15 +29,15 @@ const (
 
 	darwinAF_LINK  = 18
 	darwinAF_INET  = 2
-	darwinAF_INET6 = 26
+	darwinAF_INET6 = 30
 
-	darwinIFF_UP        = 1
-	darwinIFF_BROADCAST = 2
-	darwinIFF_LOOPBACK  = 8
+	darwinIFF_UP          = 1
+	darwinIFF_BROADCAST   = 2
+	darwinIFF_LOOPBACK    = 8
 	darwinIFF_POINTOPOINT = 16
-	darwinIFF_RUNNING   = 64
-	darwinIFF_PROMISC   = 256
-	darwinIFF_MULTICAST = 32768
+	darwinIFF_RUNNING     = 64
+	darwinIFF_PROMISC     = 256
+	darwinIFF_MULTICAST   = 32768
 )
 
 // interfaceTableDarwin enumerates network interfaces on macOS using
@@ -278,15 +278,14 @@ func darwinParseAddrs(addrsBitmask int32, data []byte) []unsafe.Pointer {
 		}
 		lenField := *(*uint8)(p)
 		addrs[i] = p
-		// Advance to next sockaddr, aligned to 8 bytes on arm64.
+		// RTM_NEWADDR sockaddrs are rounded up to 4-byte boundaries.
+		// This matches Darwin's routing dump layout for compact IPv4 masks
+		// while keeping IPv6 sockaddrs tightly packed at 28 bytes.
 		sz := int(lenField)
 		if sz == 0 {
-			sz = 16
-		}
-		// Darwin aligns sockaddrs to sizeof(u_long) which is 8 on arm64.
-		align := 8
-		if sz%align != 0 {
-			sz += align - sz%align
+			sz = 4
+		} else if sz%4 != 0 {
+			sz += 4 - sz%4
 		}
 		p = unsafe.Pointer(uintptr(p) + uintptr(sz))
 	}
@@ -303,6 +302,13 @@ func darwinSockaddrIP(p unsafe.Pointer) IP {
 		sin6 := (*darwinSockaddrInet6)(p)
 		ip := make(IP, IPv6len)
 		copy(ip, sin6.Addr[:])
+		// Darwin may encode the zone ID for link-local addresses into bytes 2:4
+		// of the address in routing socket dumps. Normalize it back out so the
+		// IP matches the behavior of the native net package.
+		if len(ip) == IPv6len && ip[0] == 0xfe && ip[1]&0xc0 == 0x80 {
+			ip[2] = 0
+			ip[3] = 0
+		}
 		return ip
 	}
 	return nil
