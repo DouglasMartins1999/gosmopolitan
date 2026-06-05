@@ -76,16 +76,19 @@ func validateDarwinHostProcAttr(attr *ProcAttr, sys *SysProcAttr) error {
 		return errorspkg.New("syscall: Ptrace not supported on Darwin host")
 	case sys.Setsid:
 		return errorspkg.New("syscall: Setsid not supported on Darwin host")
-	case sys.Setpgid:
-		return errorspkg.New("syscall: Setpgid not supported on Darwin host")
+	case sys.Setpgid || sys.Pgid != 0:
+		// Process groups on Darwin host require the gosmo_posix_spawn helper.
+		initDarwinHostSymbols()
+		if !darwinHostSymbolUsable(darwinSpawnReqFn) {
+			return errorspkg.New("syscall: Setpgid/Pgid not supported on Darwin host (gosmo_posix_spawn unavailable)")
+		}
+		return nil
 	case sys.Setctty:
 		return errorspkg.New("syscall: Setctty not supported on Darwin host")
 	case sys.Noctty:
 		return errorspkg.New("syscall: Noctty not supported on Darwin host")
 	case sys.Foreground:
 		return errorspkg.New("syscall: Foreground not supported on Darwin host")
-	case sys.Pgid != 0:
-		return errorspkg.New("syscall: Pgid not supported on Darwin host")
 	case sys.Pdeathsig != 0:
 		return errorspkg.New("syscall: Pdeathsig not supported on Darwin host")
 	case sys.Cloneflags != 0:
@@ -192,6 +195,12 @@ func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAt
 			argv: uintptr(unsafe.Pointer(&spawnArgv[0])),
 			envp: uintptr(unsafe.Pointer(&envv[0])),
 		}
+		if sys != nil && sys.Setpgid {
+			req.setpgid = 1
+		}
+		if sys != nil {
+			req.pgid = int32(sys.Pgid)
+		}
 		if errno := darwinSpawnReqCall(&req); errno != 0 {
 			return 0, errno
 		}
@@ -231,6 +240,9 @@ func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAt
 		}
 	}
 
+	if sys != nil && (sys.Setpgid || sys.Pgid != 0) {
+		return 0, errorspkg.New("syscall: Setpgid/Pgid requires gosmo_posix_spawn on Darwin host")
+	}
 	if errno := darwinPosixSpawn(
 		&pid32,
 		spawnPath,

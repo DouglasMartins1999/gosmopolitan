@@ -110,10 +110,33 @@ func (ctxt *Link) convertToAPE() {
 		Exitf("output file is not a valid ELF binary")
 	}
 
-	// Get ELF entry point and program headers for the embedded header
-	elfEntry := binary.LittleEndian.Uint64(elfData[24:32])
+	// Get ELF program headers
 	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
 	elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
+	phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+
+	// Validate: APE requires fully static ELF (no PT_INTERP, no PT_DYNAMIC)
+	const (
+		PT_INTERP  = 3
+		PT_DYNAMIC = 2
+	)
+	phdrBase := int(elfPhoff)
+	for i := 0; i < int(elfPhnum); i++ {
+		phoff := phdrBase + i*phentsize
+		if phoff+4 > len(elfData) {
+			break
+		}
+		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
+		if pType == PT_INTERP {
+			Exitf("GOOS=cosmo APE requires fully static linking; found PT_INTERP program header. Use -ldflags=-linkmode=external or ensure all dependencies are statically linked.")
+		}
+		if pType == PT_DYNAMIC {
+			Exitf("GOOS=cosmo APE requires fully static linking; found PT_DYNAMIC program header. Use -ldflags=-linkmode=external or ensure all dependencies are statically linked.")
+		}
+	}
+
+	// Get ELF entry point for the embedded header
+	elfEntry := binary.LittleEndian.Uint64(elfData[24:32])
 
 	// Try to load the pre-signed macOS ARM64 loader (ape-m1.gz).
 	// This allows APE binaries to run on Apple Silicon without
@@ -141,8 +164,6 @@ func (ctxt *Link) convertToAPE() {
 	// The APE format prepends apeHeaderSize bytes before the ELF data,
 	// so the APE loader (which reads p_offset as file-absolute) needs
 	// p_offset += apeHeaderSize for PT_LOAD segments.
-	phdrBase := int(elfPhoff)
-	phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
 	for i := 0; i < int(elfPhnum); i++ {
 		phoff := phdrBase + i*phentsize
 		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])

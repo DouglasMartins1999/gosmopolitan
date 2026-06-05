@@ -111,13 +111,15 @@ func darwinPosixSpawn(pid *int32, path *byte, actions unsafe.Pointer, argv, envp
 }
 
 type darwinSpawnReq struct {
-	pid  uintptr
-	path uintptr
-	fds  uintptr
-	nfds uintptr
-	dir  uintptr
-	argv uintptr
-	envp uintptr
+	pid     uintptr
+	path    uintptr
+	fds     uintptr
+	nfds    uintptr
+	dir     uintptr
+	argv    uintptr
+	envp    uintptr
+	setpgid int32
+	pgid    int32
 }
 
 func darwinSpawnReqCall(req *darwinSpawnReq) Errno {

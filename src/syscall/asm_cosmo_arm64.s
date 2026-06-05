@@ -10,12 +10,14 @@
 #define SYS_WRITE_LINUX 64
 #define SYS_CLOSE_LINUX 57
 #define SYS_OPENAT_LINUX 56
+#define SYS_KILL_LINUX 129
 #define AT_FDCWD -100
 
 #define SYS_READ_DARWIN 3
 #define SYS_WRITE_DARWIN 4
 #define SYS_CLOSE_DARWIN 6
 #define SYS_OPENAT_DARWIN 463
+#define SYS_KILL_DARWIN 37
 #define DARWIN_AT_FDCWD -2
 
 // func darwinHostCall2(fn, a1, a2 uintptr) uintptr
@@ -40,6 +42,8 @@ TEXT ·rawSyscall6Darwin(SB),NOSPLIT,$0-80
 	BEQ	darwin_close
 	CMP	$SYS_OPENAT_LINUX, R8
 	BEQ	darwin_openat
+	CMP	$SYS_KILL_LINUX, R8
+	BEQ	darwin_kill
 	B	darwin_enosys
 
 darwin_read:
@@ -77,6 +81,13 @@ darwin_openat_dirfd_set:
 	MOVD	a3+24(FP), R2
 	MOVD	a4+32(FP), R3
 	MOVD	$SYS_OPENAT_DARWIN, R16
+	WORD	$0xd4001001
+	B	darwin_done
+
+darwin_kill:
+	MOVD	a1+8(FP), R0
+	MOVD	a2+16(FP), R1
+	MOVD	$SYS_KILL_DARWIN, R16
 	WORD	$0xd4001001
 	B	darwin_done
 

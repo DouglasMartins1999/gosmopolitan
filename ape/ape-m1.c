@@ -62,6 +62,8 @@ struct GosmoSpawnReq {
   const char *dir;
   char *const *argv;
   char *const *envp;
+  int setpgid;
+  int pgid;
 };
 
 struct Syslib {
@@ -628,18 +630,31 @@ static int gosmo_posix_spawn(const struct GosmoSpawnReq *req) {
   int rc;
   size_t i;
   posix_spawn_file_actions_t actions;
+  posix_spawnattr_t attr;
+  posix_spawnattr_t *attrp;
 
   if (!req || !req->pid || !req->path || !req->argv || !req->envp) return EINVAL;
+  attrp = 0;
   rc = posix_spawn_file_actions_init(&actions);
   if (rc) return rc;
+
+  if (req->setpgid || req->pgid) {
+    rc = posix_spawnattr_init(&attr);
+    if (rc) goto done;
+    rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    if (rc) goto done_attr;
+    rc = posix_spawnattr_setpgroup(&attr, req->pgid);
+    if (rc) goto done_attr;
+    attrp = &attr;
+  }
 
   if (req->dir) {
     if (!posix_spawn_file_actions_addchdir_np) {
       rc = ENOSYS;
-      goto done;
+      goto done_attr;
     }
     rc = posix_spawn_file_actions_addchdir_np(&actions, req->dir);
-    if (rc) goto done;
+    if (rc) goto done_attr;
   }
 
   for (i = 0; i < req->nfds; ++i) {
@@ -647,14 +662,17 @@ static int gosmo_posix_spawn(const struct GosmoSpawnReq *req) {
       rc = posix_spawn_file_actions_addclose(&actions, (int)i);
     else
       rc = posix_spawn_file_actions_adddup2(&actions, req->fds[i], (int)i);
-    if (rc) goto done;
+    if (rc) goto done_attr;
   }
   for (; i < 3; ++i) {
     rc = posix_spawn_file_actions_addclose(&actions, (int)i);
-    if (rc) goto done;
+    if (rc) goto done_attr;
   }
 
-  rc = posix_spawn(req->pid, req->path, &actions, 0, req->argv, req->envp);
+  rc = posix_spawn(req->pid, req->path, &actions, attrp, req->argv, req->envp);
+
+done_attr:
+  if (attrp) posix_spawnattr_destroy(&attr);
 
 done:
   posix_spawn_file_actions_destroy(&actions);

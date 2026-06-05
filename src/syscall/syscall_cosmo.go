@@ -51,93 +51,95 @@ func cosmoRefreshHostState() uint32 {
 }
 
 const (
-	darwinSYS_OPENAT          = 463
-	darwinSYS_ACCESS          = 33
-	darwinSYS_SOCKET          = 97
-	darwinSYS_ACCEPT          = 30
-	darwinSYS_SOCKETPAIR      = 135
-	darwinSYS_BIND            = 104
-	darwinSYS_CONNECT         = 98
-	darwinSYS_LISTEN          = 106
-	darwinSYS_FUTIMES         = 139
-	darwinSYS_GETSOCKNAME     = 32
-	darwinSYS_GETPEERNAME     = 31
-	darwinSYS_SHUTDOWN        = 134
-	darwinSYS_RECVFROM        = 29
-	darwinSYS_SENDTO          = 133
-	darwinSYS_SENDMSG         = 28
-	darwinSYS_RECVMSG         = 27
-	darwinSYS_SETSOCKOPT      = 105
-	darwinSYS_GETSOCKOPT      = 118
-	darwinSYS_WAIT4           = 7
-	darwinSYS_PIPE            = 42
-	darwinSYS_MKFIFO          = 132
-	darwinSYS_RENAMEAT        = 465
-	darwinSYS_LINKAT          = 471
-	darwinSYS_UNLINKAT        = 472
-	darwinSYS_READLINKAT      = 473
-	darwinSYS_SYMLINKAT       = 474
-	darwinSYS_MKDIRAT         = 475
-	darwinSYS_FCHMODAT        = 467
-	darwinSYS_FCHOWNAT        = 470
-	darwinSYS_FCNTL           = 92
-	darwinSYS_IOCTL           = 54
-	darwinSYS_MKNOD           = 14
-	darwinSYS_SENDFILE        = 337
-	darwinSYS_GETDIRENTRIES64 = 344
-	darwinSYS_MMAP            = 197
-	darwinSYS_MUNMAP          = 73
-	darwinF_GETPATH           = 0x32
-	darwinTIOCGETA            = 0x40487413
-	darwinTIOCSETA            = 0x80487414
-	darwinTIOCSETAW           = 0x80487415
-	darwinTIOCSETAF           = 0x80487416
-	darwinTIOCGWINSZ          = 0x40087468
-	darwinSOL_SOCKET          = 0xffff
-	darwinIP_MULTICAST_IF     = 0x9
+	darwinSYS_OPENAT           = 463
+	darwinSYS_ACCESS           = 33
+	darwinSYS_SOCKET           = 97
+	darwinSYS_ACCEPT           = 30
+	darwinSYS_SOCKETPAIR       = 135
+	darwinSYS_BIND             = 104
+	darwinSYS_CONNECT          = 98
+	darwinSYS_LISTEN           = 106
+	darwinSYS_FUTIMES          = 139
+	darwinSYS_GETSOCKNAME      = 32
+	darwinSYS_GETPEERNAME      = 31
+	darwinSYS_SHUTDOWN         = 134
+	darwinSYS_RECVFROM         = 29
+	darwinSYS_SENDTO           = 133
+	darwinSYS_SENDMSG          = 28
+	darwinSYS_RECVMSG          = 27
+	darwinSYS_SETSOCKOPT       = 105
+	darwinSYS_GETSOCKOPT       = 118
+	darwinSYS_WAIT4            = 7
+	darwinSYS_PIPE             = 42
+	darwinSYS_MKFIFO           = 132
+	darwinSYS_RENAMEAT         = 465
+	darwinSYS_LINKAT           = 471
+	darwinSYS_UNLINKAT         = 472
+	darwinSYS_READLINKAT       = 473
+	darwinSYS_SYMLINKAT        = 474
+	darwinSYS_MKDIRAT          = 475
+	darwinSYS_FCHMODAT         = 467
+	darwinSYS_FCHOWNAT         = 470
+	darwinSYS_FCNTL            = 92
+	darwinSYS_IOCTL            = 54
+	darwinSYS_MKNOD            = 14
+	darwinSYS_SENDFILE         = 337
+	darwinSYS_GETDIRENTRIES64  = 344
+	darwinSYS_MMAP             = 197
+	darwinSYS_MUNMAP           = 73
+	darwinSYS_KILL             = 37
+	darwinSYS_SELECT           = 93
+	darwinF_GETPATH            = 0x32
+	darwinTIOCGETA             = 0x40487413
+	darwinTIOCSETA             = 0x80487414
+	darwinTIOCSETAW            = 0x80487415
+	darwinTIOCSETAF            = 0x80487416
+	darwinTIOCGWINSZ           = 0x40087468
+	darwinSOL_SOCKET           = 0xffff
+	darwinIP_MULTICAST_IF      = 0x9
 	darwinIP_MULTICAST_IFINDEX = 0x42
-	darwinIPV6_V6ONLY         = 0x1b
-	darwinSO_ACCEPTCONN       = 0x2
-	darwinSO_BROADCAST        = 0x20
-	darwinSO_DEBUG            = 0x1
-	darwinSO_DONTROUTE        = 0x10
-	darwinSO_ERROR            = 0x1007
-	darwinSO_KEEPALIVE        = 0x8
-	darwinSO_LINGER           = 0x80
-	darwinSO_OOBINLINE        = 0x100
-	darwinSO_RCVBUF           = 0x1002
-	darwinSO_RCVLOWAT         = 0x1004
-	darwinSO_RCVTIMEO         = 0x1006
-	darwinSO_REUSEADDR        = 0x4
-	darwinSO_REUSEPORT        = 0x200
-	darwinSO_SNDBUF           = 0x1001
-	darwinSO_SNDLOWAT         = 0x1003
-	darwinSO_SNDTIMEO         = 0x1005
-	darwinSO_TYPE             = 0x1008
-	darwinO_ACCMODE           = 0x3
-	darwinO_APPEND            = 0x8
-	darwinO_ASYNC             = 0x40
-	darwinO_SYNC              = 0x80
-	darwinO_NOFOLLOW          = 0x100
-	darwinO_CREAT             = 0x200
-	darwinO_TRUNC             = 0x400
-	darwinO_EXCL              = 0x800
-	darwinO_NONBLOCK          = 0x4
-	darwinO_DIRECTORY         = 0x100000
-	darwinO_DSYNC             = 0x400000
-	darwinO_CLOEXEC           = 0x1000000
-	darwinO_NOCTTY            = 0x20000
-	darwinAT_FDCWD            = -0x2
-	darwinAT_REMOVEDIR        = 0x80
-	darwinAT_EACCESS          = 0x10
-	darwinAT_SYMLINK_NOFOLLOW = 0x20
-	darwinAT_SYMLINK_FOLLOW   = 0x40
-	darwinMAP_ANON            = 0x1000
-	darwinMAP_PRIVATE         = 0x2
-	darwinMAP_SHARED          = 0x1
-	darwinTCP_KEEPALIVE       = 0x10
-	darwinTCP_KEEPINTVL       = 0x101
-	darwinTCP_KEEPCNT         = 0x102
+	darwinIPV6_V6ONLY          = 0x1b
+	darwinSO_ACCEPTCONN        = 0x2
+	darwinSO_BROADCAST         = 0x20
+	darwinSO_DEBUG             = 0x1
+	darwinSO_DONTROUTE         = 0x10
+	darwinSO_ERROR             = 0x1007
+	darwinSO_KEEPALIVE         = 0x8
+	darwinSO_LINGER            = 0x80
+	darwinSO_OOBINLINE         = 0x100
+	darwinSO_RCVBUF            = 0x1002
+	darwinSO_RCVLOWAT          = 0x1004
+	darwinSO_RCVTIMEO          = 0x1006
+	darwinSO_REUSEADDR         = 0x4
+	darwinSO_REUSEPORT         = 0x200
+	darwinSO_SNDBUF            = 0x1001
+	darwinSO_SNDLOWAT          = 0x1003
+	darwinSO_SNDTIMEO          = 0x1005
+	darwinSO_TYPE              = 0x1008
+	darwinO_ACCMODE            = 0x3
+	darwinO_APPEND             = 0x8
+	darwinO_ASYNC              = 0x40
+	darwinO_SYNC               = 0x80
+	darwinO_NOFOLLOW           = 0x100
+	darwinO_CREAT              = 0x200
+	darwinO_TRUNC              = 0x400
+	darwinO_EXCL               = 0x800
+	darwinO_NONBLOCK           = 0x4
+	darwinO_DIRECTORY          = 0x100000
+	darwinO_DSYNC              = 0x400000
+	darwinO_CLOEXEC            = 0x1000000
+	darwinO_NOCTTY             = 0x20000
+	darwinAT_FDCWD             = -0x2
+	darwinAT_REMOVEDIR         = 0x80
+	darwinAT_EACCESS           = 0x10
+	darwinAT_SYMLINK_NOFOLLOW  = 0x20
+	darwinAT_SYMLINK_FOLLOW    = 0x40
+	darwinMAP_ANON             = 0x1000
+	darwinMAP_PRIVATE          = 0x2
+	darwinMAP_SHARED           = 0x1
+	darwinTCP_KEEPALIVE        = 0x10
+	darwinTCP_KEEPINTVL        = 0x101
+	darwinTCP_KEEPCNT          = 0x102
 )
 
 type linuxStatT struct {
@@ -161,6 +163,10 @@ type linuxStatT struct {
 
 func CosmoDarwinHost() bool {
 	return cosmoRefreshHostState()&cosmo.HOSTXNU != 0
+}
+
+func isEpollWaitTrap(trap uintptr) bool {
+	return trap == SYS_EPOLL_WAIT || trap == SYS_EPOLL_PWAIT
 }
 
 func darwinOpenFlags(flags int) (int, Errno) {
@@ -401,17 +407,32 @@ func RawSyscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 //go:linkname RawSyscall6
 func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
+		if isEpollWaitTrap(trap) {
+			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
+		}
 		switch trap {
 		case SYS_INOTIFY_INIT1, SYS_INOTIFY_ADD_WATCH, SYS_INOTIFY_RM_WATCH:
 			// inotify emulation requires heap allocation and goroutines,
 			// so redirect to non-nosplit handler.
 			return handleInotifySyscall(trap, a1, a2, a3)
+		case SYS_EPOLL_CREATE1, SYS_EPOLL_CTL:
+			// epoll emulation over kqueue requires heap allocation and
+			// cannot run in a nosplit context. Redirect to non-nosplit
+			// handler that delegates to per-call emulated functions.
+			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
+		case SYS_KILL:
+			// Darwin kill(pid, sig) - supports negative pid for process group
+			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
+			return
 		case SYS_READ, SYS_WRITE:
 			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
 			return
 		case SYS_CLOSE:
 			if inotifyCloseCheck(int(a1)) {
 				return inotifyCloseFD(int(a1))
+			}
+			if epollCloseCheck(int(a1)) {
+				return epollCloseFD(int(a1))
 			}
 			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
 			return
@@ -621,11 +642,18 @@ func darwinGetcwd(buf, size uintptr) (r1, r2 uintptr, err Errno) {
 //go:linkname Syscall
 func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
+		if isEpollWaitTrap(trap) {
+			return handleEpollSyscall(trap, a1, a2, a3, 0, 0, 0)
+		}
 		switch trap {
 		case SYS_GETCWD:
 			return darwinGetcwd(a1, a2)
 		case SYS_INOTIFY_INIT1, SYS_INOTIFY_ADD_WATCH, SYS_INOTIFY_RM_WATCH:
 			return handleInotifySyscall(trap, a1, a2, a3)
+		case SYS_EPOLL_CREATE1:
+			return handleEpollSyscall(trap, a1, 0, 0, 0, 0, 0)
+		case SYS_EPOLL_CTL:
+			return handleEpollSyscall(trap, a1, a2, a3, 0, 0, 0)
 		}
 	}
 	runtime_entersyscall()
@@ -639,11 +667,16 @@ func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 //go:linkname Syscall6
 func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
+		if isEpollWaitTrap(trap) {
+			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
+		}
 		switch trap {
 		case SYS_GETCWD:
 			return darwinGetcwd(a1, a2)
 		case SYS_INOTIFY_INIT1, SYS_INOTIFY_ADD_WATCH, SYS_INOTIFY_RM_WATCH:
 			return handleInotifySyscall(trap, a1, a2, a3)
+		case SYS_EPOLL_CREATE1, SYS_EPOLL_CTL:
+			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
 		}
 	}
 	runtime_entersyscall()
@@ -774,7 +807,7 @@ func Pipe2(p []int, flags int) error {
 		return EINVAL
 	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
-		if flags &^ (O_CLOEXEC | O_NONBLOCK) != 0 {
+		if flags&^(O_CLOEXEC|O_NONBLOCK) != 0 {
 			return EINVAL
 		}
 		r0, r1, e1 := cosmo.RawSyscallDarwin(darwinSYS_PIPE, 0, 0, 0, 0, 0, 0)
@@ -1187,8 +1220,6 @@ func unameDarwin(buf *Utsname) error {
 //
 //go:linkname runtimeUnameDarwin runtime.runtimeUnameDarwin
 func runtimeUnameDarwin(buf *byte) int32
-
-
 
 //sys	Write(fd int, p []byte) (n int, err error)
 //sys	munmap(addr uintptr, length uintptr) (err error)
