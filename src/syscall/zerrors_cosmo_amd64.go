@@ -171,6 +171,7 @@ const (
 	SO_TYPE       = 0x3
 
 	MSG_CMSG_CLOEXEC = 0x40000000
+	MSG_DONTWAIT     = 0x40
 	MSG_OOB          = 0x1
 
 	NETLINK_ROUTE = 0x0
