@@ -406,7 +406,13 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			// inotify emulation requires heap allocation and goroutines,
 			// so redirect to non-nosplit handler.
 			return handleInotifySyscall(trap, a1, a2, a3)
-		case SYS_READ, SYS_WRITE, SYS_CLOSE:
+		case SYS_READ, SYS_WRITE:
+			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
+			return
+		case SYS_CLOSE:
+			if inotifyCloseCheck(int(a1)) {
+				return inotifyCloseFD(int(a1))
+			}
 			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
 			return
 		case SYS_OPENAT:
