@@ -87,6 +87,8 @@ func testHostFSChain() {
 		return
 	}
 	checkf("HostFS/fstat-size0", st.Size == 0, "got size %d want 0", st.Size)
+	checkf("HostFS/fstat-mode", st.Mode&0777 == 0644, "got mode %04o want 0644", st.Mode&0777)
+	checkf("HostFS/fstat-nlink", st.Nlink >= 1, "got nlink %d want >=1", st.Nlink)
 
 	var sfs syscall.Statfs_t
 	if err := syscall.Fstatfs(fd, &sfs); err != nil {

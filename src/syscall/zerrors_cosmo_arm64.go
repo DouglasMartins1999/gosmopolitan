@@ -251,6 +251,66 @@ const (
 
 	W_OK = 0x2
 	X_OK = 0x1
+
+	// inotify event masks (Linux values).
+	IN_ACCESS        = 0x1
+	IN_MODIFY        = 0x2
+	IN_ATTRIB        = 0x4
+	IN_CLOSE_WRITE   = 0x8
+	IN_CLOSE_NOWRITE = 0x10
+	IN_OPEN          = 0x20
+	IN_MOVED_FROM    = 0x40
+	IN_MOVED_TO      = 0x80
+	IN_CREATE        = 0x100
+	IN_DELETE         = 0x200
+	IN_DELETE_SELF    = 0x400
+	IN_MOVE_SELF     = 0x800
+	IN_CLOSE         = IN_CLOSE_WRITE | IN_CLOSE_NOWRITE
+	IN_MOVE          = IN_MOVED_FROM | IN_MOVED_TO
+	IN_ALL_EVENTS    = 0xfff
+
+	IN_UNMOUNT     = 0x2000
+	IN_Q_OVERFLOW  = 0x4000
+	IN_IGNORED     = 0x8000
+	IN_ONLYDIR     = 0x1000000
+	IN_DONT_FOLLOW = 0x2000000
+	IN_EXCL_UNLINK = 0x4000000
+	IN_MASK_CREATE = 0x10000000
+	IN_MASK_ADD    = 0x20000000
+	IN_ISDIR       = 0x40000000
+	IN_ONESHOT     = 0x80000000
+
+	// inotify_init1 flags.
+	IN_CLOEXEC = 0x80000 // O_CLOEXEC
+	IN_NONBLOCK = 0x800  // O_NONBLOCK
+
+	// SizeofInotifyEvent is the size of the Linux inotify_event struct.
+	SizeofInotifyEvent = 16
+
+	// kqueue constants for Darwin host.
+	NOTE_DELETE   = 0x1
+	NOTE_WRITE    = 0x2
+	NOTE_EXTEND   = 0x4
+	NOTE_ATTRIB   = 0x8
+	NOTE_LINK     = 0x10
+	NOTE_RENAME   = 0x20
+	NOTE_REVOKE   = 0x40
+	NOTE_FUNLOCK  = 0x100
+	NOTE_SECONDS  = 0x1
+	NOTE_USECONDS = 0x2
+	NOTE_NSECONDS = 0x4
+
+	EVFILT_VNODE  = -1
+	EV_ADD        = 0x1
+	EV_DELETE     = 0x2
+	EV_ENABLE     = 0x4
+	EV_DISABLE    = 0x8
+	EV_ONESHOT    = 0x10
+	EV_CLEAR      = 0x20
+	EV_DISPATCH   = 0x80
+	EV_RECEIPT    = 0x40
+	EV_ERROR      = 0x1000
+	EV_EOF        = 0x8000
 )
 
 // Errors

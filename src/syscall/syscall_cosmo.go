@@ -140,6 +140,25 @@ const (
 	darwinTCP_KEEPCNT         = 0x102
 )
 
+type linuxStatT struct {
+	Dev     uint64 // offset 0
+	Ino     uint64 // offset 8
+	Mode    uint32 // offset 16
+	Nlink   uint32 // offset 20
+	Uid     uint32 // offset 24
+	Gid     uint32 // offset 28
+	Rdev    uint64 // offset 32
+	Pad1    uint64 // offset 40
+	Size    int64  // offset 48
+	Blksize int32  // offset 56
+	Pad2    int32  // offset 60
+	Blocks  int64  // offset 64
+	Atim    Timespec
+	Mtim    Timespec
+	Ctim    Timespec
+	_       [2]int32 // glibc_reserved
+}
+
 func CosmoDarwinHost() bool {
 	return cosmoRefreshHostState()&cosmo.HOSTXNU != 0
 }
@@ -383,6 +402,10 @@ func RawSyscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
 		switch trap {
+		case SYS_INOTIFY_INIT1, SYS_INOTIFY_ADD_WATCH, SYS_INOTIFY_RM_WATCH:
+			// inotify emulation requires heap allocation and goroutines,
+			// so redirect to non-nosplit handler.
+			return handleInotifySyscall(trap, a1, a2, a3)
 		case SYS_READ, SYS_WRITE, SYS_CLOSE:
 			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
 			return
@@ -477,7 +500,7 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			err = Errno(darwinErrnoToCosmo(Errno(errno)))
 			return
 		case SYS_NEWFSTATAT:
-			if err = darwinRawFstatat(int(a1), (*byte)(unsafe.Pointer(a2)), (*Stat_t)(unsafe.Pointer(a3)), int(a4)); err != 0 {
+			if err = darwinRawFstatatToLinux(int(a1), (*byte)(unsafe.Pointer(a2)), (*linuxStatT)(unsafe.Pointer(a3)), int(a4)); err != 0 {
 				return
 			}
 			r1 = 0
@@ -485,7 +508,7 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			err = 0
 			return
 		case SYS_FSTAT:
-			if err = darwinRawFstat(int(a1), (*Stat_t)(unsafe.Pointer(a2))); err != 0 {
+			if err = darwinRawFstatToLinux(int(a1), (*linuxStatT)(unsafe.Pointer(a2))); err != 0 {
 				return
 			}
 			r1 = 0
@@ -591,8 +614,13 @@ func darwinGetcwd(buf, size uintptr) (r1, r2 uintptr, err Errno) {
 //go:nosplit
 //go:linkname Syscall
 func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
-	if _cosmo_hostOS&cosmo.HOSTXNU != 0 && trap == SYS_GETCWD {
-		return darwinGetcwd(a1, a2)
+	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
+		switch trap {
+		case SYS_GETCWD:
+			return darwinGetcwd(a1, a2)
+		case SYS_INOTIFY_INIT1, SYS_INOTIFY_ADD_WATCH, SYS_INOTIFY_RM_WATCH:
+			return handleInotifySyscall(trap, a1, a2, a3)
+		}
 	}
 	runtime_entersyscall()
 	r1, r2, err = RawSyscall6(trap, a1, a2, a3, 0, 0, 0)
@@ -604,8 +632,13 @@ func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 //go:nosplit
 //go:linkname Syscall6
 func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
-	if _cosmo_hostOS&cosmo.HOSTXNU != 0 && trap == SYS_GETCWD {
-		return darwinGetcwd(a1, a2)
+	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
+		switch trap {
+		case SYS_GETCWD:
+			return darwinGetcwd(a1, a2)
+		case SYS_INOTIFY_INIT1, SYS_INOTIFY_ADD_WATCH, SYS_INOTIFY_RM_WATCH:
+			return handleInotifySyscall(trap, a1, a2, a3)
+		}
 	}
 	runtime_entersyscall()
 	r1, r2, err = RawSyscall6(trap, a1, a2, a3, a4, a5, a6)

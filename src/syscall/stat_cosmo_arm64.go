@@ -95,6 +95,70 @@ func darwinRawFstat(fd int, stat *Stat_t) Errno {
 	return 0
 }
 
+// darwinRawFstatToLinux writes a raw Linux arm64 struct stat directly to the
+// caller's buffer, bypassing the intermediate Go Stat_t layout. This is used
+// by RawSyscall6 when handling SYS_FSTAT for raw syscall consumers like
+// modernc.org/libc that expect the Linux kernel stat layout.
+//
+//go:nosplit
+func darwinRawFstatToLinux(fd int, out *linuxStatT) Errno {
+	var raw darwinStatT
+	if e := darwinFstat(fd, (*byte)(unsafe.Pointer(&raw))); e != 0 {
+		return Errno(darwinErrnoToCosmo(Errno(e)))
+	}
+	out.Dev = uint64(raw.Dev)
+	out.Ino = raw.Ino
+	out.Mode = uint32(raw.Mode)
+	out.Nlink = uint32(raw.Nlink)
+	out.Uid = raw.Uid
+	out.Gid = raw.Gid
+	out.Rdev = uint64(raw.Rdev)
+	out.Pad1 = 0
+	out.Size = raw.Size
+	out.Blksize = int32(raw.Blksize)
+	out.Pad2 = 0
+	out.Blocks = raw.Blocks
+	out.Atim = raw.Atimespec
+	out.Mtim = raw.Mtimespec
+	out.Ctim = raw.Ctimespec
+	return 0
+}
+
+// darwinRawFstatatToLinux writes a raw Linux arm64 struct stat directly to the
+// caller's buffer. See darwinRawFstatToLinux for rationale.
+//
+//go:nosplit
+func darwinRawFstatatToLinux(dirfd int, path *byte, out *linuxStatT, flags int) Errno {
+	dirfd = darwinAtDirfd(dirfd)
+	switch flags {
+	case 0:
+	case _AT_SYMLINK_NOFOLLOW:
+		flags = darwinAT_SYMLINK_NOFOLLOW
+	default:
+		return EINVAL
+	}
+	var raw darwinStatT
+	if e := darwinFstatat(dirfd, path, (*byte)(unsafe.Pointer(&raw)), flags); e != 0 {
+		return Errno(darwinErrnoToCosmo(Errno(e)))
+	}
+	out.Dev = uint64(raw.Dev)
+	out.Ino = raw.Ino
+	out.Mode = uint32(raw.Mode)
+	out.Nlink = uint32(raw.Nlink)
+	out.Uid = raw.Uid
+	out.Gid = raw.Gid
+	out.Rdev = uint64(raw.Rdev)
+	out.Pad1 = 0
+	out.Size = raw.Size
+	out.Blksize = int32(raw.Blksize)
+	out.Pad2 = 0
+	out.Blocks = raw.Blocks
+	out.Atim = raw.Atimespec
+	out.Mtim = raw.Mtimespec
+	out.Ctim = raw.Ctimespec
+	return 0
+}
+
 func fstatat(dirfd int, path *byte, stat *Stat_t, flags int) (err error) {
 	if CosmoDarwinHost() {
 		dirfd = darwinAtDirfd(dirfd)
