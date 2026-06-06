@@ -1325,13 +1325,14 @@ TEXT runtime·dispatch_walltime(SB),NOSPLIT|NOFRAME,$0-16
 	MOVD	R0, ret+8(FP)
 	RET
 
-TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$16-16
+TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$24-16
 	MOVD	R30, 0(RSP)
 	MOVW	$4, R0
 	MOVD	R0, 8(RSP)		// size_t nout = sizeof(int32)
+	MOVW	$0, 16(RSP)		// int32 out = 0
 	MOVD	name+0(FP), R0
-	ADD	$12, RSP, R1		// &out local
-	ADD	$8, RSP, R2		// &nout local
+	ADD	$16, RSP, R1		// &out (4 bytes, at 16)
+	ADD	$8, RSP, R2		// &nout (8 bytes, at 8)
 	MOVD	$0, R3
 	MOVD	$0, R4
 	MOVD	runtime·libc___syslib(SB), R12
@@ -1339,7 +1340,7 @@ TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$16-16
 	BL	(R11)
 	MOVD	0(RSP), R30
 	MOVW	R0, ret+8(FP)
-	MOVW	12(RSP), R1
+	MOVW	16(RSP), R1
 	MOVW	R1, out+12(FP)
 	RET
 

@@ -14,6 +14,7 @@ package syscall
 import (
 	"internal/byteorder"
 	"internal/runtime/syscall/cosmo"
+	"sync"
 	"unsafe"
 )
 
@@ -48,6 +49,40 @@ func cosmoRefreshHostState() uint32 {
 		_darwinTableAddr = cosmo.DarwinSyscallTableAddr()
 	}
 	return _cosmo_hostOS
+}
+
+type darwinHostMapping struct {
+	length uintptr
+	prot   int
+	flags  int
+	fd     int
+	offset int64
+}
+
+var darwinHostMappings = struct {
+	sync.Mutex
+	byAddr map[uintptr]darwinHostMapping
+}{
+	byAddr: make(map[uintptr]darwinHostMapping),
+}
+
+func darwinRegisterHostMapping(addr uintptr, meta darwinHostMapping) {
+	darwinHostMappings.Lock()
+	darwinHostMappings.byAddr[addr] = meta
+	darwinHostMappings.Unlock()
+}
+
+func darwinUnregisterHostMapping(addr uintptr) {
+	darwinHostMappings.Lock()
+	delete(darwinHostMappings.byAddr, addr)
+	darwinHostMappings.Unlock()
+}
+
+func darwinLookupHostMapping(addr uintptr) (darwinHostMapping, bool) {
+	darwinHostMappings.Lock()
+	meta, ok := darwinHostMappings.byAddr[addr]
+	darwinHostMappings.Unlock()
+	return meta, ok
 }
 
 const (
@@ -86,6 +121,7 @@ const (
 	darwinSYS_SENDFILE         = 337
 	darwinSYS_GETDIRENTRIES64  = 344
 	darwinSYS_MMAP             = 197
+	darwinSYS_MSYNC            = 65
 	darwinSYS_MUNMAP           = 73
 	darwinSYS_KILL             = 37
 	darwinSYS_SELECT           = 93
@@ -393,6 +429,82 @@ func darwinLinkatFlags(flags int) (int, Errno) {
 	return out, 0
 }
 
+func darwinMmapHostCall(addr, length uintptr, prot int, flags int, fd int, offset int64) (uintptr, Errno) {
+	darwinFlags, ferr := darwinMmapFlags(flags)
+	if ferr != 0 {
+		return 0, ferr
+	}
+	r0, _, errno := cosmo.RawSyscallDarwin(
+		darwinSYS_MMAP,
+		addr,
+		length,
+		uintptr(prot),
+		uintptr(darwinFlags),
+		uintptr(fd),
+		uintptr(offset),
+	)
+	if errno != 0 {
+		return 0, Errno(darwinErrnoToCosmo(Errno(errno)))
+	}
+	return r0, 0
+}
+
+func darwinMmapHostRegister(addr, length uintptr, prot int, flags int, fd int, offset int64) (uintptr, Errno) {
+	r0, err := darwinMmapHostCall(addr, length, prot, flags, fd, offset)
+	if err != 0 {
+		return 0, err
+	}
+	darwinRegisterHostMapping(r0, darwinHostMapping{
+		length: length,
+		prot:   prot,
+		flags:  flags,
+		fd:     fd,
+		offset: offset,
+	})
+	return r0, 0
+}
+
+func darwinMunmapHost(addr, length uintptr) Errno {
+	_, _, errno := cosmo.RawSyscallDarwin(darwinSYS_MUNMAP, addr, length, 0, 0, 0, 0)
+	if errno != 0 {
+		return Errno(darwinErrnoToCosmo(Errno(errno)))
+	}
+	darwinUnregisterHostMapping(addr)
+	return 0
+}
+
+func darwinMremapHost(oldAddr, oldLength, newLength uintptr, flags int, newAddr uintptr) (uintptr, Errno) {
+	if flags&0x2 != 0 {
+		return 0, EINVAL
+	}
+	meta, ok := darwinLookupHostMapping(oldAddr)
+	if !ok || oldLength == 0 || meta.length != oldLength {
+		return 0, EINVAL
+	}
+	if newAddr != 0 {
+		return 0, ENOSYS
+	}
+	newMap, err := darwinMmapHostRegister(0, newLength, meta.prot, meta.flags, meta.fd, meta.offset)
+	if err != 0 {
+		return 0, err
+	}
+	shouldCopy := meta.fd < 0 || meta.flags&MAP_ANON != 0 || meta.flags&MAP_PRIVATE != 0
+	if shouldCopy {
+		oldData := unsafe.Slice((*byte)(unsafe.Pointer(oldAddr)), oldLength)
+		newData := unsafe.Slice((*byte)(unsafe.Pointer(newMap)), newLength)
+		copyLen := len(oldData)
+		if len(newData) < copyLen {
+			copyLen = len(newData)
+		}
+		copy(newData[:copyLen], oldData[:copyLen])
+	}
+	if err := darwinMunmapHost(oldAddr, oldLength); err != 0 {
+		darwinMunmapHost(newMap, newLength)
+		return 0, err
+	}
+	return newMap, 0
+}
+
 //go:uintptrkeepalive
 //go:nosplit
 //go:norace
@@ -472,6 +584,24 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			)
 			err = Errno(darwinErrnoToCosmo(Errno(errno)))
 			return
+		case SYS_MUNMAP:
+			var errno uintptr
+			r1, r2, errno = cosmo.RawSyscallDarwin(darwinSYS_MUNMAP, a1, a2, 0, 0, 0, 0)
+			err = Errno(darwinErrnoToCosmo(Errno(errno)))
+			return
+		case SYS_MSYNC:
+			var errno uintptr
+			r1, r2, errno = cosmo.RawSyscallDarwin(
+				darwinSYS_MSYNC,
+				a1,
+				a2,
+				a3,
+				0,
+				0,
+				0,
+			)
+			err = Errno(darwinErrnoToCosmo(Errno(errno)))
+			return
 		case SYS_FCNTL:
 			darwinCmd := darwinFcntlCmd(int(a2))
 			darwinArg := a3
@@ -543,6 +673,24 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			err = 0
 			return
 		case SYS_FSTATFS:
+			st := (*Statfs_t)(unsafe.Pointer(a2))
+			*st = Statfs_t{
+				Bsize:   4096,
+				Frsize:  4096,
+				Namelen: 255,
+			}
+			r1 = 0
+			r2 = 0
+			err = 0
+			return
+		case SYS_STATFS:
+			_, _, errno := cosmo.RawSyscallDarwin(darwinSYS_ACCESS, a1, 0, 0, 0, 0, 0)
+			if errno != 0 {
+				err = Errno(darwinErrnoToCosmo(Errno(errno)))
+				r1 = ^uintptr(0)
+				r2 = 0
+				return
+			}
 			st := (*Statfs_t)(unsafe.Pointer(a2))
 			*st = Statfs_t{
 				Bsize:   4096,
@@ -654,6 +802,9 @@ func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 			return handleEpollSyscall(trap, a1, 0, 0, 0, 0, 0)
 		case SYS_EPOLL_CTL:
 			return handleEpollSyscall(trap, a1, a2, a3, 0, 0, 0)
+		case SYS_MUNMAP:
+			err = darwinMunmapHost(a1, a2)
+			return
 		}
 	}
 	runtime_entersyscall()
@@ -677,6 +828,15 @@ func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) 
 			return handleInotifySyscall(trap, a1, a2, a3)
 		case SYS_EPOLL_CREATE1, SYS_EPOLL_CTL:
 			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
+		case SYS_MMAP:
+			r1, err = darwinMmapHostRegister(a1, a2, int(a3), int(a4), int(a5), int64(a6))
+			return
+		case SYS_MREMAP:
+			r1, err = darwinMremapHost(a1, a2, a3, int(a4), a5)
+			return
+		case SYS_MUNMAP:
+			err = darwinMunmapHost(a1, a2)
+			return
 		}
 	}
 	runtime_entersyscall()
@@ -1249,21 +1409,9 @@ var mapper = &mmapper{
 
 func mmapHostAware(addr uintptr, length uintptr, prot int, flags int, fd int, offset int64) (uintptr, error) {
 	if CosmoDarwinHost() {
-		darwinFlags, ferr := darwinMmapFlags(flags)
-		if ferr != 0 {
-			return 0, ferr
-		}
-		r0, _, e1 := cosmo.RawSyscallDarwin(
-			darwinSYS_MMAP,
-			addr,
-			length,
-			uintptr(prot),
-			uintptr(darwinFlags),
-			uintptr(fd),
-			uintptr(offset),
-		)
-		if e1 != 0 {
-			return 0, errnoErr(Errno(e1))
+		r0, err := darwinMmapHostRegister(addr, length, prot, flags, fd, offset)
+		if err != 0 {
+			return 0, errnoErr(err)
 		}
 		return uintptr(r0), nil
 	}
@@ -1272,9 +1420,9 @@ func mmapHostAware(addr uintptr, length uintptr, prot int, flags int, fd int, of
 
 func munmapHostAware(addr uintptr, length uintptr) error {
 	if CosmoDarwinHost() {
-		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_MUNMAP, addr, length, 0, 0, 0, 0)
-		if e1 != 0 {
-			return errnoErr(Errno(e1))
+		err := darwinMunmapHost(addr, length)
+		if err != 0 {
+			return errnoErr(err)
 		}
 		return nil
 	}

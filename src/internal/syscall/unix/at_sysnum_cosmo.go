@@ -21,7 +21,7 @@ const (
 )
 
 const (
-	AT_EACCESS          = 0x200
+	AT_EACCESS          = 0x20
 	AT_FDCWD            = -0x64
 	AT_REMOVEDIR        = 0x200
 	AT_SYMLINK_NOFOLLOW = 0x100
