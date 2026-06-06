@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 )
 
@@ -89,7 +90,13 @@ func testSelfExecDir() {
 	cmd.Dir = os.TempDir()
 	out, err := cmd.Output()
 	check("selfExec.Dir", err)
-	if string(bytes.TrimSpace(out)) != os.TempDir() {
+	got := string(bytes.TrimSpace(out))
+	ok, err := sameDir(got, os.TempDir())
+	if err != nil {
+		check("selfExec.DirOutputEval", err)
+		return
+	}
+	if !ok {
 		check("selfExec.DirOutput", fmt.Errorf("got %q want %q", out, os.TempDir()))
 		return
 	}
@@ -121,4 +128,16 @@ func mustExecutable() string {
 		panic(err)
 	}
 	return exe
+}
+
+func sameDir(a, b string) (bool, error) {
+	aEval, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		return false, fmt.Errorf("eval %q: %w", a, err)
+	}
+	bEval, err := filepath.EvalSymlinks(b)
+	if err != nil {
+		return false, fmt.Errorf("eval %q: %w", b, err)
+	}
+	return filepath.Clean(aEval) == filepath.Clean(bEval), nil
 }

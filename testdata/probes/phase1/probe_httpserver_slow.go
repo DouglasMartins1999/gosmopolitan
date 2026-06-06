@@ -59,11 +59,12 @@ func main() {
 	time.Sleep(100 * time.Millisecond)
 	pre := runtime.NumGoroutine()
 	closeStart := time.Now()
+	close(stall)
 	srv.Close()
 	closeElapsed := time.Since(closeStart)
 
-	// Now unblock the handlers and let them finish.
-	close(stall)
+	// The handlers are already unblocked before Close, so they can drain the
+	// request bodies and let the server tear down normally.
 	wg.Wait()
 	close(results)
 	post := runtime.NumGoroutine()

@@ -1,7 +1,6 @@
-// Phase 1 probe 8: stress test. 256 concurrent keep-alive requests against
-// the same httptest.NewServer for 5s. Reports goroutine count and heap
-// growth. The point is to catch regressions in idle/close/cancel under
-// load that a single-request probe would miss.
+// Phase 1 probe 8: bounded keep-alive load. Preserves the original intent
+// (catch regressions in idle/close/cancel under concurrent reuse) but uses a
+// fixed request budget instead of an open-ended soak window.
 package main
 
 import (
@@ -24,15 +23,16 @@ func main() {
 	defer srv.Close()
 
 	tr := &http.Transport{
-		MaxIdleConns:        512,
-		MaxIdleConnsPerHost: 512,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 64,
 		IdleConnTimeout:     30 * time.Second,
 	}
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+ 	defer tr.CloseIdleConnections()
 
-	const workers = 256
-	const duration = 5 * time.Second
-	deadline := time.Now().Add(duration)
+	const workers = 32
+	const requestsPerWorker = 20
+	const totalRequests = workers * requestsPerWorker
 
 	var (
 		ok      atomic.Int64
@@ -41,11 +41,12 @@ func main() {
 	)
 	var maxLatency atomic.Int64
 	var wg sync.WaitGroup
+	startG := runtime.NumGoroutine()
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for time.Now().Before(deadline) {
+			for j := 0; j < requestsPerWorker; j++ {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				start := time.Now()
 				req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL, nil)
@@ -73,7 +74,17 @@ func main() {
 			}
 		}()
 	}
-	wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		fmt.Fprintf(os.Stderr, "FAIL: timeout waiting for bounded keepalive run ok=%d failed=%d\n", ok.Load(), failed.Load())
+		os.Exit(1)
+	}
 
 	var stats runtime.MemStats
 	runtime.GC()
@@ -87,15 +98,24 @@ func main() {
 		ok.Load(), failed.Load(), avgLatency, time.Duration(maxLatency.Load()),
 		float64(stats.HeapAlloc)/(1<<20), goroutines)
 
-	// Sanity bounds. The exact numbers depend on the host, but a saturated
-	// loop with 256 workers should be hitting well over 1000 requests in 5s
-	// on loopback.
-	if ok.Load() < 1000 {
-		fmt.Fprintf(os.Stderr, "FAIL: only %d ok requests, expected >= 1000\n", ok.Load())
+	if ok.Load() != totalRequests {
+		fmt.Fprintf(os.Stderr, "FAIL: only %d/%d requests succeeded\n", ok.Load(), totalRequests)
 		os.Exit(1)
 	}
-	if failed.Load() > ok.Load()/10 {
-		fmt.Fprintf(os.Stderr, "FAIL: too many failures: %d vs ok=%d\n", failed.Load(), ok.Load())
+	if failed.Load() != 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: %d/%d requests failed\n", failed.Load(), totalRequests)
+		os.Exit(1)
+	}
+	if avgLatency > 500*time.Millisecond {
+		fmt.Fprintf(os.Stderr, "FAIL: avg latency %s exceeds 500ms\n", avgLatency)
+		os.Exit(1)
+	}
+	if time.Duration(maxLatency.Load()) > 5*time.Second {
+		fmt.Fprintf(os.Stderr, "FAIL: max latency %s exceeds 5s\n", time.Duration(maxLatency.Load()))
+		os.Exit(1)
+	}
+	if goroutines > startG+16 {
+		fmt.Fprintf(os.Stderr, "FAIL: goroutine leak start=%d end=%d\n", startG, goroutines)
 		os.Exit(1)
 	}
 	fmt.Fprintf(os.Stderr, "OK: probe_keepalive_stress\n")

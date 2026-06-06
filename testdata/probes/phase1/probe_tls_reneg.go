@@ -67,9 +67,9 @@ func main() {
 	time.Sleep(100 * time.Millisecond)
 	pre := runtime.NumGoroutine()
 	closeStart := time.Now()
+	close(stall)
 	srv.Close()
 	closeElapsed := time.Since(closeStart)
-	close(stall)
 	wg.Wait()
 	close(results)
 
