@@ -114,6 +114,7 @@ const (
 	O_WRONLY    = 0x1
 
 	MAP_ANON    = 0x20
+	MADV_RANDOM = 0x1
 	MAP_PRIVATE = 0x2
 	MAP_SHARED  = 0x1
 
