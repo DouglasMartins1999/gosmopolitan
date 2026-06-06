@@ -10,12 +10,12 @@
 package syscall
 
 const (
-	AF_INET      = 0x2
-	AF_INET6     = 0xa
-	AF_LOCAL     = 0x1
-	AF_NETLINK   = 0x10
-	AF_UNIX      = 0x1
-	AF_UNSPEC    = 0x0
+	AF_INET    = 0x2
+	AF_INET6   = 0xa
+	AF_LOCAL   = 0x1
+	AF_NETLINK = 0x10
+	AF_UNIX    = 0x1
+	AF_UNSPEC  = 0x0
 
 	DT_BLK     = 0x6
 	DT_CHR     = 0x2
@@ -92,7 +92,7 @@ const (
 	IP_MULTICAST_IF   = 0x20
 	IP_MULTICAST_LOOP = 0x22
 	IP_TOS            = 0x1
-	IP_TTL = 0x2
+	IP_TTL            = 0x2
 
 	O_ACCMODE   = 0x3
 	O_APPEND    = 0x400
@@ -265,8 +265,8 @@ const (
 	IN_MOVED_FROM    = 0x40
 	IN_MOVED_TO      = 0x80
 	IN_CREATE        = 0x100
-	IN_DELETE         = 0x200
-	IN_DELETE_SELF    = 0x400
+	IN_DELETE        = 0x200
+	IN_DELETE_SELF   = 0x400
 	IN_MOVE_SELF     = 0x800
 	IN_CLOSE         = IN_CLOSE_WRITE | IN_CLOSE_NOWRITE
 	IN_MOVE          = IN_MOVED_FROM | IN_MOVED_TO
@@ -284,8 +284,8 @@ const (
 	IN_ONESHOT     = 0x80000000
 
 	// inotify_init1 flags.
-	IN_CLOEXEC = 0x80000 // O_CLOEXEC
-	IN_NONBLOCK = 0x800  // O_NONBLOCK
+	IN_CLOEXEC  = 0x80000 // O_CLOEXEC
+	IN_NONBLOCK = 0x800   // O_NONBLOCK
 
 	// SizeofInotifyEvent is the size of the Linux inotify_event struct.
 	SizeofInotifyEvent = 16
@@ -303,17 +303,443 @@ const (
 	NOTE_USECONDS = 0x2
 	NOTE_NSECONDS = 0x4
 
-	EVFILT_VNODE  = -1
-	EV_ADD        = 0x1
-	EV_DELETE     = 0x2
-	EV_ENABLE     = 0x4
-	EV_DISABLE    = 0x8
-	EV_ONESHOT    = 0x10
-	EV_CLEAR      = 0x20
-	EV_DISPATCH   = 0x80
-	EV_RECEIPT    = 0x40
-	EV_ERROR      = 0x1000
-	EV_EOF        = 0x8000
+	EVFILT_VNODE = -1
+	EV_ADD       = 0x1
+	EV_DELETE    = 0x2
+	EV_ENABLE    = 0x4
+	EV_DISABLE   = 0x8
+	EV_ONESHOT   = 0x10
+	EV_CLEAR     = 0x20
+	EV_DISPATCH  = 0x80
+	EV_RECEIPT   = 0x40
+	EV_ERROR     = 0x1000
+	EV_EOF       = 0x8000
+
+	// Additional POSIX, network and Linux-like constants.
+	// Triaged subset inherited from zerrors_linux_arm64.go.
+
+	// AF_*
+	AF_BRIDGE  = 0x7
+	AF_FILE    = 0x1
+	AF_KEY     = 0xf
+	AF_NETBEUI = 0xd
+	AF_NETROM  = 0x6
+	AF_PACKET  = 0x11
+	AF_ROUTE   = 0x10
+
+	// F_*
+	F_EXLCK      = 0x4
+	F_GETLEASE   = 0x401
+	F_GETLK64    = 0x5
+	F_GETOWN_EX  = 0x10
+	F_GETPIPE_SZ = 0x408
+	F_GETSIG     = 0xb
+	F_LOCK       = 0x1
+	F_NOTIFY     = 0x402
+	F_SETLEASE   = 0x400
+	F_SETLK64    = 0x6
+	F_SETLKW64   = 0x7
+	F_SETOWN_EX  = 0xf
+	F_SETSIG     = 0xa
+	F_SHLCK      = 0x8
+	F_TEST       = 0x3
+	F_TLOCK      = 0x2
+	F_ULOCK      = 0x0
+
+	// ICMPV6_*
+	ICMPV6_FILTER = 0x1
+
+	// IN_*
+	IN_CLASSA_HOST   = 0xffffff
+	IN_CLASSA_MAX    = 0x80
+	IN_CLASSA_NET    = 0xff000000
+	IN_CLASSA_NSHIFT = 0x18
+	IN_CLASSB_HOST   = 0xffff
+	IN_CLASSB_MAX    = 0x10000
+	IN_CLASSB_NET    = 0xffff0000
+	IN_CLASSB_NSHIFT = 0x10
+	IN_CLASSC_HOST   = 0xff
+	IN_CLASSC_NET    = 0xffffff00
+	IN_CLASSC_NSHIFT = 0x8
+	IN_LOOPBACKNET   = 0x7f
+
+	// IP_*
+	IP_ADD_SOURCE_MEMBERSHIP  = 0x27
+	IP_BLOCK_SOURCE           = 0x26
+	IP_DEFAULT_MULTICAST_LOOP = 0x1
+	IP_DEFAULT_MULTICAST_TTL  = 0x1
+	IP_DF                     = 0x4000
+	IP_DROP_MEMBERSHIP        = 0x24
+	IP_DROP_SOURCE_MEMBERSHIP = 0x28
+	IP_FREEBIND               = 0xf
+	IP_HDRINCL                = 0x3
+	IP_IPSEC_POLICY           = 0x10
+	IP_MAXPACKET              = 0xffff
+	IP_MAX_MEMBERSHIPS        = 0x14
+	IP_MF                     = 0x2000
+	IP_MINTTL                 = 0x15
+	IP_MSFILTER               = 0x29
+	IP_MSS                    = 0x240
+	IP_MTU                    = 0xe
+	IP_MTU_DISCOVER           = 0xa
+	IP_MULTICAST_ALL          = 0x31
+	IP_MULTICAST_TTL          = 0x21
+	IP_OFFMASK                = 0x1fff
+	IP_OPTIONS                = 0x4
+	IP_ORIGDSTADDR            = 0x14
+	IP_PASSSEC                = 0x12
+	IP_PKTINFO                = 0x8
+	IP_PKTOPTIONS             = 0x9
+	IP_PMTUDISC               = 0xa
+	IP_PMTUDISC_DO            = 0x2
+	IP_PMTUDISC_DONT          = 0x0
+	IP_PMTUDISC_PROBE         = 0x3
+	IP_PMTUDISC_WANT          = 0x1
+	IP_RECVERR                = 0xb
+	IP_RECVOPTS               = 0x6
+	IP_RECVORIGDSTADDR        = 0x14
+	IP_RECVRETOPTS            = 0x7
+	IP_RECVTOS                = 0xd
+	IP_RECVTTL                = 0xc
+	IP_RETOPTS                = 0x7
+	IP_RF                     = 0x8000
+	IP_ROUTER_ALERT           = 0x5
+	IP_TRANSPARENT            = 0x13
+	IP_UNBLOCK_SOURCE         = 0x25
+	IP_UNICAST_IF             = 0x32
+	IP_XFRM_POLICY            = 0x11
+
+	// IPPROTO_*
+	IPPROTO_AH       = 0x33
+	IPPROTO_BEETPH   = 0x5e
+	IPPROTO_COMP     = 0x6c
+	IPPROTO_DCCP     = 0x21
+	IPPROTO_DSTOPTS  = 0x3c
+	IPPROTO_EGP      = 0x8
+	IPPROTO_ENCAP    = 0x62
+	IPPROTO_ESP      = 0x32
+	IPPROTO_FRAGMENT = 0x2c
+	IPPROTO_GRE      = 0x2f
+	IPPROTO_HOPOPTS  = 0x0
+	IPPROTO_ICMPV6   = 0x3a
+	IPPROTO_IDP      = 0x16
+	IPPROTO_IGMP     = 0x2
+	IPPROTO_IPIP     = 0x4
+	IPPROTO_MH       = 0x87
+	IPPROTO_MTP      = 0x5c
+	IPPROTO_NONE     = 0x3b
+	IPPROTO_PIM      = 0x67
+	IPPROTO_PUP      = 0xc
+	IPPROTO_RAW      = 0xff
+	IPPROTO_ROUTING  = 0x2b
+	IPPROTO_RSVP     = 0x2e
+	IPPROTO_SCTP     = 0x84
+	IPPROTO_TP       = 0x1d
+	IPPROTO_UDPLITE  = 0x88
+
+	// IPV6_*
+	IPV6_2292DSTOPTS     = 0x4
+	IPV6_2292HOPLIMIT    = 0x8
+	IPV6_2292HOPOPTS     = 0x3
+	IPV6_2292PKTINFO     = 0x2
+	IPV6_2292PKTOPTIONS  = 0x6
+	IPV6_2292RTHDR       = 0x5
+	IPV6_ADDRFORM        = 0x1
+	IPV6_ADD_MEMBERSHIP  = 0x14
+	IPV6_AUTHHDR         = 0xa
+	IPV6_CHECKSUM        = 0x7
+	IPV6_DROP_MEMBERSHIP = 0x15
+	IPV6_DSTOPTS         = 0x3b
+	IPV6_HOPLIMIT        = 0x34
+	IPV6_HOPOPTS         = 0x36
+	IPV6_IPSEC_POLICY    = 0x22
+	IPV6_JOIN_ANYCAST    = 0x1b
+	IPV6_LEAVE_ANYCAST   = 0x1c
+	IPV6_LEAVE_GROUP     = 0x15
+	IPV6_MTU             = 0x18
+	IPV6_MTU_DISCOVER    = 0x17
+	IPV6_MULTICAST_HOPS  = 0x12
+	IPV6_NEXTHOP         = 0x9
+	IPV6_PKTINFO         = 0x32
+	IPV6_PMTUDISC_DO     = 0x2
+	IPV6_PMTUDISC_DONT   = 0x0
+	IPV6_PMTUDISC_PROBE  = 0x3
+	IPV6_PMTUDISC_WANT   = 0x1
+	IPV6_RECVDSTOPTS     = 0x3a
+	IPV6_RECVERR         = 0x19
+	IPV6_RECVHOPLIMIT    = 0x33
+	IPV6_RECVHOPOPTS     = 0x35
+	IPV6_RECVPKTINFO     = 0x31
+	IPV6_RECVRTHDR       = 0x38
+	IPV6_RECVTCLASS      = 0x42
+	IPV6_ROUTER_ALERT    = 0x16
+	IPV6_RTHDR           = 0x39
+	IPV6_RTHDRDSTOPTS    = 0x37
+	IPV6_RTHDR_LOOSE     = 0x0
+	IPV6_RTHDR_STRICT    = 0x1
+	IPV6_RTHDR_TYPE_0    = 0x0
+	IPV6_RXDSTOPTS       = 0x3b
+	IPV6_RXHOPOPTS       = 0x36
+	IPV6_TCLASS          = 0x43
+	IPV6_XFRM_POLICY     = 0x23
+
+	// MADV_*
+	MADV_DODUMP      = 0x11
+	MADV_DOFORK      = 0xb
+	MADV_DONTDUMP    = 0x10
+	MADV_DONTFORK    = 0xa
+	MADV_DONTNEED    = 0x4
+	MADV_HUGEPAGE    = 0xe
+	MADV_HWPOISON    = 0x64
+	MADV_MERGEABLE   = 0xc
+	MADV_NOHUGEPAGE  = 0xf
+	MADV_NORMAL      = 0x0
+	MADV_REMOVE      = 0x9
+	MADV_SEQUENTIAL  = 0x2
+	MADV_UNMERGEABLE = 0xd
+	MADV_WILLNEED    = 0x3
+
+	// MAP_*
+	MAP_ANONYMOUS  = 0x20
+	MAP_DENYWRITE  = 0x800
+	MAP_EXECUTABLE = 0x1000
+	MAP_FILE       = 0x0
+	MAP_FIXED      = 0x10
+	MAP_GROWSDOWN  = 0x100
+	MAP_HUGETLB    = 0x40000
+	MAP_HUGE_MASK  = 0x3f
+	MAP_HUGE_SHIFT = 0x1a
+	MAP_LOCKED     = 0x2000
+	MAP_NONBLOCK   = 0x10000
+	MAP_NORESERVE  = 0x4000
+	MAP_POPULATE   = 0x8000
+	MAP_STACK      = 0x20000
+	MAP_TYPE       = 0xf
+
+	// MCL_*
+	MCL_CURRENT = 0x1
+	MCL_FUTURE  = 0x2
+
+	// MSG_*
+	MSG_CONFIRM    = 0x800
+	MSG_CTRUNC     = 0x8
+	MSG_DONTROUTE  = 0x4
+	MSG_EOR        = 0x80
+	MSG_ERRQUEUE   = 0x2000
+	MSG_FASTOPEN   = 0x20000000
+	MSG_FIN        = 0x200
+	MSG_MORE       = 0x8000
+	MSG_NOSIGNAL   = 0x4000
+	MSG_PROXY      = 0x10
+	MSG_RST        = 0x1000
+	MSG_SYN        = 0x400
+	MSG_TRUNC      = 0x20
+	MSG_TRYHARD    = 0x4
+	MSG_WAITALL    = 0x100
+	MSG_WAITFORONE = 0x10000
+
+	// NAME_*
+	NAME_MAX = 0xff
+
+	// O_*
+	O_DIRECT  = 0x10000
+	O_FSYNC   = 0x101000
+	O_NOATIME = 0x40000
+	O_PATH    = 0x200000
+	O_RSYNC   = 0x101000
+	O_TMPFILE = 0x410000
+
+	// PRIO_*
+	PRIO_PGRP    = 0x1
+	PRIO_PROCESS = 0x0
+	PRIO_USER    = 0x2
+
+	// PROT_*
+	PROT_GROWSDOWN = 0x1000000
+	PROT_GROWSUP   = 0x2000000
+
+	// RT_*
+	RT_CLASS_DEFAULT = 0xfd
+	RT_CLASS_LOCAL   = 0xff
+	RT_CLASS_MAIN    = 0xfe
+	RT_CLASS_MAX     = 0xff
+	RT_CLASS_UNSPEC  = 0x0
+
+	// RTF_*
+	RTF_ADDRCLASSMASK = 0xf8000000
+	RTF_ADDRCONF      = 0x40000
+	RTF_ALLONLINK     = 0x20000
+	RTF_BROADCAST     = 0x10000000
+	RTF_CACHE         = 0x1000000
+	RTF_DEFAULT       = 0x10000
+	RTF_DYNAMIC       = 0x10
+	RTF_FLOW          = 0x2000000
+	RTF_GATEWAY       = 0x2
+	RTF_HOST          = 0x4
+	RTF_INTERFACE     = 0x40000000
+	RTF_IRTT          = 0x100
+	RTF_LINKRT        = 0x100000
+	RTF_LOCAL         = 0x80000000
+	RTF_MODIFIED      = 0x20
+	RTF_MSS           = 0x40
+	RTF_MTU           = 0x40
+	RTF_MULTICAST     = 0x20000000
+	RTF_NAT           = 0x8000000
+	RTF_NOFORWARD     = 0x1000
+	RTF_NONEXTHOP     = 0x200000
+	RTF_NOPMTUDISC    = 0x4000
+	RTF_POLICY        = 0x4000000
+	RTF_REINSTATE     = 0x8
+	RTF_REJECT        = 0x200
+	RTF_STATIC        = 0x400
+	RTF_THROW         = 0x2000
+	RTF_UP            = 0x1
+	RTF_WINDOW        = 0x80
+	RTF_XRESOLVE      = 0x800
+
+	// RUSAGE_*
+	RUSAGE_CHILDREN = -0x1
+	RUSAGE_THREAD   = 0x1
+
+	// SCM_*
+	SCM_TIMESTAMP    = 0x1d
+	SCM_TIMESTAMPING = 0x25
+	SCM_TIMESTAMPNS  = 0x23
+	SCM_WIFI_STATUS  = 0x29
+
+	// SIOCADDDLCI_*
+	SIOCADDDLCI = 0x8980
+
+	// SIOCADDMULTI_*
+	SIOCADDMULTI = 0x8931
+
+	// SIOCADDRT_*
+	SIOCADDRT = 0x890b
+
+	// SIOCATMARK_*
+	SIOCATMARK = 0x8905
+
+	// SIOCDARP_*
+	SIOCDARP = 0x8953
+
+	// SIOCDELDLCI_*
+	SIOCDELDLCI = 0x8981
+
+	// SIOCDELMULTI_*
+	SIOCDELMULTI = 0x8932
+
+	// SIOCDELRT_*
+	SIOCDELRT = 0x890c
+
+	// SIOCDEVPRIVATE_*
+	SIOCDEVPRIVATE = 0x89f0
+
+	// SIOCDIFADDR_*
+	SIOCDIFADDR = 0x8936
+
+	// SIOCDRARP_*
+	SIOCDRARP = 0x8960
+
+	// SIOCGARP_*
+	SIOCGARP = 0x8954
+
+	// SIOCGPGRP_*
+	SIOCGPGRP = 0x8904
+
+	// SIOCGRARP_*
+	SIOCGRARP = 0x8961
+
+	// SIOCGSTAMP_*
+	SIOCGSTAMP = 0x8906
+
+	// SIOCGSTAMPNS_*
+	SIOCGSTAMPNS = 0x8907
+
+	// SIOCPROTOPRIVATE_*
+	SIOCPROTOPRIVATE = 0x89e0
+
+	// SIOCRTMSG_*
+	SIOCRTMSG = 0x890d
+
+	// SIOCSARP_*
+	SIOCSARP = 0x8955
+
+	// SIOCSPGRP_*
+	SIOCSPGRP = 0x8902
+
+	// SIOCSRARP_*
+	SIOCSRARP = 0x8962
+
+	// SO_*
+	SO_ATTACH_FILTER                 = 0x1a
+	SO_BINDTODEVICE                  = 0x19
+	SO_BSDCOMPAT                     = 0xe
+	SO_BUSY_POLL                     = 0x2e
+	SO_DETACH_FILTER                 = 0x1b
+	SO_DOMAIN                        = 0x27
+	SO_GET_FILTER                    = 0x1a
+	SO_LOCK_FILTER                   = 0x2c
+	SO_MARK                          = 0x24
+	SO_MAX_PACING_RATE               = 0x2f
+	SO_NOFCS                         = 0x2b
+	SO_NO_CHECK                      = 0xb
+	SO_PASSCRED                      = 0x10
+	SO_PASSSEC                       = 0x22
+	SO_PEEK_OFF                      = 0x2a
+	SO_PEERCRED                      = 0x11
+	SO_PEERNAME                      = 0x1c
+	SO_PEERSEC                       = 0x1f
+	SO_PRIORITY                      = 0xc
+	SO_PROTOCOL                      = 0x26
+	SO_RCVBUFFORCE                   = 0x21
+	SO_RXQ_OVFL                      = 0x28
+	SO_SECURITY_AUTHENTICATION       = 0x16
+	SO_SECURITY_ENCRYPTION_NETWORK   = 0x18
+	SO_SECURITY_ENCRYPTION_TRANSPORT = 0x17
+	SO_SELECT_ERR_QUEUE              = 0x2d
+	SO_SNDBUFFORCE                   = 0x20
+	SO_TIMESTAMP                     = 0x1d
+	SO_TIMESTAMPING                  = 0x25
+	SO_TIMESTAMPNS                   = 0x23
+	SO_WIFI_STATUS                   = 0x29
+
+	// SOL_*
+	SOL_AAL    = 0x109
+	SOL_ATM    = 0x108
+	SOL_DECNET = 0x105
+	SOL_ICMPV6 = 0x3a
+	SOL_IRDA   = 0x10a
+	SOL_PACKET = 0x107
+	SOL_RAW    = 0xff
+	SOL_X25    = 0x106
+
+	// TCP_*
+	TCP_COOKIE_IN_ALWAYS     = 0x1
+	TCP_COOKIE_MAX           = 0x10
+	TCP_COOKIE_MIN           = 0x8
+	TCP_COOKIE_OUT_NEVER     = 0x2
+	TCP_COOKIE_PAIR_SIZE     = 0x20
+	TCP_COOKIE_TRANSACTIONS  = 0xf
+	TCP_FASTOPEN             = 0x17
+	TCP_MAXWIN               = 0xffff
+	TCP_MAX_WINSHIFT         = 0xe
+	TCP_MD5SIG_MAXKEYLEN     = 0x50
+	TCP_MSS                  = 0x200
+	TCP_MSS_DEFAULT          = 0x218
+	TCP_MSS_DESIRED          = 0x4c4
+	TCP_QUEUE_SEQ            = 0x15
+	TCP_REPAIR               = 0x13
+	TCP_REPAIR_OPTIONS       = 0x16
+	TCP_REPAIR_QUEUE         = 0x14
+	TCP_S_DATA_IN            = 0x4
+	TCP_S_DATA_OUT           = 0x8
+	TCP_THIN_DUPACK          = 0x11
+	TCP_THIN_LINEAR_TIMEOUTS = 0x10
+	TCP_TIMESTAMP            = 0x18
+	TCP_USER_TIMEOUT         = 0x12
+
+	// WSTOPPED_*
+	WSTOPPED = 0x2
 )
 
 // Errors
