@@ -672,6 +672,15 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			r2 = 0
 			err = 0
 			return
+		case SYS_UNAME:
+			if uerr := darwinFillUname((*Utsname)(unsafe.Pointer(a1))); uerr != nil {
+				err = uerr.(Errno)
+				return
+			}
+			r1 = 0
+			r2 = 0
+			err = 0
+			return
 		case SYS_FSTATFS:
 			st := (*Statfs_t)(unsafe.Pointer(a2))
 			*st = Statfs_t{
@@ -1371,23 +1380,39 @@ func Dup2(oldfd int, newfd int) (err error) {
 
 func Uname(buf *Utsname) error {
 	if CosmoDarwinHost() {
-		return unameDarwin(buf)
+		return darwinFillUname(buf)
 	}
 	return uname(buf)
 }
 
-func unameDarwin(buf *Utsname) error {
-	// On Darwin, SVC #0x80 for __sysctl doesn't work in APE binaries.
-	// We can't easily access the Syslib table from the syscall package.
-	// Return ENOSYS - os.Hostname() will fall back to /proc or empty string.
-	return ENOSYS
+func darwinFillUname(buf *Utsname) error {
+	// Darwin host fallback for GOOS=cosmo.
+	//
+	// The low-level host-side resolution/call paths for uname(3) and sysctl-based
+	// queries remain unreliable in APE binaries on Darwin today. Until that lower
+	// layer is hardened, provide a conservative, host-agnostic utsname instead of
+	// returning ENOSYS to Linux-oriented consumers such as x/sys/unix and
+	// transitive deps like gosnowflake.
+	//
+	// Important: do not encode host architecture assumptions here. Future Darwin
+	// hosts may be arm64 or amd64; keep the fallback explicitly generic.
+	darwinUnameSet(&buf.Sysname[0], "Darwin")
+	darwinUnameSet(&buf.Nodename[0], "localhost")
+	darwinUnameSet(&buf.Release[0], "unknown")
+	darwinUnameSet(&buf.Version[0], "unknown")
+	darwinUnameSet(&buf.Machine[0], "unknown")
+	return nil
 }
 
-// runtimeUnameDarwin is implemented in runtime/os_cosmo.go
-// and uses the Syslib table to call sysctlbyname.
-//
-//go:linkname runtimeUnameDarwin runtime.runtimeUnameDarwin
-func runtimeUnameDarwin(buf *byte) int32
+func darwinUnameSet(dst *byte, s string) {
+	const fieldLen = 65
+	for i := 0; i < fieldLen; i++ {
+		*(*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(dst)) + uintptr(i))) = 0
+	}
+	for i := 0; i < len(s) && i < fieldLen-1; i++ {
+		*(*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(dst)) + uintptr(i))) = s[i]
+	}
+}
 
 //sys	Write(fd int, p []byte) (n int, err error)
 //sys	munmap(addr uintptr, length uintptr) (err error)
