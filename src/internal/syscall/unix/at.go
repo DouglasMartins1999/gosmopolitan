@@ -90,26 +90,6 @@ func Mkdirat(dirfd int, path string, mode uint32) error {
 	return nil
 }
 
-func Fchmodat(dirfd int, path string, mode uint32, flags int) error {
-	if syscall.CosmoDarwinHost() {
-		return syscall.Fchmodat(dirfd, path, mode, flags)
-	}
-	p, err := syscall.BytePtrFromString(path)
-	if err != nil {
-		return err
-	}
-	_, _, errno := syscall.Syscall6(fchmodatTrap,
-		uintptr(dirfd),
-		uintptr(unsafe.Pointer(p)),
-		uintptr(mode),
-		uintptr(flags),
-		0, 0)
-	if errno != 0 {
-		return errno
-	}
-	return nil
-}
-
 func Fchownat(dirfd int, path string, uid, gid int, flags int) error {
 	if syscall.CosmoDarwinHost() {
 		return syscall.Fchownat(dirfd, path, uid, gid, flags)
