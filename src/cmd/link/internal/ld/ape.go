@@ -49,10 +49,12 @@ const (
 	machoCPUSubtypeX64 = 0x80000003
 	machoFileTypeExec = 0x2
 	machoFlagNoUndefs = 0x1
+	machoFlagSplitSegs = 0x200
 	machoFlagPIE      = 0x200000
 
 	// Load commands
 	machoLCSegment64   = 0x19
+	machoLCUUID        = 0x1b
 	machoLCUnixThread  = 0x5
 	machoLCMain        = 0x80000028
 
@@ -78,6 +80,32 @@ func findAPEM1Loader() []byte {
 		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-m1.gz"),
 		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-m1.gz"),
 		filepath.Join(goroot, "ape", "ape-m1.gz"),
+	}
+	for _, loaderPath := range candidates {
+		data, err := os.ReadFile(loaderPath)
+		if err == nil {
+			return data
+		}
+	}
+	return nil
+}
+
+// findAPEX86_64Loader looks for the macOS x86_64 APE loader (ape-x86_64.gz).
+// Search order:
+// 1. pkg/tool/darwin_amd64/ape-x86_64.gz (created by make.bash on Darwin)
+// 2. src/gosmopolitan/pkg/tool/darwin_amd64/ape-x86_64.gz
+// 3. ape/gosmopolitan/pkg/tool/darwin_amd64/ape-x86_64.gz
+// 4. ape/ape-x86_64.gz (committed fallback for cross-compilation)
+func findAPEX86_64Loader() []byte {
+	goroot := runtime.GOROOT()
+	if goroot == "" {
+		return nil
+	}
+	candidates := []string{
+		filepath.Join(goroot, "pkg", "tool", "darwin_amd64", "ape-x86_64.gz"),
+		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", "darwin_amd64", "ape-x86_64.gz"),
+		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", "darwin_amd64", "ape-x86_64.gz"),
+		filepath.Join(goroot, "ape", "ape-x86_64.gz"),
 	}
 	for _, loaderPath := range candidates {
 		data, err := os.ReadFile(loaderPath)
@@ -138,12 +166,14 @@ func (ctxt *Link) convertToAPE() {
 	// Get ELF entry point for the embedded header
 	elfEntry := binary.LittleEndian.Uint64(elfData[24:32])
 
-	// Try to load the pre-signed macOS ARM64 loader (ape-m1.gz).
-	// This allows APE binaries to run on Apple Silicon without
-	// requiring the user to install the ape loader externally.
+	// Try to load the pre-signed macOS loader.
+	// ARM64: ape-m1.gz (pre-signed, for Apple Silicon)
+	// x86_64: ape-x86_64.gz (APE loader for Intel Macs)
 	var loaderData []byte
 	if ctxt.Arch.Family == sys.ARM64 {
 		loaderData = findAPEM1Loader()
+	} else if ctxt.Arch.Family == sys.AMD64 {
+		loaderData = findAPEX86_64Loader()
 	}
 
 	// Create the APE file
@@ -221,13 +251,12 @@ func makeAPEHeader(elfData []byte, elfEntry, elfPhoff uint64, elfPhnum uint16, a
 	// ELF payload instead of rewriting it to an in-memory offset.
 	embeddedElfWithPhdrs := embeddedElf
 
-	// Create Mach-O header for macOS x86-64
+	// Create Mach-O header for macOS x86-64 (fallback when no loader is available)
+	// Skip if loader is available to avoid overlapping with loader data.
 	var machoHeader []byte
 	var machoOffset, machoSize int
-	if arch == sys.AMD64 {
+	if arch == sys.AMD64 && len(loaderData) == 0 {
 		machoHeader = makeMachoHeader(elfData, elfOffset, apeEntry)
-		// Place Mach-O header at a specific location in the APE header
-		// It will be copied backward by the dd command
 		machoOffset = 0x1000 // 4KB into the header
 		machoSize = len(machoHeader)
 	}
@@ -314,7 +343,17 @@ Darwin*)
   case "$(uname -m)" in
   x86_64)
 `)
-	if arch == sys.AMD64 && machoSize > 0 {
+	if arch == sys.AMD64 && len(loaderData) > 0 {
+		// Embedded x86_64 loader: extract, cache, and exec.
+		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName)
+		script.WriteString(`    [ -x "$t" ] && exec "$t" "$o" "$@"
+`)
+		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaderData))
+		script.WriteString(`    chmod 755 "$t.$$" || exit
+    mv -f "$t.$$" "$t" || exit
+    exec "$t" "$o" "$@"
+`)
+	} else if arch == sys.AMD64 && machoSize > 0 {
 		bs := 8
 		skip := machoOffset / bs
 		count := (machoSize + bs - 1) / bs
@@ -423,20 +462,29 @@ exit 1
 
 	// Pad remainder with newlines (safe for shell parsing)
 	// Start after the script ends, but skip the loader area if present
+	// IMPORTANT: Must NOT corrupt the PE header (0x80) or Mach-O header regions.
 	scriptEnd := scriptOffset + len(scriptBytes)
 	padEnd := apeHeaderSize
 	if loaderOffset > 0 && loaderOffset+len(loaderData) > scriptEnd {
 		padEnd = loaderOffset
 	}
 	for i := scriptEnd; i < padEnd; i++ {
+		// Skip Mach-O header region
+		if machoSize > 0 && i >= machoOffset && i < machoOffset+machoSize {
+			continue
+		}
 		if header[i] == 0 {
 			header[i] = '\n'
 		}
 	}
-	// Pad after the loader with newlines
+	// Pad after the loader with newlines (but skip Mach-O header region)
 	if loaderOffset > 0 {
 		loaderEnd := loaderOffset + len(loaderData)
 		for i := loaderEnd; i < apeHeaderSize; i++ {
+			// Skip Mach-O header region
+			if machoSize > 0 && i >= machoOffset && i < machoOffset+machoSize {
+				continue
+			}
 			if header[i] == 0 {
 				header[i] = '\n'
 			}
@@ -502,31 +550,126 @@ func makeEmbeddedElfHeader(origElf []byte, elfOffset uint64, pageSize uint64, ar
 }
 
 // makeMachoHeader creates a Mach-O header for macOS x86-64.
+// It reads the ELF's PT_LOAD segments to determine the correct virtual addresses.
 func makeMachoHeader(elfData []byte, elfOffset uint64, entry uint64) []byte {
 	var buf bytes.Buffer
+	type loadSegment struct {
+		name     string
+		vmaddr   uint64
+		vmsize   uint64
+		fileoff  uint64
+		filesize uint64
+		prot     uint32
+	}
+
+	var loads []loadSegment
+	if len(elfData) >= 64 {
+		elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
+		elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
+		phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+		segNames := []string{"__TEXT", "__RODATA", "__DATA"}
+		for i := 0; i < int(elfPhnum); i++ {
+			phoff := int(elfPhoff) + i*phentsize
+			if phoff+56 > len(elfData) {
+				break
+			}
+			pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
+			if pType != 1 { // PT_LOAD
+				continue
+			}
+			pFlags := binary.LittleEndian.Uint32(elfData[phoff+4 : phoff+8])
+			pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
+			pVaddr := binary.LittleEndian.Uint64(elfData[phoff+16 : phoff+24])
+			pFilesz := binary.LittleEndian.Uint64(elfData[phoff+32 : phoff+40])
+			pMemsz := binary.LittleEndian.Uint64(elfData[phoff+40 : phoff+48])
+
+			prot := uint32(0)
+			if pFlags&4 != 0 {
+				prot |= machoProtRead
+			}
+			if pFlags&2 != 0 {
+				prot |= machoProtWrite
+			}
+			if pFlags&1 != 0 {
+				prot |= machoProtExec
+			}
+
+			name := "__LOAD"
+			if len(loads) < len(segNames) {
+				name = segNames[len(loads)]
+			}
+			loads = append(loads, loadSegment{
+				name:     name,
+				vmaddr:   pVaddr,
+				vmsize:   pMemsz,
+				fileoff:  pOffset + elfOffset,
+				filesize: pFilesz,
+				prot:     prot,
+			})
+		}
+	}
+	if len(loads) == 0 {
+		elfSize := uint64(len(elfData))
+		loads = append(loads, loadSegment{
+			name:     "__TEXT",
+			vmaddr:   0x400000,
+			vmsize:   elfSize,
+			fileoff:  elfOffset,
+			filesize: elfSize,
+			prot:     machoProtRead | machoProtExec,
+		})
+	}
 
 	// Mach-O header (32 bytes)
 	binary.Write(&buf, binary.LittleEndian, uint32(machoMagic64))      // magic
 	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUTypeX64))   // cputype
 	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUSubtypeX64)) // cpusubtype
 	binary.Write(&buf, binary.LittleEndian, uint32(machoFileTypeExec)) // filetype
-	binary.Write(&buf, binary.LittleEndian, uint32(2))                 // ncmds (LC_SEGMENT_64 + LC_UNIXTHREAD)
-	binary.Write(&buf, binary.LittleEndian, uint32(72+184))            // sizeofcmds
-	binary.Write(&buf, binary.LittleEndian, uint32(machoFlagNoUndefs)) // flags
+	binary.Write(&buf, binary.LittleEndian, uint32(len(loads)+3))           // ncmds (__PAGEZERO + segments + LC_UUID + LC_UNIXTHREAD)
+	binary.Write(&buf, binary.LittleEndian, uint32((len(loads)+1)*72+24+184)) // sizeofcmds
+	binary.Write(&buf, binary.LittleEndian, uint32(machoFlagNoUndefs|machoFlagSplitSegs)) // flags
 	binary.Write(&buf, binary.LittleEndian, uint32(0))                 // reserved
 
-	// LC_SEGMENT_64 for __TEXT (72 bytes)
-	binary.Write(&buf, binary.LittleEndian, uint32(machoLCSegment64)) // cmd
-	binary.Write(&buf, binary.LittleEndian, uint32(72))               // cmdsize
-	buf.WriteString("__TEXT\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")  // segname (16 bytes)
-	binary.Write(&buf, binary.LittleEndian, uint64(0x100000000))      // vmaddr
-	binary.Write(&buf, binary.LittleEndian, uint64(len(elfData)))     // vmsize
-	binary.Write(&buf, binary.LittleEndian, uint64(elfOffset))        // fileoff
-	binary.Write(&buf, binary.LittleEndian, uint64(len(elfData)))     // filesize
-	binary.Write(&buf, binary.LittleEndian, uint32(machoProtRead|machoProtExec)) // maxprot
-	binary.Write(&buf, binary.LittleEndian, uint32(machoProtRead|machoProtExec)) // initprot
-	binary.Write(&buf, binary.LittleEndian, uint32(0))                // nsects
-	binary.Write(&buf, binary.LittleEndian, uint32(0))                // flags
+	// LC_SEGMENT_64 for __PAGEZERO. The upstream loader uses a 2MB guard region.
+	binary.Write(&buf, binary.LittleEndian, uint32(machoLCSegment64))
+	binary.Write(&buf, binary.LittleEndian, uint32(72))
+	var pagezero [16]byte
+	copy(pagezero[:], "__PAGEZERO")
+	buf.Write(pagezero[:])
+	binary.Write(&buf, binary.LittleEndian, uint64(0))
+	binary.Write(&buf, binary.LittleEndian, uint64(0x200000))
+	binary.Write(&buf, binary.LittleEndian, uint64(0))
+	binary.Write(&buf, binary.LittleEndian, uint64(0))
+	binary.Write(&buf, binary.LittleEndian, uint32(0))
+	binary.Write(&buf, binary.LittleEndian, uint32(0))
+	binary.Write(&buf, binary.LittleEndian, uint32(0))
+	binary.Write(&buf, binary.LittleEndian, uint32(0))
+
+	for _, seg := range loads {
+		binary.Write(&buf, binary.LittleEndian, uint32(machoLCSegment64)) // cmd
+		binary.Write(&buf, binary.LittleEndian, uint32(72))               // cmdsize
+		var name [16]byte
+		copy(name[:], seg.name)
+		buf.Write(name[:])
+		vmsize := seg.vmsize
+		if vmsize < seg.filesize {
+			vmsize = seg.filesize
+		}
+		binary.Write(&buf, binary.LittleEndian, seg.vmaddr)
+		binary.Write(&buf, binary.LittleEndian, vmsize)
+		binary.Write(&buf, binary.LittleEndian, seg.fileoff)
+		binary.Write(&buf, binary.LittleEndian, seg.filesize)
+		binary.Write(&buf, binary.LittleEndian, seg.prot)
+		binary.Write(&buf, binary.LittleEndian, seg.prot)
+		binary.Write(&buf, binary.LittleEndian, uint32(0))
+		binary.Write(&buf, binary.LittleEndian, uint32(0))
+	}
+
+	// LC_UUID. Keep a fixed synthetic UUID like the existing loader stub.
+	binary.Write(&buf, binary.LittleEndian, uint32(machoLCUUID))
+	binary.Write(&buf, binary.LittleEndian, uint32(24))
+	binary.Write(&buf, binary.LittleEndian, uint64(0x4527148ba7a513ef))
+	binary.Write(&buf, binary.LittleEndian, uint64(0x56fa865940665e8f))
 
 	// LC_UNIXTHREAD (184 bytes for x86_64)
 	binary.Write(&buf, binary.LittleEndian, uint32(machoLCUnixThread)) // cmd
