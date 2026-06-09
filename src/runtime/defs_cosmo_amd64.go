@@ -1,4 +1,4 @@
-// Copyright 2024 The Go Authors. All rights reserved.
+// Copyright 2026 The Go Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -10,6 +10,9 @@ import "unsafe"
 
 // Type definitions for Cosmopolitan Libc on amd64.
 // Cosmopolitan uses Linux-style structures and syscalls.
+// Darwin-host constants/types are also declared here because
+// os_cosmo.go's cosmoIsDarwin() path requires them when building
+// for cosmo/amd64 on macOS.
 
 const (
 	_EINTR  = 0x4
@@ -17,12 +20,14 @@ const (
 	_ENOMEM = 0xc
 	_ENOSYS = 0x26
 
+	_PTHREAD_KEYS_MAX = 512
+
 	_PROT_NONE  = 0x0
 	_PROT_READ  = 0x1
 	_PROT_WRITE = 0x2
 	_PROT_EXEC  = 0x4
 
-	_MAP_ANON    = 0x20
+	_MAP_ANON    = 0x1000 // macOS value (Linux is 0x20)
 	_MAP_PRIVATE = 0x2
 	_MAP_FIXED   = 0x10
 
@@ -99,6 +104,29 @@ const (
 
 	_AF_UNIX    = 0x1
 	_SOCK_DGRAM = 0x2
+
+	// Darwin kqueue flags / filters / notes
+	_EV_ADD       = 0x1
+	_EV_DELETE    = 0x2
+	_EV_ENABLE    = 0x4
+	_EV_DISABLE   = 0x8
+	_EV_CLEAR     = 0x20
+	_EV_RECEIPT   = 0x40
+	_EV_ERROR     = 0x4000
+	_EV_EOF       = 0x8000
+	_EVFILT_READ  = -0x1
+	_EVFILT_WRITE = -0x2
+	_EVFILT_PROC  = -0x5
+	_EVFILT_USER  = -0xa
+	_NOTE_EXIT    = 0x80000000
+	_NOTE_FORK    = 0x40000000
+	_NOTE_EXEC    = 0x20000000
+	_NOTE_TRIGGER = 0x1000000
+
+	// Darwin pthread attribute flags
+	_PTHREAD_CREATE_JOINABLE = 0x0
+	_PTHREAD_CREATE_DETACHED = 0x2
+	_PTHREAD_MUTEX_DEFAULT   = 0x4
 )
 
 const (
@@ -108,6 +136,11 @@ const (
 	_O_TRUNC    = 0x200
 	_O_NONBLOCK = 0x800
 	_O_CLOEXEC  = 0x80000
+)
+
+const (
+	_F_GETFL = 0x3
+	_F_SETFL = 0x4
 )
 
 // Futex operations
@@ -158,6 +191,26 @@ func (ts *timespec) setNsec(ns int64) {
 type timeval struct {
 	tv_sec  int64
 	tv_usec int64
+}
+
+type pthreadkey uint64
+
+// pthread types for Darwin APE (same layout as native Darwin)
+type pthreadmutex struct {
+	X__sig    int64
+	X__opaque [56]int8
+}
+type pthreadmutexattr struct {
+	X__sig    int64
+	X__opaque [8]int8
+}
+type pthreadcond struct {
+	X__sig    int64
+	X__opaque [40]int8
+}
+type pthreadcondattr struct {
+	X__sig    int64
+	X__opaque [8]int8
 }
 
 func (tv *timeval) set_usec(x int32) {
@@ -309,4 +362,14 @@ type sigcontext struct {
 type sockaddr_un struct {
 	family uint16
 	path   [108]byte
+}
+
+// keventt mirrors Darwin's kevent struct layout (same on amd64 and arm64).
+type keventt struct {
+	ident  uint64
+	filter int16
+	flags  uint16
+	fflags uint32
+	data   int64
+	udata  *byte
 }

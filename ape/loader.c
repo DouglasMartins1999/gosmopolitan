@@ -649,7 +649,8 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
   codesize = 0;
   found_code = 0;
   found_entry = 0;
-  virtmin = virtmax = 0;
+  virtmin = (unsigned long)-1;
+  virtmax = 0;
   if (pagesz & (pagesz - 1)) {
     Pexit(os, exe, 0, "AT_PAGESZ isn't two power");
   }
@@ -787,6 +788,58 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
   Msyscall(dynbase + code, codesize, os);
 
   /*
+     Relocate absolute pointers in writable segments.
+     ET_EXEC binaries have absolute virtual addresses baked into
+     the data segment (e.g., pointers to globals, type descriptors,
+     function pointers). When loaded at a dynamic base on XNU, these
+     pointers must be adjusted by the load offset so they point to
+     the correct relocated addresses. */
+  if (IsXnu() && (e->e_type == ET_EXEC || e->e_type == ET_DYN) && dynbase != virtmin) {
+    long reloc = (long)dynbase - (long)virtmin;
+    unsigned long total_relocated = 0;
+    for (i = 0; i < e->e_phnum; ++i) {
+      unsigned long *wp;
+      unsigned long j, n;
+      if (p[i].p_type != PT_LOAD || !(p[i].p_flags & PF_W))
+        continue;
+      wp = (unsigned long *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
+      n = ((p[i].p_vaddr & (pagesz - 1)) + p[i].p_memsz) / sizeof(unsigned long);
+      for (j = 0; j < n; j++) {
+        if (wp[j] >= virtmin && wp[j] < virtmax) {
+          wp[j] += reloc;
+          total_relocated++;
+        }
+      }
+    }
+    /* debugging: print relocation info to stderr */
+    {
+      const char msg[] = "ape reloc: dynbase=";
+      const char msg2[] = " virtmin=";
+      const char msg3[] = " relocated=";
+      const char msg4[] = "\n";
+      Write(2, msg, sizeof(msg) - 1, os);
+      /* simple hex print */
+      char buf[20];
+      int k;
+      unsigned long val;
+      val = (unsigned long)dynbase;
+      buf[0] = '0'; buf[1] = 'x';
+      for (k = 19; k >= 2; k--) { buf[k] = "0123456789abcdef"[val & 0xf]; val >>= 4; }
+      Write(2, buf, 20, os);
+      Write(2, msg2, sizeof(msg2) - 1, os);
+      val = virtmin;
+      for (k = 19; k >= 2; k--) { buf[k] = "0123456789abcdef"[val & 0xf]; val >>= 4; }
+      Write(2, buf, 20, os);
+      Write(2, msg3, sizeof(msg3) - 1, os);
+      val = total_relocated;
+      buf[0] = '0'; buf[1] = 'x';
+      for (k = 19; k >= 2; k--) { buf[k] = "0123456789abcdef"[val & 0xf]; val >>= 4; }
+      Write(2, buf, 20, os);
+      Write(2, msg4, sizeof(msg4) - 1, os);
+    }
+  }
+
+  /*
      x86_64 Hcosmo code uses the ELF local-exec TLS form (%fs:-8). When the
      same binary runs on Darwin, Go must instead use Darwin's reserved Go TLS
      slot at %gs:0x30. Rewrite those direct TLS references before entering the
@@ -799,7 +852,7 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
       unsigned long len, j, pagesz_aligned;
       if (p[i].p_type != PT_LOAD || !(p[i].p_flags & PF_X))
         continue;
-      base = (unsigned char *)(dynbase + (p[i].p_vaddr & -pagesz));
+      base = (unsigned char *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
       len = (p[i].p_vaddr & (pagesz - 1)) + p[i].p_memsz;
       pagesz_aligned = (len + pagesz - 1) & -pagesz;
       /* make writable temporarily */
@@ -840,7 +893,9 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
   }
 
   /* call program entrypoint */
-  Launch(IsFreebsd() ? sp : 0, dynbase + e->e_entry, exe, os, sp);
+  Launch(IsFreebsd() ? sp : 0,
+         e->e_type == ET_EXEC ? e->e_entry : dynbase + (e->e_entry - virtmin),
+         exe, os, sp);
 }
 
 static const char *TryElf(struct ApeLoader *M, union ElfEhdrBuf *ebuf,

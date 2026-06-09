@@ -236,6 +236,7 @@ func mincore(addr unsafe.Pointer, n uintptr, dst *byte) int32
 var auxvreadbuf [128]uintptr
 
 func sysargs(argc int32, argv **byte) {
+	print("sysargs:start\n")
 	n := argc + 1
 
 	// skip over argv, envp to get to auxv
@@ -251,11 +252,13 @@ func sysargs(argc int32, argv **byte) {
 
 	if pairs := sysauxv(auxvp[:]); pairs != 0 {
 		auxv = auxvp[: pairs*2 : pairs*2]
+		print("sysargs:auxv\n")
 		return
 	}
 	// Fall back to /proc/self/auxv.
 	fd := open(&procAuxv[0], 0 /* O_RDONLY */, 0)
 	if fd < 0 {
+		print("sysargs:procfail\n")
 		// On some platforms, /proc might not be available.
 		// Try to detect page size using mincore.
 		const size = 256 << 10
@@ -275,17 +278,20 @@ func sysargs(argc int32, argv **byte) {
 			physPageSize = size
 		}
 		munmap(p, size)
+		print("sysargs:mincore\n")
 		return
 	}
 
 	n = read(fd, noescape(unsafe.Pointer(&auxvreadbuf[0])), int32(unsafe.Sizeof(auxvreadbuf)))
 	closefd(fd)
 	if n < 0 {
+		print("sysargs:readfail\n")
 		return
 	}
 	auxvreadbuf[len(auxvreadbuf)-2] = _AT_NULL
 	pairs := sysauxv(auxvreadbuf[:])
 	auxv = auxvreadbuf[: pairs*2 : pairs*2]
+	print("sysargs:done\n")
 }
 
 var secureMode bool
@@ -304,18 +310,47 @@ func sysauxv(auxv []uintptr) (pairs int) {
 		}
 		archauxv(tag, val)
 	}
+	// Some platforms (e.g. Darwin) don't expose AT_PAGESZ via auxv.
+	// Fall back to probing with mmap/mincore.
+	if physPageSize == 0 {
+		const size = 256 << 10
+		p, err := mmap(nil, size, _PROT_READ|_PROT_WRITE, _MAP_ANON|_MAP_PRIVATE, -1, 0)
+		if err == 0 {
+			var n uintptr
+			for n = 4 << 10; n < size; n <<= 1 {
+				verr := mincore(unsafe.Pointer(uintptr(p)+n), 1, &addrspace_vec[0])
+				if verr == 0 {
+					physPageSize = n
+					break
+				}
+			}
+			if physPageSize == 0 {
+				physPageSize = size
+			}
+			munmap(p, size)
+		}
+	}
 	return i / 2
 }
 
 //go:nosplit
 func osinit() {
+	print("osinit:start\n")
+	print("osinit:sethostos1\n")
 	cosmo.SetHostOS(cosmoHostOS())
+	print("osinit:sethostos2\n")
 	cosmopkg.SetHostOS(cosmoHostOS())
 	if cosmoIsDarwin() {
+		print("osinit:setsyslib\n")
 		cosmo.SetSyslib(libc___syslib)
+		print("osinit:initsyms\n")
 		cosmoDarwinInitOptionalSymbols()
+		print("osinit:initsyms_done\n")
 	}
+	print("osinit:getcpu\n")
 	numCPUStartup = getCPUCount()
+	print("osinit:getcpu_done\n")
+	print("osinit:done\n")
 }
 
 var urandom_dev = []byte("/dev/urandom\x00")
@@ -348,24 +383,27 @@ func mpreinit(mp *m) {
 	mp.gsignal.m = mp
 }
 
-func gettid() uint32
-
 // Called to initialize a new m (including the bootstrap m).
 // Called on the new thread, cannot allocate memory.
 func minit() {
+	print("minit:start\n")
 	if cosmoIsDarwin() {
+		print("minit:sigstack_start\n")
 		minitSignalStack()
+		print("minit:sigstack_done\n")
 		minitSignalMaskCosmo()
+		print("minit:sigmask_done\n")
 	} else {
 		minitSignals()
 	}
 
+	print("minit:gettid_start\n")
 	getg().m.procid = uint64(gettid())
+	print("minit:done\n")
 }
 
-// Called from dropm to undo the effect of an minit.
-//
-//go:nosplit
+func gettid() uint32
+
 func unminit() {
 	unminitSignals()
 	getg().m.procid = 0

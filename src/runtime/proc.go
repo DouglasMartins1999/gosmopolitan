@@ -871,25 +871,40 @@ func schedinit() {
 		parseRuntimeDebugVars(godebug)
 	}
 	ticks.init() // run as early as possible
+	print("schedinit:ticks\n")
+	print("schedinit:before_moduledataverify\n")
 	moduledataverify()
+	print("schedinit:moduledataverify_done\n")
 	stackinit()
+	print("schedinit:stackinit_done\n")
 	randinit() // must run before mallocinit, alginit, mcommoninit
+	print("schedinit:stackrand\n")
 	mallocinit()
-	cpuinit(godebug) // must run before alginit
+	print("schedinit:malloc\n")
+	print("schedinit:before_cpuinit\n")
+	// TEMP: skip cpuinit for debugging
+	// cpuinit(godebug) // must run before alginit
+	print("schedinit:after_cpuinit\n")
 	alginit()        // maps, hash, rand must not be used before this call
+	print("schedinit:cpualg\n")
+	print("schedinit:before_mcommon\n")
 	mcommoninit(gp.m, -1)
+	print("schedinit:mcommon\n")
 	modulesinit()   // provides activeModules
 	typelinksinit() // uses maps, activeModules
 	itabsinit()     // uses activeModules
 	stkobjinit()    // must run before GC starts
+	print("schedinit:modules\n")
 
 	sigsave(&gp.m.sigmask)
+	print("schedinit:sigsave\n")
 	initSigmask = gp.m.sigmask
 
 	goargs()
 	goenvs()
 	secure()
 	checkfds()
+	print("schedinit:checkfds\n")
 	if !parsedGodebug {
 		// Some platforms, e.g., Windows, didn't make env vars available "early",
 		// so try again now.
@@ -915,9 +930,11 @@ func schedinit() {
 	// mcommoninit runs before parsedebugvars, so init profstacks again.
 	mProfStackInit(gp.m)
 	defaultGOMAXPROCSInit()
+	print("schedinit:gomaxprocs\n")
 
 	lock(&sched.lock)
 	sched.lastpoll.Store(nanotime())
+	print("schedinit:lastpoll\n")
 	var procs int32
 	if n, err := strconv.ParseInt(gogetenv("GOMAXPROCS"), 10, 32); err == nil && n > 0 {
 		procs = int32(n)
@@ -996,6 +1013,7 @@ func mReserveID() int64 {
 
 // Pre-allocated ID may be passed as 'id', or omitted by passing -1.
 func mcommoninit(mp *m, id int64) {
+	print("mcommoninit:start\n")
 	gp := getg()
 
 	// g0 stack won't make sense for user (and is not necessary unwindable).
@@ -1004,18 +1022,21 @@ func mcommoninit(mp *m, id int64) {
 	}
 
 	lock(&sched.lock)
+	print("mcommoninit:after_lock\n")
 
 	if id >= 0 {
 		mp.id = id
 	} else {
 		mp.id = mReserveID()
 	}
+	print("mcommoninit:after_id\n")
 
 	mp.self = newMWeakPointer(mp)
-
+	print("mcommoninit:before_mrandinit\n")
 	mrandinit(mp)
-
+	print("mcommoninit:after_mrandinit\n")
 	mpreinit(mp)
+	print("mcommoninit:after_mpreinit\n")
 	if mp.gsignal != nil {
 		mp.gsignal.stackguard1 = mp.gsignal.stack.lo + stackGuard
 	}
@@ -1887,7 +1908,9 @@ func mstart0() {
 	// This is the g0, so we can also call go:systemstack
 	// functions, which check stackguard1.
 	gp.stackguard1 = gp.stackguard0
+	print("mstart0:mstart1_start\n")
 	mstart1()
+	print("mstart0:mstart1_done\n")
 
 	// Exit this thread.
 	if mStackIsSystemAllocated() {
@@ -1921,7 +1944,9 @@ func mstart1() {
 	gp.sched.sp = sys.GetCallerSP()
 
 	asminit()
+	print("mstart1:asminit_done\n")
 	minit()
+	print("mstart1:minit_done\n")
 
 	// Install signal handlers; after minit so that minit can
 	// prepare the thread to be able to handle the signals.

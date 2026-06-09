@@ -751,8 +751,11 @@ type mWeakPointer struct {
 }
 
 func newMWeakPointer(mp *m) mWeakPointer {
+	print("newMWeakPointer:start\n")
 	w := mWeakPointer{m: new(atomic.Pointer[m])}
+	print("newMWeakPointer:allocated\n")
 	w.m.Store(mp)
+	print("newMWeakPointer:stored\n")
 	return w
 }
 

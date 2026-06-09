@@ -51,9 +51,59 @@
 #define SYS_faccessat		269
 #define SYS_pipe2		293
 
+// Darwin x86_64 syscall numbers (BSD-style).
+// Convention: number in AX, args in DI,SI,DX,R10,R8,R9.
+// Carry flag set on error with errno in AX.
+#define SYS_darwin_kqueue		0x2000000+362
+#define SYS_darwin_kevent		0x2000000+363
+#define SYS_darwin_pipe			0x2000000+42
+#define SYS_darwin_sigaction		0x2000000+46
+#define SYS_darwin_sigprocmask		0x2000000+48
+#define SYS_darwin_sigaltstack		0x2000000+53
+#define SYS_darwin_setitimer		0x2000000+83
+#define SYS_darwin_getpid		0x2000000+20
+#define SYS_darwin_gettid		0x2000000+372
+#define SYS_darwin_kill			0x2000000+37
+#define SYS_darwin_read			0x2000000+3
+#define SYS_darwin_write		0x2000000+4
+#define SYS_darwin_close		0x2000000+6
+#define SYS_darwin_mmap			0x2000000+197
+#define SYS_darwin_munmap		0x2000000+73
+#define SYS_darwin_mincore		0x2000000+78
+#define SYS_darwin_madvise		0x2000000+75
+#define SYS_darwin_fcntl		0x2000000+92
+#define SYS_darwin_mprotect		0x2000000+74
+#define SYS_darwin_exit			0x2000000+1
+#define SYS_darwin_brk			0x2000000+45
+
+// Host OS values (from libc/dce.h)
+// Host OS bit flags — must match runtime/cosmo_hostos.go and cosmo.HOSTXNU.
+#define _HOSTXNU		8
+#define CLOCK_MONOTONIC_DARWIN	6
+
+// Offsets within the Apple Silicon loader Syslib table.
+// See ape/ape-m1.c struct Syslib for the canonical field layout.
+// Each function pointer is 8 bytes on amd64.
+#define SYSLIB_PTHREAD_CREATE	72
+#define SYSLIB_PTHREAD_SIGMASK	96
+#define SYSLIB_DISPATCH_SEMAPHORE_CREATE 112
+#define SYSLIB_DISPATCH_SEMAPHORE_SIGNAL 120
+#define SYSLIB_DISPATCH_SEMAPHORE_WAIT 128
+#define SYSLIB_DISPATCH_WALLTIME 136
+#define SYSLIB_DISPATCH_RELEASE 152
+#define SYSLIB_SIGACTION	272
+
 TEXT runtime·exit(SB),NOSPLIT,$0-4
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	exit_darwin
 	MOVL	code+0(FP), DI
 	MOVL	$SYS_exit_group, AX
+	SYSCALL
+	RET
+exit_darwin:
+	MOVL	code+0(FP), DI
+	MOVL	$SYS_darwin_exit, AX
 	SYSCALL
 	RET
 
@@ -62,30 +112,73 @@ TEXT runtime·exitThread(SB),NOSPLIT,$0-8
 	MOVQ	wait+0(FP), AX
 	// We're done using the stack.
 	MOVL	$0, (AX)
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	exitThread_darwin
 	MOVL	$0, DI	// exit code
 	MOVL	$SYS_exit, AX
 	SYSCALL
 	// We may not even have a stack any more.
 	INT	$3
 	JMP	0(PC)
+exitThread_darwin:
+	MOVL	$0, DI	// exit code
+	MOVL	$SYS_darwin_exit, AX
+	SYSCALL
+	INT	$3
+	JMP	0(PC)
 
 TEXT runtime·open(SB),NOSPLIT,$0-20
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JNE	open_linux
+	// macOS: use openat with Darwin syscall number (463).
+	MOVL	$AT_FDCWD, DI
+	MOVQ	name+0(FP), SI
+	MOVL	mode+8(FP), DX
+	MOVL	perm+12(FP), R10
+	MOVL	$(0x2000000+463), AX
+	SYSCALL
+	JCS	open_err
+	JMP	open_done
+open_linux:
 	MOVL	$AT_FDCWD, DI
 	MOVQ	name+0(FP), SI
 	MOVL	mode+8(FP), DX
 	MOVL	perm+12(FP), R10
 	MOVL	$SYS_openat, AX
 	SYSCALL
+open_done:
 	CMPQ	AX, $0xfffffffffffff001
 	JLS	2(PC)
 	MOVL	$-1, AX
 	MOVL	AX, ret+16(FP)
 	RET
+open_err:
+	NEGQ	AX
+	MOVL	AX, ret+16(FP)
+	RET
 
 TEXT runtime·closefd(SB),NOSPLIT,$0-12
 	MOVL	fd+0(FP), DI
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	closefd_darwin
 	MOVL	$SYS_close, AX
 	SYSCALL
+	JMP	closefd_done
+closefd_darwin:
+	MOVL	$SYS_darwin_close, AX
+	SYSCALL
+	JCS	closefd_err
+	MOVL	$0, AX
+	MOVL	AX, ret+8(FP)
+	RET
+closefd_err:
+	MOVL	$-1, AX
+	MOVL	AX, ret+8(FP)
+	RET
+closefd_done:
 	CMPQ	AX, $0xfffffffffffff001
 	JLS	2(PC)
 	MOVL	$-1, AX
@@ -96,8 +189,21 @@ TEXT runtime·write1(SB),NOSPLIT,$0-28
 	MOVQ	fd+0(FP), DI
 	MOVQ	p+8(FP), SI
 	MOVL	n+16(FP), DX
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	write1_darwin
 	MOVL	$SYS_write, AX
 	SYSCALL
+	JMP	write1_done
+write1_darwin:
+	MOVL	$SYS_darwin_write, AX
+	SYSCALL
+	JCS	write1_err
+write1_done:
+	MOVL	AX, ret+24(FP)
+	RET
+write1_err:
+	NEGQ	AX
 	MOVL	AX, ret+24(FP)
 	RET
 
@@ -105,21 +211,64 @@ TEXT runtime·read(SB),NOSPLIT,$0-28
 	MOVL	fd+0(FP), DI
 	MOVQ	p+8(FP), SI
 	MOVL	n+16(FP), DX
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	read_darwin
 	MOVL	$SYS_read, AX
 	SYSCALL
+	JMP	read_done
+read_darwin:
+	MOVL	$SYS_darwin_read, AX
+	SYSCALL
+	JCS	read_err
+read_done:
+	MOVL	AX, ret+24(FP)
+	RET
+read_err:
+	NEGQ	AX
 	MOVL	AX, ret+24(FP)
 	RET
 
 // func pipe2(flags int32) (r, w int32, errno int32)
 TEXT runtime·pipe2(SB),NOSPLIT,$0-20
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	pipe2_darwin
 	LEAQ	r+8(FP), DI
 	MOVL	flags+0(FP), SI
 	MOVL	$SYS_pipe2, AX
 	SYSCALL
 	MOVL	AX, errno+16(FP)
 	RET
+pipe2_darwin:
+	LEAQ	r+8(FP), R8
+	MOVQ	R8, DI
+	MOVL	$(0x2000000+42), AX
+	SYSCALL
+	JCS	pipe2_darwin_err
+	MOVL	flags+0(FP), CX
+	TESTL	$0x80000, CX
+	JZ	pipe2_darwin_ok
+	MOVL	(R8), DI
+	MOVL	$2, SI
+	MOVL	$1, DX
+	MOVL	$(0x2000000+92), AX
+	SYSCALL
+	MOVL	4(R8), DI
+	MOVL	$2, SI
+	MOVL	$1, DX
+	MOVL	$(0x2000000+92), AX
+	SYSCALL
+pipe2_darwin_ok:
+	MOVL	$0, AX
+	MOVL	AX, errno+16(FP)
+	RET
+pipe2_darwin_err:
+	NEGQ	AX
+	MOVL	AX, errno+16(FP)
+	RET
 
-TEXT runtime·usleep(SB),NOSPLIT,$16
+TEXT runtime·usleep(SB),NOSPLIT,$56
 	MOVL	$0, DX
 	MOVL	usec+0(FP), AX
 	MOVL	$1000000, CX
@@ -129,6 +278,10 @@ TEXT runtime·usleep(SB),NOSPLIT,$16
 	MULL	DX
 	MOVQ	AX, 8(SP)
 
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	usleep_darwin
+
 	// nanosleep(&ts, 0)
 	MOVQ	SP, DI
 	MOVL	$0, SI
@@ -136,13 +289,38 @@ TEXT runtime·usleep(SB),NOSPLIT,$16
 	SYSCALL
 	RET
 
+usleep_darwin:
+	MOVQ	runtime·libc___syslib(SB), R8
+	MOVQ	32(R8), R8
+	MOVQ	R8, 16(SP)
+	MOVQ	SP, 24(SP)
+	MOVQ	$0, 32(SP)
+	LEAQ	48(SP), R8
+	MOVQ	R8, 40(SP)
+	LEAQ	16(SP), AX
+	CALL	runtime·syslib_call2_trampoline(SB)
+	RET
+
 TEXT runtime·gettid(SB),NOSPLIT,$0-4
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	gettid_darwin
 	MOVL	$SYS_gettid, AX
 	SYSCALL
+	JMP	gettid_done
+gettid_darwin:
+	MOVL	$SYS_darwin_gettid, AX
+	SYSCALL
+	JCC	gettid_done
+	XORL	AX, AX
+gettid_done:
 	MOVL	AX, ret+0(FP)
 	RET
 
 TEXT runtime·raise(SB),NOSPLIT,$0
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	raise_darwin
 	MOVL	$SYS_getpid, AX
 	SYSCALL
 	MOVL	AX, R12
@@ -154,8 +332,19 @@ TEXT runtime·raise(SB),NOSPLIT,$0
 	MOVL	$SYS_tgkill, AX
 	SYSCALL
 	RET
+raise_darwin:
+	MOVL	sig+0(FP), SI
+	MOVL	$SYS_darwin_getpid, AX
+	SYSCALL
+	MOVL	AX, DI
+	MOVL	$SYS_darwin_kill, AX
+	SYSCALL
+	RET
 
 TEXT runtime·raiseproc(SB),NOSPLIT,$0
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	raiseproc_darwin
 	MOVL	$SYS_getpid, AX
 	SYSCALL
 	MOVL	AX, DI	// arg 1 pid
@@ -163,9 +352,25 @@ TEXT runtime·raiseproc(SB),NOSPLIT,$0
 	MOVL	$SYS_kill, AX
 	SYSCALL
 	RET
+raiseproc_darwin:
+	MOVL	sig+0(FP), SI
+	MOVL	$SYS_darwin_getpid, AX
+	SYSCALL
+	MOVL	AX, DI
+	MOVL	$SYS_darwin_kill, AX
+	SYSCALL
+	RET
 
 TEXT ·getpid(SB),NOSPLIT,$0-8
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	getpid_darwin
 	MOVL	$SYS_getpid, AX
+	SYSCALL
+	MOVQ	AX, ret+0(FP)
+	RET
+getpid_darwin:
+	MOVL	$SYS_darwin_getpid, AX
 	SYSCALL
 	MOVQ	AX, ret+0(FP)
 	RET
@@ -174,15 +379,34 @@ TEXT ·tgkill(SB),NOSPLIT,$0
 	MOVQ	tgid+0(FP), DI
 	MOVQ	tid+8(FP), SI
 	MOVQ	sig+16(FP), DX
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	tgkill_darwin
 	MOVL	$SYS_tgkill, AX
+	SYSCALL
+	RET
+tgkill_darwin:
+	MOVQ	SI, DI
+	MOVQ	DX, SI
+	MOVL	$(0x2000000+328), AX
 	SYSCALL
 	RET
 
 TEXT runtime·setitimer(SB),NOSPLIT,$0-24
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	setitimer_darwin
 	MOVL	mode+0(FP), DI
 	MOVQ	new+8(FP), SI
 	MOVQ	old+16(FP), DX
 	MOVL	$SYS_setittimer, AX
+	SYSCALL
+	RET
+setitimer_darwin:
+	MOVL	mode+0(FP), DI
+	MOVQ	new+8(FP), SI
+	MOVQ	old+16(FP), DX
+	MOVL	$SYS_darwin_setitimer, AX
 	SYSCALL
 	RET
 
@@ -190,8 +414,16 @@ TEXT runtime·mincore(SB),NOSPLIT,$0-28
 	MOVQ	addr+0(FP), DI
 	MOVQ	n+8(FP), SI
 	MOVQ	dst+16(FP), DX
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	mincore_darwin
 	MOVL	$SYS_mincore, AX
 	SYSCALL
+	JMP	mincore_done
+mincore_darwin:
+	MOVL	$SYS_darwin_mincore, AX
+	SYSCALL
+mincore_done:
 	MOVL	AX, ret+24(FP)
 	RET
 
@@ -222,28 +454,55 @@ noswitch:
 	SUBQ	$16, SP		// Space for results
 	ANDQ	$~15, SP	// Align for C code
 
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JNE	linux_nanotime
+
+	// macOS: use gettimeofday syscall (0x2000000 + 116).
+	// Note: arm64 uses Syslib clock_gettime (CLOCK_MONOTONIC_DARWIN) here.
+	// gettimeofday is simpler on amd64 and avoids a Syslib dependency.
+	// timeval: { int64 tv_sec; int64 tv_usec; }
+	MOVQ	$0, DI			// arg1: NULL tz (unused)
+	MOVQ	SP, SI			// arg2: timeval*
+	MOVL	$(0x2000000+116), AX
+	SYSCALL
+	JMP	nanotime_done
+
+linux_nanotime:
 	// Use syscall directly - Cosmopolitan supports clock_gettime
 	MOVL	$1, DI // CLOCK_MONOTONIC
 	LEAQ	0(SP), SI
 	MOVQ	$SYS_clock_gettime, AX
 	SYSCALL
-
+nanotime_done:
 	MOVQ	0(SP), AX	// sec
-	MOVQ	8(SP), DX	// nsec
+	MOVQ	8(SP), DX	// nsec (timespec) or usec (timeval)
 	MOVQ	R12, SP		// Restore real SP
 	// Restore vdsoPC, vdsoSP
 	MOVQ	8(SP), CX
 	MOVQ	CX, m_vdsoSP(BX)
 	MOVQ	0(SP), CX
 	MOVQ	CX, m_vdsoPC(BX)
-	// sec is in AX, nsec in DX
-	// return nsec in AX
+	// Convert sec*1e9 + sub_sec to nanoseconds.
+	// For timespec (Linux): sub_sec is already nanoseconds.
+	// For timeval (Darwin): sub_sec is microseconds, so multiply by 1000.
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JNE	timespec_nanotime
+	// Darwin: timeval, usec -> nsec
+	IMULQ	$1000, DX
+timespec_nanotime:
 	IMULQ	$1000000000, AX
 	ADDQ	DX, AX
 	MOVQ	AX, ret+0(FP)
 	RET
 
+// func rtsigprocmask(how int32, new, old *sigset_t, size int32)
 TEXT runtime·rtsigprocmask(SB),NOSPLIT,$0-28
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	rtsigprocmask_darwin
+	// Linux: use rt_sigprocmask syscall directly.
 	MOVL	how+0(FP), DI
 	MOVQ	new+8(FP), SI
 	MOVQ	old+16(FP), DX
@@ -254,13 +513,62 @@ TEXT runtime·rtsigprocmask(SB),NOSPLIT,$0-28
 	JLS	2(PC)
 	MOVL	$0xf1, 0xf1  // crash
 	RET
+rtsigprocmask_darwin:
+	// macOS: use pthread_sigmask via Syslib[96].
+	// Cosmopolitan how values (0/1/2) map to Darwin (1/2/3).
+	// On amd64, both Cosmopolitan and Darwin sigset_t are 8 bytes,
+	// so no sigset_t layout translation is needed (unlike arm64).
+	MOVQ	new+8(FP), R9
+	MOVQ	old+16(FP), R8
+	MOVL	how+0(FP), CX
+	ADDL	$1, CX		// cosmo 0/1/2 -> darwin 1/2/3
+	MOVQ	CX, DI		// how (translated)
+	TESTQ	R9, R9
+	JZ	rtsigprocmask_no_new
+	MOVQ	R9, SI		// set = new
+	JMP	rtsigprocmask_have_new
+rtsigprocmask_no_new:
+	XORL	SI, SI		// set = NULL
+rtsigprocmask_have_new:
+	TESTQ	R8, R8
+	JZ	rtsigprocmask_no_old
+	MOVQ	R8, DX		// oset = old
+	JMP	rtsigprocmask_call
+rtsigprocmask_no_old:
+	XORL	DX, DX		// oset = NULL
+rtsigprocmask_call:
+	MOVQ	runtime·libc___syslib(SB), R10
+	MOVQ	SYSLIB_PTHREAD_SIGMASK(R10), R10
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	R10
+	MOVQ	BX, SP
+	TESTL	AX, AX
+	JZ	2(PC)
+	MOVL	$0xf1, 0xf1  // crash on pthread_sigmask failure
+	RET
 
+// func rt_sigaction(sig int, new, old *sigactiont, size int) int32
 TEXT runtime·rt_sigaction(SB),NOSPLIT,$0-36
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	rt_sigaction_darwin
+	// Linux: use rt_sigaction syscall.
 	MOVQ	sig+0(FP), DI
 	MOVQ	new+8(FP), SI
 	MOVQ	old+16(FP), DX
 	MOVQ	size+24(FP), R10
 	MOVL	$SYS_rt_sigaction, AX
+	SYSCALL
+	MOVL	AX, ret+32(FP)
+	RET
+rt_sigaction_darwin:
+	// macOS: use sigaction via BSD syscall (46 | 0x2000000).
+	// Darwin sigaction takes 3 args (no size), matching arm64 logic.
+	MOVQ	sig+0(FP), DI
+	MOVQ	new+8(FP), SI
+	MOVQ	old+16(FP), DX
+	MOVL	$SYS_darwin_sigaction, AX
 	SYSCALL
 	MOVL	AX, ret+32(FP)
 	RET
@@ -319,8 +627,25 @@ TEXT runtime·sysMmap(SB),NOSPLIT,$0
 	MOVL	fd+24(FP), R8
 	MOVL	off+28(FP), R9
 
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	mmap_darwin
 	MOVL	$SYS_mmap, AX
 	SYSCALL
+	JMP	mmap_check
+mmap_darwin:
+	MOVL	$SYS_darwin_mmap, AX
+	SYSCALL
+	JCS	mmap_err
+	MOVQ	AX, p+32(FP)
+	MOVQ	$0, err+40(FP)
+	RET
+mmap_err:
+	NEGQ	AX
+	MOVQ	$0, p+32(FP)
+	MOVQ	AX, err+40(FP)
+	RET
+mmap_check:
 	CMPQ	AX, $0xfffffffffffff001
 	JLS	mmap_ok
 	NOTQ	AX
@@ -337,21 +662,46 @@ mmap_ok:
 TEXT runtime·sysMunmap(SB),NOSPLIT,$0
 	MOVQ	addr+0(FP), DI
 	MOVQ	n+8(FP), SI
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	munmap_darwin
 	MOVQ	$SYS_munmap, AX
 	SYSCALL
+	JMP	munmap_check
+munmap_darwin:
+	MOVQ	$SYS_darwin_munmap, AX
+	SYSCALL
+	JCS	munmap_crash
+	RET
+munmap_check:
 	CMPQ	AX, $0xfffffffffffff001
 	JLS	2(PC)
+munmap_crash:
 	MOVL	$0xf1, 0xf1  // crash
 	RET
 
 // func walltime() (sec int64, nsec int32)
 TEXT runtime·walltime(SB),NOSPLIT,$16-12
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JNE	walltime_linux
+	// macOS: use gettimeofday.
+	MOVQ	$0, DI			// arg1: NULL tz
+	MOVQ	SP, SI			// arg2: timeval*
+	MOVL	$(0x2000000+116), AX
+	SYSCALL
+	MOVQ	0(SP), AX	// sec
+	MOVQ	8(SP), DX	// usec
+	IMULQ	$1000, DX	// usec -> nsec
+	JMP	walltime_done
+walltime_linux:
 	MOVL	$0, DI // CLOCK_REALTIME
 	LEAQ	0(SP), SI
 	MOVQ	$SYS_clock_gettime, AX
 	SYSCALL
 	MOVQ	0(SP), AX	// sec
 	MOVQ	8(SP), DX	// nsec
+walltime_done:
 	MOVQ	AX, sec+0(FP)
 	MOVL	DX, nsec+8(FP)
 	RET
@@ -360,8 +710,17 @@ TEXT runtime·madvise(SB),NOSPLIT,$0
 	MOVQ	addr+0(FP), DI
 	MOVQ	n+8(FP), SI
 	MOVL	flags+16(FP), DX
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JNE	madvise_linux
+	// macOS: madvise syscall (75).
+	MOVL	$SYS_darwin_madvise, AX
+	SYSCALL
+	JMP	madvise_done
+madvise_linux:
 	MOVQ	$SYS_madvise, AX
 	SYSCALL
+madvise_done:
 	MOVL	AX, ret+24(FP)
 	RET
 
@@ -438,7 +797,12 @@ nog2:
 	SYSCALL
 	JMP	-3(PC)	// keep exiting
 
+// Note: On amd64, Linux and Darwin stack_t layouts are identical,
+// so no SS_DISABLE flag translation (2 vs 4) is needed unlike arm64.
 TEXT runtime·sigaltstack(SB),NOSPLIT,$0
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	sigaltstack_darwin
 	MOVQ	new+0(FP), DI
 	MOVQ	old+8(FP), SI
 	MOVQ	$SYS_sigaltstack, AX
@@ -447,21 +811,51 @@ TEXT runtime·sigaltstack(SB),NOSPLIT,$0
 	JLS	2(PC)
 	MOVL	$0xf1, 0xf1  // crash
 	RET
+sigaltstack_darwin:
+	MOVQ	new+0(FP), DI
+	MOVQ	old+8(FP), SI
+	MOVQ	$SYS_darwin_sigaltstack, AX
+	SYSCALL
+	JCC	2(PC)
+	MOVL	$0xf1, 0xf1  // crash
+	RET
 
 // set tls base to DI
 TEXT runtime·settls(SB),NOSPLIT,$32
+	MOVL	runtime·libc___hostos(SB), AX
+	TESTL	$8, AX		// _HOSTXNU = 8
+	JNZ	settls_darwin
+	TESTL	$32, AX		// _HOSTFREEBSD = 32
+	JNZ	settls_ok
+	// Linux: use arch_prctl to set FS base
 	ADDQ	$8, DI	// ELF wants to use -8(FS)
 	MOVQ	DI, SI
 	MOVQ	$0x1002, DI	// ARCH_SET_FS
 	MOVQ	$SYS_arch_prctl, AX
 	SYSCALL
 	CMPQ	AX, $0xfffffffffffff001
-	JLS	2(PC)
+	JLS	settls_ok
 	MOVL	$0xf1, 0xf1  // crash
 	RET
 
+settls_darwin:
+	// Darwin already provides the pthread TLS block for this thread.
+	// On cosmo/amd64 the APE loader rewrites direct Hcosmo TLS accesses
+	// from the ELF form (%fs:-8) to Darwin's reserved Go slot (%gs:0x30).
+	RET
+settls_ok:
+	RET
+
 TEXT runtime·osyield(SB),NOSPLIT,$0
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	osyield_darwin
 	MOVL	$SYS_sched_yield, AX
+	SYSCALL
+	RET
+osyield_darwin:
+	// macOS: sched_yield is BSD class 0x2000000 | 336.
+	MOVL	$(0x2000000+336), AX
 	SYSCALL
 	RET
 
@@ -469,13 +863,34 @@ TEXT runtime·sched_getaffinity(SB),NOSPLIT,$0
 	MOVQ	pid+0(FP), DI
 	MOVQ	len+8(FP), SI
 	MOVQ	buf+16(FP), DX
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	sched_getaffinity_darwin
 	MOVL	$SYS_sched_getaffinity, AX
 	SYSCALL
 	MOVL	AX, ret+24(FP)
 	RET
+sched_getaffinity_darwin:
+	// macOS: sched_getaffinity not available, fill buffer with 0xFF
+	MOVQ	buf+16(FP), DI
+	MOVQ	len+8(FP), CX
+	MOVL	$0xFF, AX
+	XORL	DX, DX
+affinity_loop:
+	CMPQ	DX, CX
+	JGE	affinity_done
+	MOVB	AL, (DI)(DX)
+	INCQ	DX
+	JMP	affinity_loop
+affinity_done:
+	MOVQ	CX, ret+24(FP)
+	RET
 
 // int access(const char *name, int mode)
 TEXT runtime·access(SB),NOSPLIT,$0
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	access_darwin
 	MOVL	$AT_FDCWD, DI
 	MOVQ	name+0(FP), SI
 	MOVL	mode+8(FP), DX
@@ -484,14 +899,43 @@ TEXT runtime·access(SB),NOSPLIT,$0
 	SYSCALL
 	MOVL	AX, ret+16(FP)
 	RET
+access_darwin:
+	MOVL	$AT_FDCWD, DI
+	MOVQ	name+0(FP), SI
+	MOVL	mode+8(FP), DX
+	MOVL	$0, R10
+	MOVL	$(0x2000000+463), AX
+	SYSCALL
+	JCS	access_darwin_err
+	MOVL	$0, AX
+	MOVL	AX, ret+16(FP)
+	RET
+access_darwin_err:
+	NEGQ	AX
+	MOVL	AX, ret+16(FP)
+	RET
 
 // int connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 TEXT runtime·connect(SB),NOSPLIT,$0-28
 	MOVL	fd+0(FP), DI
 	MOVQ	addr+8(FP), SI
 	MOVL	len+16(FP), DX
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	connect_darwin
 	MOVL	$SYS_connect, AX
 	SYSCALL
+	MOVL	AX, ret+24(FP)
+	RET
+connect_darwin:
+	MOVL	$(0x2000000+98), AX
+	SYSCALL
+	JCS	connect_darwin_err
+	MOVL	$0, AX
+	MOVL	AX, ret+24(FP)
+	RET
+connect_darwin_err:
+	NEGQ	AX
 	MOVL	AX, ret+24(FP)
 	RET
 
@@ -500,15 +944,37 @@ TEXT runtime·socket(SB),NOSPLIT,$0-20
 	MOVL	domain+0(FP), DI
 	MOVL	typ+4(FP), SI
 	MOVL	prot+8(FP), DX
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	socket_darwin
 	MOVL	$SYS_socket, AX
 	SYSCALL
+	MOVL	AX, ret+16(FP)
+	RET
+socket_darwin:
+	MOVL	$(0x2000000+97), AX
+	SYSCALL
+	JCS	socket_darwin_err
+	MOVL	AX, ret+16(FP)
+	RET
+socket_darwin_err:
+	NEGQ	AX
 	MOVL	AX, ret+16(FP)
 	RET
 
 // func sbrk0() uintptr
 TEXT runtime·sbrk0(SB),NOSPLIT,$0-8
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JEQ	sbrk0_darwin
 	MOVL	$0, DI
 	MOVL	$SYS_brk, AX
+	SYSCALL
+	MOVQ	AX, ret+0(FP)
+	RET
+sbrk0_darwin:
+	MOVL	$0, DI
+	MOVL	$SYS_darwin_brk, AX
 	SYSCALL
 	MOVQ	AX, ret+0(FP)
 	RET
@@ -522,4 +988,264 @@ TEXT runtime·callCgoMmap(SB),NOSPLIT,$0
 
 TEXT runtime·callCgoMunmap(SB),NOSPLIT,$0
 	INT	$3
+	RET
+
+// kqueue/kevent Darwin syscall wrappers.
+// These are only ever called on macOS. On Linux, cosmo/amd64 uses
+// epoll in netpoll_cosmo_epoll.go and these shims are never reached.
+
+TEXT runtime·isDarwin(SB),NOSPLIT|NOFRAME,$0
+	MOVL	runtime·libc___hostos(SB), AX
+	CMPL	AX, $_HOSTXNU
+	SETEQ	AX
+	RET
+
+// func kqueue() int32
+TEXT runtime·kqueue(SB),NOSPLIT,$0-4
+	MOVL	$SYS_darwin_kqueue, AX
+	SYSCALL
+	JCC	kqueue_ok
+	NEGL	AX
+kqueue_ok:
+	MOVL	AX, ret+0(FP)
+	RET
+
+// func kevent(kq int32, ch *keventt, nch int32, ev *keventt, nev int32, ts *timespec) int32
+TEXT runtime·kevent(SB),NOSPLIT,$0-52
+	MOVL	kq+0(FP), DI
+	MOVQ	ch+8(FP), SI
+	MOVL	nch+16(FP), DX
+	MOVQ	ev+24(FP), R10
+	MOVL	nev+32(FP), R8
+	MOVQ	ts+40(FP), R9
+	MOVL	$SYS_darwin_kevent, AX
+	SYSCALL
+	JCC	kevent_ok
+	NEGL	AX
+kevent_ok:
+	MOVL	AX, ret+48(FP)
+	RET
+
+// syslib_call*_trampoline: these are called from Go via
+// asmcgocall+FuncPCABI0 on amd64. The ABI must be ABI0 (System V)
+// because asmcgocall is itself a System V caller. On arm64 the
+// distinction does not exist, but on amd64 we must spell the entry
+// with the right ABI marker.
+
+TEXT runtime·syslib_call2_trampoline<ABI0>(SB),NOSPLIT,$0
+	// On entry: AX = fn, BX = a1, CX = a2
+	// (Go's FuncPCABI0/asmcgocall passes fn/arg via AX/BX in ABI0.)
+	// We instead receive a *syslibCall2Args through the asmcgocall
+	// indirection; see runtime·syslibCall2 in sys_cosmo_amd64_tls.go
+	// which sets up the args in stack memory.
+	// Return value: stored at *r0.
+	MOVQ	AX, BX		// arg pointer into BX (callee may clobber)
+	MOVQ	(BX), CX	// fn
+	MOVQ	8(BX), DI	// a1
+	MOVQ	16(BX), SI	// a2
+	CALL	CX
+	MOVQ	24(BX), CX	// r0 pointer
+	MOVQ	AX, (CX)
+	RET
+
+TEXT runtime·syslib_call3_trampoline<ABI0>(SB),NOSPLIT,$0
+	MOVQ	AX, BX
+	MOVQ	(BX), CX	// fn
+	MOVQ	8(BX), DI	// a1
+	MOVQ	16(BX), SI	// a2
+	MOVQ	24(BX), DX	// a3
+	CALL	CX
+	MOVQ	32(BX), CX	// r0 pointer
+	MOVQ	AX, (CX)
+	RET
+
+TEXT runtime·syslib_call6_trampoline<ABI0>(SB),NOSPLIT,$0
+	MOVQ	AX, BX
+	MOVQ	(BX), CX	// fn
+	MOVQ	8(BX), DI	// a1
+	MOVQ	16(BX), SI	// a2
+	MOVQ	24(BX), DX	// a3
+	MOVQ	32(BX), R8	// a4
+	MOVQ	40(BX), R9	// a5
+	MOVQ	48(BX), R10	// a6
+	CALL	CX
+	MOVQ	56(BX), CX	// r0 pointer
+	MOVQ	AX, (CX)
+	RET
+
+// -------------------------------------------------------------------
+// Phase 1.2: Functions present on arm64, now added to amd64.
+// -------------------------------------------------------------------
+
+// func fcntl(fd, cmd, arg int) (ret int, errno int)
+TEXT runtime·fcntl(SB),NOSPLIT|NOFRAME,$0-20
+	MOVL	fd+0(FP), DI
+	MOVL	cmd+4(FP), SI
+	MOVL	arg+8(FP), DX
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JNE	fcntl_linux
+	MOVL	$SYS_darwin_fcntl, AX
+	SYSCALL
+	JCS	fcntl_darwin_err
+	MOVL	AX, ret+12(FP)
+	MOVL	$0, errno+16(FP)
+	RET
+fcntl_darwin_err:
+	NEGL	AX
+	MOVL	AX, errno+16(FP)
+	MOVL	$-1, ret+12(FP)
+	RET
+fcntl_linux:
+	MOVL	$25, AX
+	SYSCALL
+	CMPQ	AX, $0xfffffffffffff001
+	JLS	fcntl_linux_ok
+	NEGL	AX
+	MOVL	AX, errno+16(FP)
+	MOVL	$-1, ret+12(FP)
+	RET
+fcntl_linux_ok:
+	MOVL	AX, ret+12(FP)
+	MOVL	$0, errno+16(FP)
+	RET
+
+// func mprotect(addr unsafe.Pointer, n uintptr, prot int) (ret int, errno int)
+TEXT runtime·mprotect(SB),NOSPLIT|NOFRAME,$0-28
+	MOVQ	addr+0(FP), DI
+	MOVQ	n+8(FP), SI
+	MOVL	prot+16(FP), DX
+	MOVL	runtime·libc___hostos(SB), CX
+	CMPL	CX, $_HOSTXNU
+	JNE	mprotect_linux
+	MOVL	$SYS_darwin_mprotect, AX
+	SYSCALL
+	JCS	mprotect_darwin_err
+	MOVL	AX, ret+20(FP)
+	MOVL	$0, errno+24(FP)
+	RET
+mprotect_darwin_err:
+	NEGL	AX
+	MOVL	AX, errno+24(FP)
+	MOVL	$-1, ret+20(FP)
+	RET
+mprotect_linux:
+	MOVL	$10, AX
+	SYSCALL
+	CMPQ	AX, $0xfffffffffffff001
+	JLS	mprotect_linux_ok
+	NEGL	AX
+	MOVL	AX, errno+24(FP)
+	MOVL	$-1, ret+20(FP)
+	RET
+mprotect_linux_ok:
+	MOVL	AX, ret+20(FP)
+	MOVL	$0, errno+24(FP)
+	RET
+
+// func sigactionDarwinHost(sig int, new, old *sigactiont) int32
+TEXT runtime·sigactionDarwinHost(SB),NOSPLIT|NOFRAME,$0-28
+	MOVL	sig+0(FP), DI
+	MOVQ	new+8(FP), SI
+	MOVQ	old+16(FP), DX
+	MOVQ	runtime·libc___syslib(SB), R8
+	MOVQ	SYSLIB_SIGACTION(R8), R8
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	R8
+	MOVQ	BX, SP
+	MOVL	AX, ret+24(FP)
+	RET
+
+// func pthreadSigmaskDarwinHost(how int, set, oset *sigset_t) int32
+TEXT runtime·pthreadSigmaskDarwinHost(SB),NOSPLIT|NOFRAME,$0-28
+	MOVL	how+0(FP), DI
+	MOVQ	set+8(FP), SI
+	MOVQ	oset+16(FP), DX
+	MOVQ	runtime·libc___syslib(SB), R8
+	MOVQ	SYSLIB_PTHREAD_SIGMASK(R8), R8
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	R8
+	MOVQ	BX, SP
+	MOVL	AX, ret+24(FP)
+	RET
+
+// func pthread_create_trampoline(mp unsafe.Pointer) int32
+TEXT runtime·pthread_create_trampoline(SB),NOSPLIT|NOFRAME,$0-12
+	MOVQ	mp+0(FP), R12
+	SUBQ	$16, SP
+	MOVQ	runtime·libc___syslib(SB), R8
+	MOVQ	SYSLIB_PTHREAD_CREATE(R8), R8
+	MOVQ	SP, DI		// &thread
+	XORL	SI, SI		// attr = NULL
+	LEAQ	runtime·darwinThreadEntry(SB), DX	// start_routine
+	MOVQ	R12, CX		// arg = mp
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	R8
+	MOVQ	BX, SP
+	ADDQ	$16, SP
+	MOVL	AX, ret+8(FP)
+	RET
+
+// func dispatch_semaphore_create(value uintptr) uintptr
+TEXT runtime·dispatch_semaphore_create(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ	runtime·libc___syslib(SB), R8
+	MOVQ	SYSLIB_DISPATCH_SEMAPHORE_CREATE(R8), R8
+	MOVQ	value+0(FP), DI
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	R8
+	MOVQ	BX, SP
+	MOVQ	AX, ret+8(FP)
+	RET
+
+// func dispatch_semaphore_signal(sema uintptr) uintptr
+TEXT runtime·dispatch_semaphore_signal(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ	runtime·libc___syslib(SB), R8
+	MOVQ	SYSLIB_DISPATCH_SEMAPHORE_SIGNAL(R8), R8
+	MOVQ	sema+0(FP), DI
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	R8
+	MOVQ	BX, SP
+	MOVQ	AX, ret+8(FP)
+	RET
+
+// func dispatch_semaphore_wait(sema, timeout uintptr) uintptr
+TEXT runtime·dispatch_semaphore_wait(SB),NOSPLIT|NOFRAME,$0-24
+	MOVQ	runtime·libc___syslib(SB), R8
+	MOVQ	SYSLIB_DISPATCH_SEMAPHORE_WAIT(R8), R8
+	MOVQ	sema+0(FP), DI
+	MOVQ	timeout+8(FP), SI
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	R8
+	MOVQ	BX, SP
+	MOVQ	AX, ret+16(FP)
+	RET
+
+// func dispatch_release(sema uintptr)
+TEXT runtime·dispatch_release(SB),NOSPLIT|NOFRAME,$0-8
+	MOVQ	runtime·libc___syslib(SB), R8
+	MOVQ	SYSLIB_DISPATCH_RELEASE(R8), R8
+	MOVQ	sema+0(FP), DI
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	R8
+	MOVQ	BX, SP
+	RET
+
+// func dispatch_walltime(delta uintptr) uintptr
+TEXT runtime·dispatch_walltime(SB),NOSPLIT|NOFRAME,$0-16
+	MOVQ	runtime·libc___syslib(SB), R8
+	MOVQ	SYSLIB_DISPATCH_WALLTIME(R8), R8
+	XORL	DI, DI		// ts = NULL
+	MOVQ	delta+0(FP), SI
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	R8
+	MOVQ	BX, SP
+	MOVQ	AX, ret+8(FP)
 	RET

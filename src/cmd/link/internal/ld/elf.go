@@ -2247,7 +2247,7 @@ elfobj:
 
 	if ctxt.LinkMode == LinkExternal {
 		eh.Type = uint16(elf.ET_REL)
-	} else if ctxt.BuildMode == BuildModePIE {
+	} else if ctxt.BuildMode == BuildModePIE || ctxt.HeadType == objabi.Hcosmo {
 		eh.Type = uint16(elf.ET_DYN)
 	} else {
 		eh.Type = uint16(elf.ET_EXEC)

@@ -99,13 +99,13 @@ const (
 	O_ASYNC     = 0x2000
 	O_CLOEXEC   = 0x80000
 	O_CREAT     = 0x40
-	O_DIRECTORY = 0x10000
+	O_DIRECTORY = 0x4000
 	O_DSYNC     = 0x1000
 	O_EXCL      = 0x80
-	O_LARGEFILE = 0x0
+	O_LARGEFILE = 0x20000
 	O_NDELAY    = 0x800
 	O_NOCTTY    = 0x100
-	O_NOFOLLOW  = 0x20000
+	O_NOFOLLOW  = 0x8000
 	O_NONBLOCK  = 0x800
 	O_RDONLY    = 0x0
 	O_RDWR      = 0x2
@@ -255,8 +255,68 @@ const (
 	W_OK = 0x2
 	X_OK = 0x1
 
+	// inotify event masks (Linux values).
+	IN_ACCESS        = 0x1
+	IN_MODIFY        = 0x2
+	IN_ATTRIB        = 0x4
+	IN_CLOSE_WRITE   = 0x8
+	IN_CLOSE_NOWRITE = 0x10
+	IN_OPEN          = 0x20
+	IN_MOVED_FROM    = 0x40
+	IN_MOVED_TO      = 0x80
+	IN_CREATE        = 0x100
+	IN_DELETE        = 0x200
+	IN_DELETE_SELF   = 0x400
+	IN_MOVE_SELF     = 0x800
+	IN_CLOSE         = IN_CLOSE_WRITE | IN_CLOSE_NOWRITE
+	IN_MOVE          = IN_MOVED_FROM | IN_MOVED_TO
+	IN_ALL_EVENTS    = 0xfff
+
+	IN_UNMOUNT     = 0x2000
+	IN_Q_OVERFLOW  = 0x4000
+	IN_IGNORED     = 0x8000
+	IN_ONLYDIR     = 0x1000000
+	IN_DONT_FOLLOW = 0x2000000
+	IN_EXCL_UNLINK = 0x4000000
+	IN_MASK_CREATE = 0x10000000
+	IN_MASK_ADD    = 0x20000000
+	IN_ISDIR       = 0x40000000
+	IN_ONESHOT     = 0x80000000
+
+	// inotify_init1 flags.
+	IN_CLOEXEC  = 0x80000 // O_CLOEXEC
+	IN_NONBLOCK = 0x800   // O_NONBLOCK
+
+	// SizeofInotifyEvent is the size of the Linux inotify_event struct.
+	SizeofInotifyEvent = 16
+
+	// kqueue constants for Darwin host.
+	NOTE_DELETE   = 0x1
+	NOTE_WRITE    = 0x2
+	NOTE_EXTEND   = 0x4
+	NOTE_ATTRIB   = 0x8
+	NOTE_LINK     = 0x10
+	NOTE_RENAME   = 0x20
+	NOTE_REVOKE   = 0x40
+	NOTE_FUNLOCK  = 0x100
+	NOTE_SECONDS  = 0x1
+	NOTE_USECONDS = 0x2
+	NOTE_NSECONDS = 0x4
+
+	EVFILT_VNODE = -1
+	EV_ADD       = 0x1
+	EV_DELETE    = 0x2
+	EV_ENABLE    = 0x4
+	EV_DISABLE   = 0x8
+	EV_ONESHOT   = 0x10
+	EV_CLEAR     = 0x20
+	EV_DISPATCH  = 0x80
+	EV_RECEIPT   = 0x40
+	EV_ERROR     = 0x1000
+	EV_EOF       = 0x8000
+
 	// Additional POSIX, network and Linux-like constants.
-	// Triaged subset inherited from zerrors_linux_amd64.go.
+	// Triaged subset inherited from zerrors_linux_arm64.go.
 
 	// AF_*
 	AF_BRIDGE  = 0x7
@@ -266,9 +326,6 @@ const (
 	AF_NETROM  = 0x6
 	AF_PACKET  = 0x11
 	AF_ROUTE   = 0x10
-
-	// EPOLL_*
-	EPOLL_NONBLOCK = 0x800
 
 	// F_*
 	F_EXLCK      = 0x4
@@ -293,9 +350,6 @@ const (
 	ICMPV6_FILTER = 0x1
 
 	// IN_*
-	IN_ACCESS        = 0x1
-	IN_ALL_EVENTS    = 0xfff
-	IN_ATTRIB        = 0x4
 	IN_CLASSA_HOST   = 0xffffff
 	IN_CLASSA_MAX    = 0x80
 	IN_CLASSA_NET    = 0xff000000
@@ -307,30 +361,7 @@ const (
 	IN_CLASSC_HOST   = 0xff
 	IN_CLASSC_NET    = 0xffffff00
 	IN_CLASSC_NSHIFT = 0x8
-	IN_CLOEXEC       = 0x80000
-	IN_CLOSE         = 0x18
-	IN_CLOSE_NOWRITE = 0x10
-	IN_CLOSE_WRITE   = 0x8
-	IN_CREATE        = 0x100
-	IN_DELETE        = 0x200
-	IN_DELETE_SELF   = 0x400
-	IN_DONT_FOLLOW   = 0x2000000
-	IN_EXCL_UNLINK   = 0x4000000
-	IN_IGNORED       = 0x8000
-	IN_ISDIR         = 0x40000000
 	IN_LOOPBACKNET   = 0x7f
-	IN_MASK_ADD      = 0x20000000
-	IN_MODIFY        = 0x2
-	IN_MOVE          = 0xc0
-	IN_MOVED_FROM    = 0x40
-	IN_MOVED_TO      = 0x80
-	IN_MOVE_SELF     = 0x800
-	IN_NONBLOCK      = 0x800
-	IN_ONESHOT       = 0x80000000
-	IN_ONLYDIR       = 0x1000000
-	IN_OPEN          = 0x20
-	IN_Q_OVERFLOW    = 0x4000
-	IN_UNMOUNT       = 0x2000
 
 	// IP_*
 	IP_ADD_SOURCE_MEMBERSHIP  = 0x27
@@ -351,6 +382,7 @@ const (
 	IP_MSS                    = 0x240
 	IP_MTU                    = 0xe
 	IP_MTU_DISCOVER           = 0xa
+	IP_MULTICAST_ALL          = 0x31
 	IP_MULTICAST_TTL          = 0x21
 	IP_OFFMASK                = 0x1fff
 	IP_OPTIONS                = 0x4
@@ -374,10 +406,12 @@ const (
 	IP_ROUTER_ALERT           = 0x5
 	IP_TRANSPARENT            = 0x13
 	IP_UNBLOCK_SOURCE         = 0x25
+	IP_UNICAST_IF             = 0x32
 	IP_XFRM_POLICY            = 0x11
 
 	// IPPROTO_*
 	IPPROTO_AH       = 0x33
+	IPPROTO_BEETPH   = 0x5e
 	IPPROTO_COMP     = 0x6c
 	IPPROTO_DCCP     = 0x21
 	IPPROTO_DSTOPTS  = 0x3c
@@ -391,6 +425,7 @@ const (
 	IPPROTO_IDP      = 0x16
 	IPPROTO_IGMP     = 0x2
 	IPPROTO_IPIP     = 0x4
+	IPPROTO_MH       = 0x87
 	IPPROTO_MTP      = 0x5c
 	IPPROTO_NONE     = 0x3b
 	IPPROTO_PIM      = 0x67
@@ -449,7 +484,9 @@ const (
 	IPV6_XFRM_POLICY     = 0x23
 
 	// MADV_*
+	MADV_DODUMP      = 0x11
 	MADV_DOFORK      = 0xb
+	MADV_DONTDUMP    = 0x10
 	MADV_DONTFORK    = 0xa
 	MADV_DONTNEED    = 0x4
 	MADV_HUGEPAGE    = 0xe
@@ -463,7 +500,6 @@ const (
 	MADV_WILLNEED    = 0x3
 
 	// MAP_*
-	MAP_32BIT      = 0x40
 	MAP_ANONYMOUS  = 0x20
 	MAP_DENYWRITE  = 0x800
 	MAP_EXECUTABLE = 0x1000
@@ -471,6 +507,8 @@ const (
 	MAP_FIXED      = 0x10
 	MAP_GROWSDOWN  = 0x100
 	MAP_HUGETLB    = 0x40000
+	MAP_HUGE_MASK  = 0x3f
+	MAP_HUGE_SHIFT = 0x1a
 	MAP_LOCKED     = 0x2000
 	MAP_NONBLOCK   = 0x10000
 	MAP_NORESERVE  = 0x4000
@@ -504,10 +542,12 @@ const (
 	NAME_MAX = 0xff
 
 	// O_*
-	O_DIRECT  = 0x4000
+	O_DIRECT  = 0x10000
 	O_FSYNC   = 0x101000
 	O_NOATIME = 0x40000
+	O_PATH    = 0x200000
 	O_RSYNC   = 0x101000
+	O_TMPFILE = 0x410000
 
 	// PRIO_*
 	PRIO_PGRP    = 0x1
@@ -565,6 +605,7 @@ const (
 	SCM_TIMESTAMP    = 0x1d
 	SCM_TIMESTAMPING = 0x25
 	SCM_TIMESTAMPNS  = 0x23
+	SCM_WIFI_STATUS  = 0x29
 
 	// SIOCADDDLCI_*
 	SIOCADDDLCI = 0x8980
@@ -633,12 +674,18 @@ const (
 	SO_ATTACH_FILTER                 = 0x1a
 	SO_BINDTODEVICE                  = 0x19
 	SO_BSDCOMPAT                     = 0xe
+	SO_BUSY_POLL                     = 0x2e
 	SO_DETACH_FILTER                 = 0x1b
 	SO_DOMAIN                        = 0x27
+	SO_GET_FILTER                    = 0x1a
+	SO_LOCK_FILTER                   = 0x2c
 	SO_MARK                          = 0x24
+	SO_MAX_PACING_RATE               = 0x2f
+	SO_NOFCS                         = 0x2b
 	SO_NO_CHECK                      = 0xb
 	SO_PASSCRED                      = 0x10
 	SO_PASSSEC                       = 0x22
+	SO_PEEK_OFF                      = 0x2a
 	SO_PEERCRED                      = 0x11
 	SO_PEERNAME                      = 0x1c
 	SO_PEERSEC                       = 0x1f
@@ -649,10 +696,12 @@ const (
 	SO_SECURITY_AUTHENTICATION       = 0x16
 	SO_SECURITY_ENCRYPTION_NETWORK   = 0x18
 	SO_SECURITY_ENCRYPTION_TRANSPORT = 0x17
+	SO_SELECT_ERR_QUEUE              = 0x2d
 	SO_SNDBUFFORCE                   = 0x20
 	SO_TIMESTAMP                     = 0x1d
 	SO_TIMESTAMPING                  = 0x25
 	SO_TIMESTAMPNS                   = 0x23
+	SO_WIFI_STATUS                   = 0x29
 
 	// SOL_*
 	SOL_AAL    = 0x109
@@ -665,10 +714,29 @@ const (
 	SOL_X25    = 0x106
 
 	// TCP_*
-	TCP_MAXWIN           = 0xffff
-	TCP_MAX_WINSHIFT     = 0xe
-	TCP_MD5SIG_MAXKEYLEN = 0x50
-	TCP_MSS              = 0x200
+	TCP_COOKIE_IN_ALWAYS     = 0x1
+	TCP_COOKIE_MAX           = 0x10
+	TCP_COOKIE_MIN           = 0x8
+	TCP_COOKIE_OUT_NEVER     = 0x2
+	TCP_COOKIE_PAIR_SIZE     = 0x20
+	TCP_COOKIE_TRANSACTIONS  = 0xf
+	TCP_FASTOPEN             = 0x17
+	TCP_MAXWIN               = 0xffff
+	TCP_MAX_WINSHIFT         = 0xe
+	TCP_MD5SIG_MAXKEYLEN     = 0x50
+	TCP_MSS                  = 0x200
+	TCP_MSS_DEFAULT          = 0x218
+	TCP_MSS_DESIRED          = 0x4c4
+	TCP_QUEUE_SEQ            = 0x15
+	TCP_REPAIR               = 0x13
+	TCP_REPAIR_OPTIONS       = 0x16
+	TCP_REPAIR_QUEUE         = 0x14
+	TCP_S_DATA_IN            = 0x4
+	TCP_S_DATA_OUT           = 0x8
+	TCP_THIN_DUPACK          = 0x11
+	TCP_THIN_LINEAR_TIMEOUTS = 0x10
+	TCP_TIMESTAMP            = 0x18
+	TCP_USER_TIMEOUT         = 0x12
 
 	// WSTOPPED_*
 	WSTOPPED = 0x2

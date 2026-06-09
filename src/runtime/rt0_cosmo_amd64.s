@@ -7,6 +7,8 @@
 #include "textflag.h"
 
 TEXT _rt0_amd64_cosmo(SB),NOSPLIT,$-8
+	// Save host OS from rcx (set by APE loader's Launch function)
+	MOVL	CX, runtime·libc___hostos(SB)
 	JMP	_rt0_amd64(SB)
 
 TEXT _rt0_amd64_cosmo_lib(SB),NOSPLIT,$0

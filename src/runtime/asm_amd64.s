@@ -108,6 +108,9 @@ DATA bad_cpu_msg<>+0x00(SB)/84, $"This program can only be run on AMD64 processo
 
 GLOBL bad_cpu_msg<>(SB), RODATA, $84
 
+DATA runtime·osinit_done_msg(SB)/14, $"osinit_done\n"
+GLOBL runtime·osinit_done_msg(SB), RODATA, $14
+
 // Define a list of AMD64 microarchitecture level features
 // https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels
 
@@ -282,6 +285,15 @@ needtls:
 	LEAQ	runtime·m0+m_tls(SB), DI
 	CALL	runtime·settls(SB)
 
+	// On cosmo+Darwin, TLS writes land in Darwin's reserved Go slot in the
+	// host pthread block rather than in m0+m_tls, so the Linux/ELF probe below
+	// is not meaningful there.
+#ifdef GOOS_cosmo
+	MOVL	runtime·libc___hostos(SB), AX
+	TESTL	$8, AX		// _HOSTXNU = 8
+	JNZ	ok		// Darwin: skip TLS verification
+#endif
+
 	// store through it, to make sure it works
 	get_tls(BX)
 	MOVQ	$0x123, g(BX)
@@ -293,6 +305,7 @@ ok:
 	// set the per-goroutine and per-mach "registers"
 	get_tls(BX)
 	LEAQ	runtime·g0(SB), CX
+
 	MOVQ	CX, g(BX)
 	LEAQ	runtime·m0(SB), AX
 
@@ -371,6 +384,9 @@ ok:
 	CALL	runtime·args(SB)
 	CALL	runtime·osinit(SB)
 	CALL	runtime·schedinit(SB)
+	LEAQ	runtime·osinit_done_msg(SB), SI
+	MOVL	$14, DX
+	CALL	runtime·write1(SB)
 
 	// create a new goroutine to start program
 	MOVQ	$runtime·mainPC(SB), AX		// entry
