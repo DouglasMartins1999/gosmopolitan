@@ -895,10 +895,22 @@ func schedinit() {
 	itabsinit()     // uses activeModules
 	stkobjinit()    // must run before GC starts
 	print("schedinit:modules\n")
-
+	print("schedinit:before_sigsave\n")
 	sigsave(&gp.m.sigmask)
-	print("schedinit:sigsave\n")
+	print("schedinit:sigsave_done\n")
 	initSigmask = gp.m.sigmask
+
+	goargs()
+	goenvs()
+	secure()
+	checkfds()
+	if !parsedGodebug {
+		parseRuntimeDebugVars(gogetenv("GODEBUG"))
+	}
+	finishDebugVarsSetup()
+	print("schedinit:debugvars_done\n")
+	gcinit()
+	print("schedinit:gcinit_done\n")
 
 	goargs()
 	goenvs()

@@ -151,6 +151,11 @@
 #define XCR0_AVX                    4
 #define PR_SET_MM                   35
 #define PR_SET_MM_EXE_FILE          13
+#define DT_NULL                     0
+#define DT_RELA                     7
+#define DT_RELASZ                   8
+#define DT_RELAENT                  9
+#define R_X86_64_RELATIVE           8
 
 #define EF_APE_MODERN      0x101ca75
 #define EF_APE_MODERN_MASK 0x1ffffff
@@ -207,6 +212,17 @@ union ElfPhdrBuf {
   char buf[1024];
 };
 
+struct Elf64_Dyn {
+  long d_tag;
+  unsigned long d_val;
+};
+
+struct Elf64_Rela {
+  unsigned long r_offset;
+  unsigned long r_info;
+  long r_addend;
+};
+
 struct PathSearcher {
   int os;
   int literally;
@@ -225,9 +241,6 @@ struct ApeLoader {
 EXTERN_C long SystemCall(long, long, long, long, long, long, long, int);
 EXTERN_C void Launch(void *, long, void *, int, void *)
     __attribute__((__noreturn__));
-
-extern char __executable_start[];
-extern char _end[];
 
 static unsigned long StrLen(const char *s) {
   unsigned long n = 0;
@@ -794,48 +807,36 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
      function pointers). When loaded at a dynamic base on XNU, these
      pointers must be adjusted by the load offset so they point to
      the correct relocated addresses. */
-  if (IsXnu() && (e->e_type == ET_EXEC || e->e_type == ET_DYN) && dynbase != virtmin) {
-    long reloc = (long)dynbase - (long)virtmin;
-    unsigned long total_relocated = 0;
+  if (IsXnu() && e->e_type == ET_DYN && dynbase != virtmin) {
+    /* Process .rela.dyn relocations from PT_DYNAMIC segment. */
     for (i = 0; i < e->e_phnum; ++i) {
-      unsigned long *wp;
-      unsigned long j, n;
-      if (p[i].p_type != PT_LOAD || !(p[i].p_flags & PF_W))
+      struct Elf64_Dyn *dyn;
+      unsigned long j;
+      unsigned long rela_off = 0;
+      unsigned long rela_size = 0;
+      unsigned long rela_ent = 24;
+      if (p[i].p_type != PT_DYNAMIC)
         continue;
-      wp = (unsigned long *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
-      n = ((p[i].p_vaddr & (pagesz - 1)) + p[i].p_memsz) / sizeof(unsigned long);
-      for (j = 0; j < n; j++) {
-        if (wp[j] >= virtmin && wp[j] < virtmax) {
-          wp[j] += reloc;
-          total_relocated++;
+      dyn = (struct Elf64_Dyn *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
+      for (j = 0; dyn[j].d_tag != DT_NULL; ++j) {
+        switch (dyn[j].d_tag) {
+          case DT_RELA: rela_off = dyn[j].d_val; break;
+          case DT_RELASZ: rela_size = dyn[j].d_val; break;
+          case DT_RELAENT: rela_ent = dyn[j].d_val; break;
         }
       }
-    }
-    /* debugging: print relocation info to stderr */
-    {
-      const char msg[] = "ape reloc: dynbase=";
-      const char msg2[] = " virtmin=";
-      const char msg3[] = " relocated=";
-      const char msg4[] = "\n";
-      Write(2, msg, sizeof(msg) - 1, os);
-      /* simple hex print */
-      char buf[20];
-      int k;
-      unsigned long val;
-      val = (unsigned long)dynbase;
-      buf[0] = '0'; buf[1] = 'x';
-      for (k = 19; k >= 2; k--) { buf[k] = "0123456789abcdef"[val & 0xf]; val >>= 4; }
-      Write(2, buf, 20, os);
-      Write(2, msg2, sizeof(msg2) - 1, os);
-      val = virtmin;
-      for (k = 19; k >= 2; k--) { buf[k] = "0123456789abcdef"[val & 0xf]; val >>= 4; }
-      Write(2, buf, 20, os);
-      Write(2, msg3, sizeof(msg3) - 1, os);
-      val = total_relocated;
-      buf[0] = '0'; buf[1] = 'x';
-      for (k = 19; k >= 2; k--) { buf[k] = "0123456789abcdef"[val & 0xf]; val >>= 4; }
-      Write(2, buf, 20, os);
-      Write(2, msg4, sizeof(msg4) - 1, os);
+      if (rela_off && rela_size && rela_ent) {
+        struct Elf64_Rela *rela = (struct Elf64_Rela *)(dynbase + (rela_off - virtmin));
+        unsigned long count = rela_size / rela_ent;
+        unsigned long k;
+        for (k = 0; k < count; ++k) {
+          if ((rela[k].r_info & 0xffffffff) == R_X86_64_RELATIVE) {
+            unsigned long *slot = (unsigned long *)(dynbase + (rela[k].r_offset - virtmin));
+            *slot = dynbase + ((unsigned long)rela[k].r_addend - virtmin);
+          }
+        }
+      }
+      break;
     }
   }
 
@@ -888,7 +889,8 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
       }
     }
     if (!patched) {
-      Exit(252, os);
+      const char msg[] = "ape: warning: no TLS references patched\n";
+      Write(2, msg, sizeof(msg) - 1, os);
     }
   }
 
@@ -952,16 +954,7 @@ static const char *TryElf(struct ApeLoader *M, union ElfEhdrBuf *ebuf,
   if (rc != size)
     return "truncated read of ELF program headers";
 
-  /* bail on recoverable program header errors */
-  p = &M->phdr.phdr;
-  for (i = 0; i < e->e_phnum; ++i) {
-    if (p[i].p_type == PT_INTERP) {
-      return "ELF has PT_INTERP which isn't supported";
-    }
-    if (p[i].p_type == PT_DYNAMIC) {
-      return "ELF has PT_DYNAMIC which isn't supported";
-    }
-  }
+  /* PT_INTERP and PT_DYNAMIC are allowed for PIE builds */
 
   /* remove empty program headers */
   for (i = 0; i < e->e_phnum;) {

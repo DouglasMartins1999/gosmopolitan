@@ -879,7 +879,7 @@ sched_getaffinity_darwin:
 affinity_loop:
 	CMPQ	DX, CX
 	JGE	affinity_done
-	MOVB	AL, (DI)(DX)
+	MOVB	AL, (DI)(DX*1)
 	INCQ	DX
 	JMP	affinity_loop
 affinity_done:

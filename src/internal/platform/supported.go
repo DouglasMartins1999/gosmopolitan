@@ -245,6 +245,8 @@ func DefaultPIE(goos, goarch string, isRace bool) bool {
 		return true
 	case "darwin":
 		return true
+	case "cosmo":
+		return true
 	}
 	return false
 }

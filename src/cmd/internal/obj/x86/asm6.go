@@ -2541,8 +2541,10 @@ func prefixof(ctxt *obj.Link, a *obj.Addr) int {
 			default:
 				log.Fatalf("unknown TLS base register for %v", ctxt.Headtype)
 
-			case objabi.Hcosmo,
-				objabi.Hlinux:
+			case objabi.Hcosmo:
+				return 0x64 // FS
+
+			case objabi.Hlinux:
 				if isAndroid {
 					return 0x64 // FS
 				}

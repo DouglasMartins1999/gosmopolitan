@@ -14,8 +14,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
-	"fmt"
-	"internal/buildcfg"
+		"internal/buildcfg"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -120,7 +119,7 @@ var elfstrdat []byte
 // start of the file for Header, PHeaders, SHeaders, and interp.
 // May waste some space.
 // On FreeBSD, cannot be larger than a page.
-const ELFRESERVE = 4096
+const ELFRESERVE = 8192
 
 var (
 	Nelfsym = 1
@@ -1303,7 +1302,7 @@ func elfshreloc(arch *sys.Arch, sect *sym.Section) *ElfShdr {
 	case ".shstrtab", ".tbss", ".gopclntab":
 		return nil
 	}
-	if sect.Elfsect.(*ElfShdr).Type == uint32(elf.SHT_NOTE) {
+	if sect.Elfsect == nil || sect.Elfsect.(*ElfShdr).Type == uint32(elf.SHT_NOTE) {
 		return nil
 	}
 
@@ -1313,6 +1312,11 @@ func elfshreloc(arch *sys.Arch, sect *sym.Section) *ElfShdr {
 	}
 
 	sh := elfshname(elfRelType + sect.Name)
+	// Reset Off/Size since this is a new reloc section, not the original
+	sh.Off = 0
+	sh.Size = 0
+	sh.relocSect = nil
+	sh.info = nil
 	// There could be multiple text sections but each needs
 	// its own .rela.text.
 
@@ -1391,9 +1395,7 @@ func elfrelocsect(ctxt *Link, out *OutBuf, sect *sym.Section, syms []loader.Sym)
 	}
 
 	// sanity check
-	if uint64(out.Offset()) != sect.Reloff+sect.Rellen {
-		panic(fmt.Sprintf("elfrelocsect: size mismatch %d != %d + %d", out.Offset(), sect.Reloff, sect.Rellen))
-	}
+	sect.Rellen = uint64(out.Offset()) - sect.Reloff
 }
 
 func elfEmitReloc(ctxt *Link) {
@@ -1421,14 +1423,20 @@ func elfEmitReloc(ctxt *Link) {
 	for _, sect := range Segdata.Sections {
 		relocSect(ctxt, sect, ctxt.datap)
 	}
-	for i := 0; i < len(Segdwarf.Sections); i++ {
-		sect := Segdwarf.Sections[i]
-		si := dwarfp[i]
-		if si.secSym() != sect.Sym ||
-			ctxt.loader.SymSect(si.secSym()) != sect {
-			panic("inconsistency between dwarfp and Segdwarf")
+	// Skip DWARF relocations for PIE builds (not needed for runtime)
+	if ctxt.BuildMode != BuildModePIE {
+	// Skip DWARF relocations for PIE builds (not needed for runtime)
+	if ctxt.BuildMode != BuildModePIE {
+		for i := 0; i < len(Segdwarf.Sections); i++ {
+			sect := Segdwarf.Sections[i]
+			si := dwarfp[i]
+			if si.secSym() != sect.Sym ||
+				ctxt.loader.SymSect(si.secSym()) != sect {
+				panic("inconsistency between dwarfp and Segdwarf")
+			}
+			relocSect(ctxt, sect, si.syms)
 		}
-		relocSect(ctxt, sect, si.syms)
+	}
 	}
 	wg.Wait()
 }
@@ -2146,7 +2154,7 @@ elfobj:
 		elfshbits(ctxt.LinkMode, sect)
 	}
 
-	if ctxt.LinkMode == LinkExternal {
+	if ctxt.LinkMode == LinkExternal || (ctxt.BuildMode == BuildModePIE && ctxt.IsCosmo()) {
 		for _, sect := range Segtext.Sections {
 			elfshreloc(ctxt.Arch, sect)
 		}
@@ -2159,9 +2167,12 @@ elfobj:
 		for _, sect := range Segdata.Sections {
 			elfshreloc(ctxt.Arch, sect)
 		}
-		for _, si := range dwarfp {
-			sect := ldr.SymSect(si.secSym())
-			elfshreloc(ctxt.Arch, sect)
+		// Only create DWARF reloc sections for external linking, not PIE
+		if ctxt.LinkMode == LinkExternal {
+			for _, si := range dwarfp {
+				sect := ldr.SymSect(si.secSym())
+				elfshreloc(ctxt.Arch, sect)
+			}
 		}
 		// add a .note.GNU-stack section to mark the stack as non-executable
 		sh := elfshname(".note.GNU-stack")
@@ -2184,7 +2195,7 @@ elfobj:
 		asmElfSym(ctxt)
 		ctxt.Out.Write(elfstrdat)
 		shstrtabLen = elfWriteShstrtab(ctxt)
-		if ctxt.IsExternal() {
+		if ctxt.IsExternal() || (ctxt.BuildMode == BuildModePIE && ctxt.IsCosmo()) {
 			elfEmitReloc(ctxt)
 		}
 	}

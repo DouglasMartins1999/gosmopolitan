@@ -740,6 +740,10 @@ func extreloc(ctxt *Link, ldr *loader.Loader, s loader.Sym, r loader.Reloc) (loa
 		objabi.R_DWTXTADDR_U3, objabi.R_DWTXTADDR_U4:
 		return rr, false
 	}
+	// Verify the symbol has an ELF symbol; skip if not.
+	if rr.Xsym != 0 && ElfSymForReloc(ctxt, rr.Xsym) == 0 {
+		return rr, false
+	}
 	return rr, true
 }
 
