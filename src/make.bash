@@ -219,39 +219,105 @@ fi
 ./cmd/dist/dist bootstrap -a $vflag $GO_DISTFLAGS "$@"
 rm -f ./cmd/dist/dist
 
-# Build APE loader for Darwin ARM64 (embedded in GOOS=cosmo binaries).
+# Build APE loaders for Darwin (embedded in GOOS=cosmo binaries).
 # Must run after bootstrap because bootstrap recreates pkg/tool/.
-# On Darwin ARM64, compiles from source. On other platforms, uses the
-# pre-compiled fallback in ape/ape-m1.gz.
+# On Darwin, compiles loaders natively or cross-compiles for the other arch.
+# On non-Darwin, copies pre-compiled fallbacks to pkg/tool for the linker.
+
+build_ape_loader() {
+	local src_file="$1" arch="$2" out_name="$3" extra_flags="$4"
+	local ape_tool_dir="$GOROOT/pkg/tool/darwin_${arch}"
+	mkdir -p "$ape_tool_dir"
+	if command -v clang >/dev/null 2>&1; then
+		echo "Building APE loader (${out_name}.gz) for darwin/${arch}..."
+		local clang_flags="-O2"
+		if [[ "$arch" == "amd64" ]] && [[ "$(uname -m)" == "arm64" ]]; then
+			clang_flags="$clang_flags -arch x86_64"
+		elif [[ "$arch" == "arm64" ]] && [[ "$(uname -m)" == "x86_64" ]]; then
+			clang_flags="$clang_flags -arch arm64"
+		fi
+		# shellcheck disable=SC2086
+		clang $clang_flags -I"$GOROOT" -I"$GOROOT/ape" -Wl,-e,_XnuEntrypoint \
+			-o "$ape_tool_dir/$out_name" \
+			"$GOROOT/ape/start.S" "$src_file" "$GOROOT/ape/launch.S" "$GOROOT/ape/systemcall.S" \
+			$extra_flags 2>/dev/null \
+		|| echo "WARNING: failed to compile APE loader for darwin/${arch}" >&2
+		if [[ -f "$ape_tool_dir/$out_name" ]]; then
+			gzip -c "$ape_tool_dir/$out_name" > "$ape_tool_dir/${out_name}.gz"
+			cp "$ape_tool_dir/${out_name}.gz" "$GOROOT/ape/${out_name}.gz"
+			rm -f "$ape_tool_dir/$out_name"
+			echo "APE loader (${out_name}.gz): $ape_tool_dir/${out_name}.gz"
+		fi
+	else
+		echo "WARNING: clang not found, skipping APE loader build for darwin/${arch}" >&2
+	fi
+}
+
+copy_ape_fallback() {
+	local name="$1" arch="$2"
+	local ape_tool_dir="$GOROOT/pkg/tool/darwin_${arch}"
+	if [[ -f "$GOROOT/ape/${name}.gz" ]]; then
+		mkdir -p "$ape_tool_dir"
+		cp "$GOROOT/ape/${name}.gz" "$ape_tool_dir/${name}.gz"
+	fi
+}
+
 case "$(uname)-$(uname -m)" in
 Darwin-arm64)
+	# arm64: compile ape-m1.c (has its own main, no start.S needed)
 	if [[ -f ../ape/ape-m1.c ]]; then
 		ape_tool_dir="$GOROOT/pkg/tool/darwin_arm64"
 		mkdir -p "$ape_tool_dir"
 		if command -v clang >/dev/null 2>&1; then
-			echo "Building APE loader (ape-m1.gz)..."
+			echo "Building APE loader (ape-m1.gz) for darwin/arm64..."
 			clang -O2 -o "$ape_tool_dir/ape-m1" ../ape/ape-m1.c \
 				-framework CoreFoundation -framework Security 2>/dev/null \
-				|| clang -O2 -o "$ape_tool_dir/ape-m1" ../ape/ape-m1.c 2>/dev/null \
-				|| echo "WARNING: failed to compile APE loader" >&2
+			|| clang -O2 -o "$ape_tool_dir/ape-m1" ../ape/ape-m1.c 2>/dev/null \
+			|| echo "WARNING: failed to compile APE loader for darwin/arm64" >&2
 			if [[ -f "$ape_tool_dir/ape-m1" ]]; then
 				gzip -c "$ape_tool_dir/ape-m1" > "$ape_tool_dir/ape-m1.gz"
 				cp "$ape_tool_dir/ape-m1.gz" "$GOROOT/ape/ape-m1.gz"
 				rm -f "$ape_tool_dir/ape-m1"
-				echo "APE loader: $ape_tool_dir/ape-m1.gz"
+				echo "APE loader (ape-m1.gz): $ape_tool_dir/ape-m1.gz"
 			fi
 		else
-			echo "WARNING: clang not found, skipping APE loader build" >&2
+			echo "WARNING: clang not found, skipping APE loader build for darwin/arm64" >&2
+		fi
+	fi
+	# amd64: cross-compile loader.c (needs start.S, launch.S, systemcall.S)
+	if [[ -f ../ape/loader.c ]]; then
+		build_ape_loader "../ape/loader.c" "amd64" "ape-x86_64"
+	fi
+	;;
+Darwin-x86_64)
+	# amd64: compile loader.c (needs start.S, launch.S, systemcall.S)
+	if [[ -f ../ape/loader.c ]]; then
+		build_ape_loader "../ape/loader.c" "amd64" "ape-x86_64"
+	fi
+	# arm64: cross-compile ape-m1.c (has its own main, standalone)
+	if [[ -f ../ape/ape-m1.c ]]; then
+		ape_tool_dir="$GOROOT/pkg/tool/darwin_arm64"
+		mkdir -p "$ape_tool_dir"
+		if command -v clang >/dev/null 2>&1; then
+			echo "Building APE loader (ape-m1.gz) for darwin/arm64..."
+			clang -O2 -arch arm64 -o "$ape_tool_dir/ape-m1" ../ape/ape-m1.c \
+				-framework CoreFoundation -framework Security 2>/dev/null \
+			|| echo "WARNING: failed to compile APE loader for darwin/arm64" >&2
+			if [[ -f "$ape_tool_dir/ape-m1" ]]; then
+				gzip -c "$ape_tool_dir/ape-m1" > "$ape_tool_dir/ape-m1.gz"
+				cp "$ape_tool_dir/ape-m1.gz" "$GOROOT/ape/ape-m1.gz"
+				rm -f "$ape_tool_dir/ape-m1"
+				echo "APE loader (ape-m1.gz): $ape_tool_dir/ape-m1.gz"
+			fi
+		else
+			echo "WARNING: clang not found, skipping APE loader build for darwin/arm64" >&2
 		fi
 	fi
 	;;
 *)
-	# Non-Darwin: copy pre-compiled fallback to pkg/tool for the linker.
-	if [[ -f "$GOROOT/ape/ape-m1.gz" ]]; then
-		ape_tool_dir="$GOROOT/pkg/tool/darwin_arm64"
-		mkdir -p "$ape_tool_dir"
-		cp "$GOROOT/ape/ape-m1.gz" "$ape_tool_dir/ape-m1.gz"
-	fi
+	# Non-Darwin: copy pre-compiled fallbacks to pkg/tool for the linker.
+	copy_ape_fallback "ape-m1" "arm64"
+	copy_ape_fallback "ape-x86_64" "amd64"
 	;;
 esac
 

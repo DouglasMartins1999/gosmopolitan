@@ -120,7 +120,7 @@ func findAPEX86_64Loader() []byte {
 // R_X86_64_RELATIVE entries in .rela.dyn. This covers pointers that the Go
 // linker may not have generated R_ADDR relocations for (e.g., in gopclntab).
 // Returns the modified elfData with PT_DYNAMIC + .rela.dyn added.
-func emitDynRela(elfData []byte) []byte {
+func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 	if len(elfData) < 64 || string(elfData[0:4]) != elfMagic {
 		return elfData
 	}
@@ -176,7 +176,7 @@ func emitDynRela(elfData []byte) []byte {
 				relaVaddr := uint64(0)
 				relaSize := uint64(0)
 				for j := uint64(0); j+16 <= dynFilesz; j += 16 {
-					dTag := binary.LittleEndian.ToInt64(elfData[dynFileOff+int(j):])
+					dTag := int64(binary.LittleEndian.Uint64(elfData[dynFileOff+int(j):]))
 					dVal := binary.LittleEndian.Uint64(elfData[dynFileOff+int(j)+8:])
 					if dTag == 0 {
 						break
@@ -241,17 +241,11 @@ func emitDynRela(elfData []byte) []byte {
 	relaLen := uint64(len(relaBuf))
 	relaAligned := (relaLen + 4095) &^ 4095
 
-	// Find where to append data (after all existing content)
-	maxEnd := uint64(0)
-	for _, s := range segs {
-		if s.offset+s.filesz > maxEnd {
-			maxEnd = s.offset + s.filesz
-		}
-	}
-	relaDataOffset := maxEnd
+	// Find where to append data (after all existing content, using file size)
+	relaDataOffset := (uint64(len(elfData)) + 4095) &^ 4095 // page-align after full file
 
 	// Create PT_LOAD for .rela.dyn data
-	relaVaddr := virtmax // place after all existing segments
+	relaVaddr := (virtmax + 4095) &^ 4095 // page-align after all existing segments
 	relaLoad := make([]byte, 56)
 	binary.LittleEndian.PutUint32(relaLoad[0:], 1)       // p_type = PT_LOAD
 	binary.LittleEndian.PutUint32(relaLoad[4:], 4)        // p_flags = PF_R
@@ -260,33 +254,8 @@ func emitDynRela(elfData []byte) []byte {
 	binary.LittleEndian.PutUint64(relaLoad[32:], relaLen)        // p_filesz
 	binary.LittleEndian.PutUint64(relaLoad[40:], relaLen)        // p_memsz
 
-	// Create PT_DYNAMIC pointing to .rela.dyn
-	// Dynamic entries: DT_RELA, DT_RELASZ, DT_RELAENT, DT_NULL
-	dynVaddr := relaVaddr + relaAligned // place dynamic after .rela.dyn
-	dynEntries := make([]byte, 0, 64)
-	// DT_RELA
-	dynEntries = binary.LittleEndian.AppendUint64(dynEntries, 7)
-	dynEntries = binary.LittleEndian.AppendUint64(dynEntries, relaVaddr)
-	// DT_RELASZ
-	dynEntries = binary.LittleEndian.AppendUint64(dynEntries, 8)
-	dynEntries = binary.LittleEndian.AppendUint64(dynEntries, relaLen)
-	// DT_RELAENT
-	dynEntries = binary.LittleEndian.AppendUint64(dynEntries, 9)
-	dynEntries = binary.LittleEndian.AppendUint64(dynEntries, 24)
-	// DT_NULL
-	dynEntries = binary.LittleEndian.AppendUint64(dynEntries, 0)
-	dynEntries = binary.LittleEndian.AppendUint64(dynEntries, 0)
-
-	dynLoad := make([]byte, 56)
-	binary.LittleEndian.PutUint32(dynLoad[0:], 2)        // p_type = PT_DYNAMIC
-	binary.LittleEndian.PutUint32(dynLoad[4:], 6)        // p_flags = PF_R|PF_W
-	binary.LittleEndian.PutUint64(dynLoad[8:], relaDataOffset+relaAligned) // p_offset
-	binary.LittleEndian.PutUint64(dynLoad[16:], dynVaddr)                  // p_vaddr
-	binary.LittleEndian.PutUint64(dynLoad[32:], uint64(len(dynEntries)))    // p_filesz
-	binary.LittleEndian.PutUint64(dynLoad[40:], uint64(len(dynEntries)))    // p_memsz
-
-	// Build the output: original ELF + padding + .rela.dyn + PT_DYNAMIC
-	newData := make([]byte, 0, len(elfData)+int(relaAligned)+len(dynEntries))
+	// Build the output: original ELF + padding + .rela.dyn
+	newData := make([]byte, 0, len(elfData)+int(relaAligned))
 	newData = append(newData, elfData...)
 
 	// Pad to alignment
@@ -301,34 +270,50 @@ func emitDynRela(elfData []byte) []byte {
 		newData = append(newData, 0)
 	}
 
-	// Append PT_DYNAMIC entries
-	dynDataOffset := uint64(len(newData))
-	newData = append(newData, dynEntries...)
+	// Disable original PT_DYNAMIC by setting p_type to PT_NULL (0)
+	// so the loader will skip it and use our new PT_DYNAMIC instead.
+	for i := 0; i < int(ePhnum); i++ {
+		off := int(ePhoff) + i*ePhentsize
+		if binary.LittleEndian.Uint32(newData[off:]) == 2 { // PT_DYNAMIC
+			binary.LittleEndian.PutUint32(newData[off:], 0) // set to PT_NULL
+			break
+		}
+	}
 
-	// Now we need to add the 2 new program headers and update e_phnum
-	// The program headers are at offset ePhoff
-	// We'll write them after the existing program headers
-	newPhoff := uint64(ePhoff) + uint64(ePhnum)*uint64(ePhentsize)
+	// Create new PT_DYNAMIC pointing to .rela.dyn data
+	dynVaddr := relaVaddr + relaAligned
+	dynLoad := make([]byte, 56)
+	binary.LittleEndian.PutUint32(dynLoad[0:], 2)                              // p_type = PT_DYNAMIC
+	binary.LittleEndian.PutUint32(dynLoad[4:], 6)                              // p_flags = PF_R|PF_W
+	binary.LittleEndian.PutUint64(dynLoad[8:], relaDataOffset+relaAligned)     // p_offset
+	binary.LittleEndian.PutUint64(dynLoad[16:], dynVaddr)                      // p_vaddr
+	binary.LittleEndian.PutUint64(dynLoad[32:], 64)                            // p_filesz (4 entries * 16 bytes)
+	binary.LittleEndian.PutUint64(dynLoad[40:], 64)                            // p_memsz
 
-	// Update ELF header: e_phnum += 2, e_phoff stays the same
-	// But we need to shift the ELF data to make room for the new program headers
-	// Actually, there's space between end of program headers and first PT_LOAD
-	// ePhoff + ePhnum*ePhentsize = 0x40 + 10*56 = 0x278
-	// First PT_LOAD starts at 0x10000
-	// Space available: 0x10000 - 0x278 = 0xFD88 bytes (plenty for 2 headers)
+	// Write dynamic entries into the .rela.dyn padding area (after relaBuf)
+	de := relaLen // offset within the appended data
+	// DT_RELA
+	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 7); de += 8
+	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], relaVaddr); de += 8
+	// DT_RELASZ
+	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 8); de += 8
+	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], relaLen); de += 8
+	// DT_RELAENT
+	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 9); de += 8
+	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 24); de += 8
+	// DT_NULL
+	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 0); de += 8
+	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 0)
 
-	// Insert 2 new program headers after existing ones
+	// Write both new program headers into space after existing ones
 	insertPos := int(ePhoff) + int(ePhnum)*ePhentsize
-	newData2 := make([]byte, 0, len(newData)+2*ePhentsize)
-	newData2 = append(newData2, newData[:insertPos]...)
-	newData2 = append(newData2, relaLoad...)
-	newData2 = append(newData2, dynLoad...)
-	newData2 = append(newData2, newData[insertPos:]...)
+	copy(newData[insertPos:], relaLoad)
+	copy(newData[insertPos+ePhentsize:], dynLoad)
 
-	// Update ELF header: e_phnum
-	binary.LittleEndian.PutUint16(newData2[56:58], ePhnum+2)
+	// Update ELF header: e_phnum += 2
+	binary.LittleEndian.PutUint16(newData[56:58], ePhnum+2)
 
-	return newData2
+	return newData
 }
 func (ctxt *Link) convertToAPE() {
 	if ctxt.HeadType != objabi.Hcosmo {
@@ -352,7 +337,7 @@ func (ctxt *Link) convertToAPE() {
 	}
 
 	// Emit .rela.dyn for absolute pointers not covered by existing relocations
-	elfData = emitDynRela(elfData)
+	elfData = emitDynRela(elfData, uint64(apeHeaderSize))
 
 	// Get ELF program headers
 	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
@@ -396,7 +381,7 @@ func (ctxt *Link) convertToAPE() {
 	for i := 0; i < int(elfPhnum); i++ {
 		phoff := phdrBase + i*phentsize
 		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
-		if pType == 1 { // PT_LOAD
+		if pType == 1 { // PT_LOAD only
 			offField := phoff + 8 // p_offset field
 			old := binary.LittleEndian.Uint64(elfData[offField : offField+8])
 			binary.LittleEndian.PutUint64(elfData[offField:offField+8], old+uint64(apeHeaderSize))
@@ -529,6 +514,7 @@ func makeAPEHeader(elfData []byte, elfEntry, elfPhoff uint64, elfPhnum uint16, a
 	// Add the main execution logic
 	script.WriteString(`o="$0"
 [ -x "$o" ] || o=$(command -v "$0" 2>/dev/null) || o="$0"
+case "$o" in /*) ;; *) o="$(cd "$(dirname "$o")" 2>/dev/null && echo "$(pwd)/$(basename "$o")")" || o="./$o" ;; esac
 case "$(uname -s)" in
 Linux*)
   t="${TMPDIR:-/tmp}/.ape.$$.$(id -u)"
@@ -706,8 +692,8 @@ func makeEmbeddedElfHeader(origElf []byte, elfOffset uint64, pageSize uint64, ar
 	hdr[6] = 1                             // ELF version
 	hdr[7] = elfOSABIFreeBSD               // FreeBSD ABI per spec
 
-	// Object file type
-	binary.LittleEndian.PutUint16(hdr[16:], elfTypeExec)
+	// Object file type - copy from original ELF (ET_EXEC or ET_DYN)
+	binary.LittleEndian.PutUint16(hdr[16:], binary.LittleEndian.Uint16(origElf[16:18]))
 
 	// Machine type
 	switch arch {

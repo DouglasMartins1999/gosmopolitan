@@ -71,7 +71,26 @@ _Launch:
 
 #else
 
-	mov	%r8,%rsp
+	//	x86_64 Launch for Cosmopolitan APE loader.
+	//
+	//	Arguments (SysV ABI):
+	//	  rdi = sp (original stack pointer with argc/argv/envp/auxv)
+	//	  rsi = entry point address
+	//	  rdx = exe path (not used by entry, kept for compat)
+	//	  rcx = host OS code (passed to Go runtime via libc___hostos)
+	//	  r8  = sp (same as rdi, used as stack base)
+	//	  r9  = syslib pointer (Darwin only, passed via R15)
+	//
+	//	The Go entry point (_rt0_amd64) expects:
+	//	  0(SP) = argc
+	//	  8(SP) = argv[0]
+	//	  ...
+	//	  We set RSP = r8 (original sp) and jump to entry.
+	//	  The original sp already contains argc/argv/envp/auxv from
+	//	  the kernel/exec call that started this process.
+
+	mov	%r8,%rsp	// Set stack to original sp
+	mov	%r9,%r15	// Pass syslib pointer via R15
 	xor	%r8d,%r8d
 	xor	%r9d,%r9d
 	xor	%r10d,%r10d
@@ -79,13 +98,13 @@ _Launch:
 	xor	%r12d,%r12d
 	xor	%r13d,%r13d
 	xor	%r14d,%r14d
-	xor	%r15d,%r15d
-	push	%rsi
+	// R15 preserved = syslib pointer (or 0 on non-Darwin)
+	push	%rsi		// Push entry point as return address
 	xor	%esi,%esi
 	xor	%ebp,%ebp
 	xor	%ebx,%ebx
 	xor	%eax,%eax
-	ret
+	ret			// Jump to entry point (pops from stack)
 
 #endif
 	.endfn	Launch,globl

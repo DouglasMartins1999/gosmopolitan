@@ -16,7 +16,15 @@
 │ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR             │
 │ PERFORMANCE OF THIS SOFTWARE.                                                │
 ╚─────────────────────────────────────────────────────────────────────────────*/
+#include "libc/dce.h"
 #include "ape/ape.h"
+
+#if defined(__APPLE__) && defined(__x86_64__)
+#include <dlfcn.h>
+#include <limits.h>
+#include <pthread.h>
+#include <spawn.h>
+#endif
 
 /**
  * @fileoverview APE Loader for GNU/Systemd/XNU/FreeBSD/NetBSD/OpenBSD
@@ -239,8 +247,170 @@ struct ApeLoader {
 };
 
 EXTERN_C long SystemCall(long, long, long, long, long, long, long, int);
-EXTERN_C void Launch(void *, long, void *, int, void *)
+EXTERN_C void Launch(void *, long, void *, int, void *, void *)
     __attribute__((__noreturn__));
+
+/*
+ * Syslib struct: must match cosmoSyslib in sys_cosmo_amd64_tls.go exactly.
+ */
+#define SYSLIB_MAGIC   0x62696c73
+#define SYSLIB_VERSION 13
+
+struct Syslib {
+  int magic;
+  int version;
+  long fork;
+  long pipe;
+  long clock_gettime;
+  long nanosleep;
+  long mmap;
+  long jitSupported;
+  long jitProtect;
+  long icacheInv;
+  long pthread_create;
+  long pthread_exit;
+  long pthread_kill;
+  long pthread_sigmask;
+  long pthread_setname;
+  long dispatch_sem_create;
+  long dispatch_sem_signal;
+  long dispatch_sem_wait;
+  long dispatch_walltime;
+  long pthread_self;
+  long dispatch_release;
+  long raise;
+  long pthread_join;
+  long pthread_yield;
+  int pthread_stack_min;
+  int sizeof_pthread_attr;
+  long pthread_attr_init;
+  long pthread_attr_destroy;
+  long pthread_attr_setstacksize;
+  long pthread_attr_setguardsize;
+  long exit;
+  long close;
+  long munmap;
+  long openat;
+  long write;
+  long read;
+  long sigaction;
+  long pselect;
+  long mprotect;
+  long sigaltstack;
+  long getentropy;
+  long sem_open;
+  long sem_unlink;
+  long sem_close;
+  long sem_post;
+  long sem_wait;
+  long sem_trywait;
+  long getrlimit;
+  long setrlimit;
+  long dlopen;
+  long dlsym;
+  long dlclose;
+  long dlerror;
+  long pthread_cpu_number_np;
+  long sysctl;
+  long sysctlbyname;
+  long sysctlnametomib;
+  long posix_spawn;
+  long posix_spawn_file_actions_init;
+  long posix_spawn_file_actions_destroy;
+  long posix_spawn_file_actions_addclose;
+  long posix_spawn_file_actions_adddup2;
+  long posix_spawn_file_actions_addchdir_np;
+  int sizeof_posix_spawn_file_actions;
+  int _pad492;
+  long gosmo_posix_spawn;
+};
+
+#if defined(__APPLE__) && defined(__x86_64__)
+static struct Syslib g_syslib;
+static void Bzero(void *, unsigned long);
+static long Write(int, const void *, unsigned long, int);
+
+static void InitSyslib(void) {
+  void *h;
+  Bzero(&g_syslib, sizeof(g_syslib));
+  g_syslib.magic = SYSLIB_MAGIC;
+  g_syslib.version = SYSLIB_VERSION;
+  h = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY);
+  if (!h) {
+    const char msg[] = "ape: dlopen(libSystem) failed\n";
+    Write(2, msg, sizeof(msg) - 1, XNU);
+    return;
+  }
+#define RESOLVE(field, name) g_syslib.field = (long)dlsym(h, name)
+  RESOLVE(fork, "fork");
+  RESOLVE(pipe, "pipe");
+  RESOLVE(clock_gettime, "clock_gettime");
+  RESOLVE(nanosleep, "nanosleep");
+  RESOLVE(mmap, "mmap");
+  RESOLVE(jitSupported, "pthread_jit_write_protect_supported_np");
+  RESOLVE(jitProtect, "pthread_jit_write_protect_np");
+  RESOLVE(icacheInv, "sys_icache_invalidate");
+  RESOLVE(pthread_create, "pthread_create");
+  RESOLVE(pthread_exit, "pthread_exit");
+  RESOLVE(pthread_kill, "pthread_kill");
+  RESOLVE(pthread_sigmask, "pthread_sigmask");
+  RESOLVE(pthread_setname, "pthread_setname_np");
+  RESOLVE(dispatch_sem_create, "dispatch_semaphore_create");
+  RESOLVE(dispatch_sem_signal, "dispatch_semaphore_signal");
+  RESOLVE(dispatch_sem_wait, "dispatch_semaphore_wait");
+  RESOLVE(dispatch_walltime, "dispatch_walltime");
+  RESOLVE(pthread_self, "pthread_self");
+  RESOLVE(dispatch_release, "dispatch_release");
+  RESOLVE(raise, "raise");
+  RESOLVE(pthread_join, "pthread_join");
+  RESOLVE(pthread_yield, "pthread_yield_np");
+  g_syslib.pthread_stack_min = PTHREAD_STACK_MIN;
+  g_syslib.sizeof_pthread_attr = sizeof(pthread_attr_t);
+  RESOLVE(pthread_attr_init, "pthread_attr_init");
+  RESOLVE(pthread_attr_destroy, "pthread_attr_destroy");
+  RESOLVE(pthread_attr_setstacksize, "pthread_attr_setstacksize");
+  RESOLVE(pthread_attr_setguardsize, "pthread_attr_setguardsize");
+  RESOLVE(exit, "exit");
+  RESOLVE(close, "close");
+  RESOLVE(munmap, "munmap");
+  RESOLVE(openat, "openat");
+  RESOLVE(write, "write");
+  RESOLVE(read, "read");
+  RESOLVE(sigaction, "sigaction");
+  RESOLVE(pselect, "pselect");
+  RESOLVE(mprotect, "mprotect");
+  RESOLVE(sigaltstack, "sigaltstack");
+  RESOLVE(getentropy, "getentropy");
+  RESOLVE(sem_open, "sem_open");
+  RESOLVE(sem_unlink, "sem_unlink");
+  RESOLVE(sem_close, "sem_close");
+  RESOLVE(sem_post, "sem_post");
+  RESOLVE(sem_wait, "sem_wait");
+  RESOLVE(sem_trywait, "sem_trywait");
+  RESOLVE(getrlimit, "getrlimit");
+  RESOLVE(setrlimit, "setrlimit");
+  g_syslib.dlopen = (long)dlopen;
+  g_syslib.dlsym = (long)dlsym;
+  g_syslib.dlclose = (long)dlclose;
+  g_syslib.dlerror = (long)dlerror;
+  RESOLVE(pthread_cpu_number_np, "pthread_cpu_number_np");
+  RESOLVE(sysctl, "sysctl");
+  RESOLVE(sysctlbyname, "sysctlbyname");
+  RESOLVE(sysctlnametomib, "sysctlnametomib");
+  RESOLVE(posix_spawn, "posix_spawn");
+  RESOLVE(posix_spawn_file_actions_init, "posix_spawn_file_actions_init");
+  RESOLVE(posix_spawn_file_actions_destroy, "posix_spawn_file_actions_destroy");
+  RESOLVE(posix_spawn_file_actions_addclose,
+          "posix_spawn_file_actions_addclose");
+  RESOLVE(posix_spawn_file_actions_adddup2,
+          "posix_spawn_file_actions_adddup2");
+  RESOLVE(posix_spawn_file_actions_addchdir_np,
+          "posix_spawn_file_actions_addchdir_np");
+  g_syslib.sizeof_posix_spawn_file_actions =
+      sizeof(posix_spawn_file_actions_t);
+#undef RESOLVE
+}
+#endif
 
 static unsigned long StrLen(const char *s) {
   unsigned long n = 0;
@@ -726,6 +896,7 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
     if (rc < 0)
       Pexit(os, exe, rc, "pie mmap");
     dynbase = rc;
+    { static const char m[] = "DBG: dynbase OK\n"; Write(2, m, sizeof(m)-1, os); }
     if (dynbase & (pagesz - 1)) {
       Pexit(os, exe, 0, "OS mmap incongruent w/ AT_PAGESZ");
     }
@@ -796,9 +967,12 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
     }
   }
 
+  { static const char m[] = "DBG: segments OK\n"; Write(2, m, sizeof(m)-1, os); }
+
   /* finish up */
   Close(fd, os);
   Msyscall(dynbase + code, codesize, os);
+  { static const char m[] = "DBG: rela start\n"; Write(2, m, sizeof(m)-1, os); }
 
   /*
      Relocate absolute pointers in writable segments.
@@ -895,9 +1069,20 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
   }
 
   /* call program entrypoint */
-  Launch(IsFreebsd() ? sp : 0,
-         e->e_type == ET_EXEC ? e->e_entry : dynbase + (e->e_entry - virtmin),
-         exe, os, sp);
+  {
+    long entry = e->e_type == ET_EXEC
+                     ? e->e_entry
+                     : dynbase + (e->e_entry - virtmin);
+    { static const char m[] = "DBG: pre-launch\n"; Write(2, m, sizeof(m)-1, os); }
+    void *syslib_ptr = 0;
+#if defined(__APPLE__) && defined(__x86_64__)
+    if (IsXnu()) {
+      InitSyslib();
+      syslib_ptr = &g_syslib;
+    }
+#endif
+    Launch(IsFreebsd() ? sp : 0, entry, exe, os, sp, syslib_ptr);
+  }
 }
 
 static const char *TryElf(struct ApeLoader *M, union ElfEhdrBuf *ebuf,
@@ -953,6 +1138,8 @@ static const char *TryElf(struct ApeLoader *M, union ElfEhdrBuf *ebuf,
     return "failed to read ELF program headers";
   if (rc != size)
     return "truncated read of ELF program headers";
+
+  p = &M->phdr.phdr;
 
   /* PT_INTERP and PT_DYNAMIC are allowed for PIE builds */
 
@@ -1050,9 +1237,18 @@ EXTERN_C __attribute__((__noreturn__)) void ApeLoader(long di, long *sp,
 
   (void)Printf;
 
+  {
+    const char msg[] = "ape: ApeLoader entered\n";
+    Write(2, msg, sizeof(msg) - 1, dl);
+  }
+
   /* detect freebsd */
   if (SupportsXnu() && dl == XNU) {
     os = XNU;
+    {
+      const char msg[] = "ape: os=XNU\n";
+      Write(2, msg, sizeof(msg) - 1, dl);
+    }
   } else if (SupportsFreebsd() && di) {
     os = FREEBSD;
     sp = (long *)di;
