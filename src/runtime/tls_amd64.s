@@ -11,10 +11,10 @@
 // Host OS bit flags — must match runtime/cosmo_hostos.go and cosmo.HOSTXNU.
 #define _HOSTXNU 8
 
-// load_g loads g from TLS. On Darwin host, it reads the pthread base from
-// %gs:0 and then indexes it with runtime.tls_g_darwin, mirroring the arm64
-// cosmo path that uses a discovered Darwin TLS slot. On other hosts, it uses
-// the standard %fs-based TLS access.
+// load_g loads g from TLS. On Darwin host, reads g from the pthread TLS block
+// at a fixed offset. On other hosts, uses the standard %fs-based TLS access.
+//
+//go:nosplit
 TEXT runtime·load_g(SB),NOSPLIT,$0
 	MOVL	runtime·libc___hostos(SB), AX
 	CMPL	AX, $_HOSTXNU
@@ -26,14 +26,13 @@ TEXT runtime·load_g(SB),NOSPLIT,$0
 	RET
 
 load_g_darwin:
-	CALL	runtime·readTLSBase(SB)
-	MOVQ	runtime·tls_g_darwin(SB), CX
-	MOVQ	(AX)(CX*1), R14
+	MOVQ	0x30(GS), R14
 	RET
 
-// save_g saves g to TLS. On Darwin host, it writes into the discovered TLS
-// slot off the pthread base returned by %gs:0. On other hosts, it uses the
-// standard %fs-based TLS access.
+// save_g saves g to TLS. On Darwin host, writes g to the pthread TLS block.
+// On other hosts, uses the standard %fs-based TLS access.
+//
+//go:nosplit
 TEXT runtime·save_g(SB),NOSPLIT,$0
 	MOVL	runtime·libc___hostos(SB), AX
 	CMPL	AX, $_HOSTXNU
@@ -45,11 +44,5 @@ TEXT runtime·save_g(SB),NOSPLIT,$0
 	RET
 
 save_g_darwin:
-	CALL	runtime·readTLSBase(SB)
-	MOVQ	runtime·tls_g_darwin(SB), CX
-	MOVQ	R14, (AX)(CX*1)
+	MOVQ	R14, 0x30(GS)
 	RET
-
-// tls_g_darwin is the discovered offset of g within Darwin's pthread TLS block.
-DATA runtime·tls_g_darwin+0(SB)/8, $0
-GLOBL runtime·tls_g_darwin(SB), NOPTR, $8

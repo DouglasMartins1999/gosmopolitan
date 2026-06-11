@@ -254,7 +254,7 @@ EXTERN_C void Launch(void *, long, void *, int, void *, void *)
  * Syslib struct: must match cosmoSyslib in sys_cosmo_amd64_tls.go exactly.
  */
 #define SYSLIB_MAGIC   0x62696c73
-#define SYSLIB_VERSION 13
+#define SYSLIB_VERSION 14
 
 struct Syslib {
   int magic;
@@ -323,6 +323,17 @@ struct Syslib {
   int sizeof_posix_spawn_file_actions;
   int _pad492;
   long gosmo_posix_spawn;
+  long pthread_key_create;
+  long pthread_setspecific;
+  long pthread_mutex_init;
+  long pthread_mutex_lock;
+  long pthread_mutex_unlock;
+  long pthread_mutex_destroy;
+  long pthread_cond_init;
+  long pthread_cond_wait;
+  long pthread_cond_timedwait_relative_np;
+  long pthread_cond_signal;
+  long pthread_cond_destroy;
 };
 
 #if defined(__APPLE__) && defined(__x86_64__)
@@ -408,6 +419,18 @@ static void InitSyslib(void) {
           "posix_spawn_file_actions_addchdir_np");
   g_syslib.sizeof_posix_spawn_file_actions =
       sizeof(posix_spawn_file_actions_t);
+  RESOLVE(pthread_key_create, "pthread_key_create");
+  RESOLVE(pthread_setspecific, "pthread_setspecific");
+  RESOLVE(pthread_mutex_init, "pthread_mutex_init");
+  RESOLVE(pthread_mutex_lock, "pthread_mutex_lock");
+  RESOLVE(pthread_mutex_unlock, "pthread_mutex_unlock");
+  RESOLVE(pthread_mutex_destroy, "pthread_mutex_destroy");
+  RESOLVE(pthread_cond_init, "pthread_cond_init");
+  RESOLVE(pthread_cond_wait, "pthread_cond_wait");
+  RESOLVE(pthread_cond_timedwait_relative_np,
+          "pthread_cond_timedwait_relative_np");
+  RESOLVE(pthread_cond_signal, "pthread_cond_signal");
+  RESOLVE(pthread_cond_destroy, "pthread_cond_destroy");
 #undef RESOLVE
 }
 #endif
@@ -991,7 +1014,7 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
       unsigned long rela_ent = 24;
       if (p[i].p_type != PT_DYNAMIC)
         continue;
-      dyn = (struct Elf64_Dyn *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
+      dyn = (struct Elf64_Dyn *)(dynbase + (p[i].p_vaddr - virtmin));
       for (j = 0; dyn[j].d_tag != DT_NULL; ++j) {
         switch (dyn[j].d_tag) {
           case DT_RELA: rela_off = dyn[j].d_val; break;
@@ -1015,7 +1038,7 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
   }
 
   /*
-     x86_64 Hcosmo code uses the ELF local-exec TLS form (%fs:-8). When the
+     x86_64 Hcosmo code may embed direct ELF TLS references using %fs. When the
      same binary runs on Darwin, Go must instead use Darwin's reserved Go TLS
      slot at %gs:0x30. Rewrite those direct TLS references before entering the
      program so the runtime can use the host-native TLS contract without
@@ -1032,16 +1055,16 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
       pagesz_aligned = (len + pagesz - 1) & -pagesz;
       /* make writable temporarily */
       Mprotect(base, pagesz_aligned, PROT_READ | PROT_WRITE | PROT_EXEC, os);
-      /* scan for any FS-prefixed instruction accessing %fs:-8
-         Pattern: 64 [modrm] [sib/opcode] ... 25 f8 ff ff ff
-         The 0x64 byte is the FS segment override prefix.
-         The 25 f8 ff ff ff is the SIB+disp32 for offset -8.
-         We replace the 0x64 prefix with 0x65 (GS) and the
-         offset -8 with 0x30 (Darwin TLS convention). */
+      /* Scan for the two TLS forms emitted by the Go amd64 backend:
+         1) ELF local-exec g loads/stores using %fs:-8
+         2) ABI wrappers loading g with movq %fs:0, %r14
+         Both need to become Darwin's %gs:0x30 Go TLS slot. */
       for (j = 0; j + 8 < len; j++) {
-        if (base[j]     == 0x64 &&
-            base[j + 4] == 0x25 &&
-            base[j + 5] == 0xf8 &&
+        if (base[j] != 0x64)
+          continue;
+        if (base[j + 4] != 0x25)
+          continue;
+        if (base[j + 5] == 0xf8 &&
             base[j + 6] == 0xff &&
             base[j + 7] == 0xff &&
             base[j + 8] == 0xff) {
@@ -1050,6 +1073,15 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
           base[j + 6] = 0x00;
           base[j + 7] = 0x00;
           base[j + 8] = 0x00;
+          patched++;
+          continue;
+        }
+        if (base[j + 5] == 0x00 &&
+            base[j + 6] == 0x00 &&
+            base[j + 7] == 0x00 &&
+            base[j + 8] == 0x00) {
+          base[j] = 0x65;     /* %gs */
+          base[j + 5] = 0x30; /* offset 0x30 */
           patched++;
         }
       }
@@ -1070,9 +1102,9 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
 
   /* call program entrypoint */
   {
-    long entry = e->e_type == ET_EXEC
-                     ? e->e_entry
-                     : dynbase + (e->e_entry - virtmin);
+    long entry = (e->e_type == ET_DYN || IsXnu())
+                     ? dynbase + (e->e_entry - virtmin)
+                     : e->e_entry;
     { static const char m[] = "DBG: pre-launch\n"; Write(2, m, sizeof(m)-1, os); }
     void *syslib_ptr = 0;
 #if defined(__APPLE__) && defined(__x86_64__)

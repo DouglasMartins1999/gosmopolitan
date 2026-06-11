@@ -291,11 +291,7 @@ needtls:
 #ifdef GOOS_cosmo
 	MOVL	runtime·libc___hostos(SB), AX
 	TESTL	$8, AX		// _HOSTXNU = 8
-	JZ	2(PC)
-	CALL	runtime·initTLSDarwinAmd64(SB)
-	MOVL	runtime·libc___hostos(SB), AX
-	TESTL	$8, AX		// Darwin: skip TLS verification
-	JNZ	ok
+	JNZ	ok		// Darwin: skip TLS verification
 #endif
 
 	// store through it, to make sure it works

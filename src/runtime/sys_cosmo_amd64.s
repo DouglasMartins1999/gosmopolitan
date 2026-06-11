@@ -1031,13 +1031,9 @@ kevent_ok:
 // with the right ABI marker.
 
 TEXT runtime·syslib_call2_trampoline<ABI0>(SB),NOSPLIT,$0
-	// On entry: AX = fn, BX = a1, CX = a2
-	// (Go's FuncPCABI0/asmcgocall passes fn/arg via AX/BX in ABI0.)
-	// We instead receive a *syslibCall2Args through the asmcgocall
-	// indirection; see runtime·syslibCall2 in sys_cosmo_amd64_tls.go
-	// which sets up the args in stack memory.
-	// Return value: stored at *r0.
-	MOVQ	AX, BX		// arg pointer into BX (callee may clobber)
+	// asmcgocall enters the trampoline using the host SysV ABI, so DI
+	// carries the pointer to syslibCall2Args.
+	MOVQ	DI, BX		// arg pointer into BX (callee may clobber)
 	MOVQ	(BX), CX	// fn
 	MOVQ	8(BX), DI	// a1
 	MOVQ	16(BX), SI	// a2
@@ -1047,7 +1043,7 @@ TEXT runtime·syslib_call2_trampoline<ABI0>(SB),NOSPLIT,$0
 	RET
 
 TEXT runtime·syslib_call3_trampoline<ABI0>(SB),NOSPLIT,$0
-	MOVQ	AX, BX
+	MOVQ	DI, BX
 	MOVQ	(BX), CX	// fn
 	MOVQ	8(BX), DI	// a1
 	MOVQ	16(BX), SI	// a2
@@ -1058,7 +1054,7 @@ TEXT runtime·syslib_call3_trampoline<ABI0>(SB),NOSPLIT,$0
 	RET
 
 TEXT runtime·syslib_call6_trampoline<ABI0>(SB),NOSPLIT,$0
-	MOVQ	AX, BX
+	MOVQ	DI, BX
 	MOVQ	(BX), CX	// fn
 	MOVQ	8(BX), DI	// a1
 	MOVQ	16(BX), SI	// a2

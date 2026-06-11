@@ -84,6 +84,17 @@ type cosmoSyslib struct {
 	posixSpawnFileActionsAddchdirNP uintptr
 	sizeofPosixSpawnFileActions     int32
 	gosmoPosixSpawn                 uintptr
+	pthreadKeyCreate                uintptr
+	pthreadSetspecific              uintptr
+	pthreadMutexInit                uintptr
+	pthreadMutexLock                uintptr
+	pthreadMutexUnlock              uintptr
+	pthreadMutexDestroy             uintptr
+	pthreadCondInit                 uintptr
+	pthreadCondWait                 uintptr
+	pthreadCondTimedwaitRelativeNp  uintptr
+	pthreadCondSignal               uintptr
+	pthreadCondDestroy              uintptr
 }
 
 type syslibCall2Args struct {
@@ -116,8 +127,6 @@ func syslib_call2_trampoline()
 func syslib_call3_trampoline()
 func syslib_call6_trampoline()
 
-var pthreadKeyCreateName = []byte("pthread_key_create\x00")
-var pthreadSetspecificName = []byte("pthread_setspecific\x00")
 var cosmoTLSKey pthreadkey
 var cosmoDarwinPosixSpawnFn uintptr
 var cosmoDarwinPosixSpawnFileActionsInitFn uintptr
@@ -154,31 +163,25 @@ func syslibCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
 //go:nosplit
 func tlsinitCosmoDarwin(tlsg *uintptr, tlsbase *[_PTHREAD_KEYS_MAX]uintptr) {
 	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
-	if syslib == nil || syslib.dlsym == 0 {
-		abort()
-	}
-
-	pthreadKeyCreate := syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadKeyCreateName[0])))
-	pthreadSetspecific := syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadSetspecificName[0])))
-	if pthreadKeyCreate == 0 || pthreadSetspecific == 0 {
+	if syslib == nil || syslib.pthreadKeyCreate == 0 || syslib.pthreadSetspecific == 0 {
 		abort()
 	}
 
 	var k pthreadkey
-	if int32(syslibCall2(pthreadKeyCreate, uintptr(unsafe.Pointer(&k)), 0)) != 0 {
+	if int32(syslibCall2(syslib.pthreadKeyCreate, uintptr(unsafe.Pointer(&k)), 0)) != 0 {
 		abort()
 	}
 	cosmoTLSKey = k
 
 	const magic = 0xc476c475c47957
-	if int32(syslibCall2(pthreadSetspecific, uintptr(k), magic)) != 0 {
+	if int32(syslibCall2(syslib.pthreadSetspecific, uintptr(k), magic)) != 0 {
 		abort()
 	}
 
 	for i, x := range tlsbase {
 		if x == magic {
 			*tlsg = uintptr(i * goarch.PtrSize)
-			syslibCall2(pthreadSetspecific, uintptr(k), 0)
+			syslibCall2(syslib.pthreadSetspecific, uintptr(k), 0)
 			return
 		}
 	}
@@ -217,18 +220,15 @@ func cosmoDarwinInitOptionalSymbols() {
 	cosmoDarwinPosixSpawnFileActionsAddchdirNPFn = syslib.posixSpawnFileActionsAddchdirNP
 	cosmoDarwinGosmoPosixSpawnFn = syslib.gosmoPosixSpawn
 
-	// Resolve pthread functions for Darwin semaphore implementation
-	if syslib.dlsym != 0 {
-		pthreadMutexInitFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadMutexInitName[0])))
-		pthreadMutexLockFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadMutexLockName[0])))
-		pthreadMutexUnlockFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadMutexUnlockName[0])))
-		pthreadCondInitFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadCondInitName[0])))
-		pthreadCondWaitFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadCondWaitName[0])))
-		pthreadCondTimedwaitRelativeNpFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadCondTimedwaitRelativeNpName[0])))
-		pthreadCondSignalFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadCondSignalName[0])))
-		pthreadMutexDestroyFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadMutexDestroyName[0])))
-		pthreadCondDestroyFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&pthreadCondDestroyName[0])))
-	}
+	pthreadMutexInitFn = syslib.pthreadMutexInit
+	pthreadMutexLockFn = syslib.pthreadMutexLock
+	pthreadMutexUnlockFn = syslib.pthreadMutexUnlock
+	pthreadCondInitFn = syslib.pthreadCondInit
+	pthreadCondWaitFn = syslib.pthreadCondWait
+	pthreadCondTimedwaitRelativeNpFn = syslib.pthreadCondTimedwaitRelativeNp
+	pthreadCondSignalFn = syslib.pthreadCondSignal
+	pthreadMutexDestroyFn = syslib.pthreadMutexDestroy
+	pthreadCondDestroyFn = syslib.pthreadCondDestroy
 }
 
 //go:linkname syscall_cosmoDarwinPosixSpawnAddr syscall.cosmoDarwinPosixSpawnAddr
