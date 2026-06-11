@@ -795,9 +795,7 @@ nog2:
 	SYSCALL
 	JMP	-3(PC)	// keep exiting
 
-// Note: On amd64, Linux and Darwin stack_t layouts are identical,
-// so no SS_DISABLE flag translation (2 vs 4) is needed unlike arm64.
-TEXT runtime·sigaltstack(SB),NOSPLIT,$0
+TEXT runtime·sigaltstack(SB),NOSPLIT,$64
 	MOVL	runtime·libc___hostos(SB), CX
 	CMPL	CX, $_HOSTXNU
 	JEQ	sigaltstack_darwin
@@ -810,12 +808,59 @@ TEXT runtime·sigaltstack(SB),NOSPLIT,$0
 	MOVL	$0xf1, 0xf1  // crash
 	RET
 sigaltstack_darwin:
-	MOVQ	new+0(FP), DI
-	MOVQ	old+8(FP), SI
+	MOVQ	old+8(FP), R8
+	MOVQ	R8, 24(SP)
+	MOVQ	new+0(FP), R9
+	TESTQ	R9, R9
+	JEQ	sigaltstack_darwin_nonew
+	MOVQ	0(R9), AX
+	MOVQ	AX, 0(SP)	// Darwin ss_sp
+	MOVQ	16(R9), AX
+	MOVQ	AX, 8(SP)	// Darwin ss_size
+	MOVL	8(R9), AX	// Cosmopolitan ss_flags
+	XORL	DX, DX
+	TESTL	$2, AX		// Cosmopolitan _SS_DISABLE
+	JZ	sigaltstack_darwin_newflags_done
+	MOVL	$4, DX		// Darwin _SS_DISABLE
+	MOVQ	8(SP), AX
+	TESTQ	AX, AX
+	JNZ	sigaltstack_darwin_newflags_done
+	MOVQ	$32768, 8(SP)	// Darwin rejects SS_DISABLE with size == 0.
+sigaltstack_darwin_newflags_done:
+	MOVL	DX, 16(SP)	// Darwin ss_flags
+	LEAQ	0(SP), DI
+	JMP	sigaltstack_darwin_have_new
+sigaltstack_darwin_nonew:
+	XORQ	DI, DI
+sigaltstack_darwin_have_new:
+	MOVQ	24(SP), R8
+	TESTQ	R8, R8
+	JEQ	sigaltstack_darwin_noold
+	LEAQ	32(SP), SI
+	JMP	sigaltstack_darwin_call
+sigaltstack_darwin_noold:
+	XORQ	SI, SI
+sigaltstack_darwin_call:
 	MOVQ	$SYS_darwin_sigaltstack, AX
 	SYSCALL
-	JCC	2(PC)
+	JCC	sigaltstack_darwin_ok
 	MOVL	$0xf1, 0xf1  // crash
+sigaltstack_darwin_ok:
+	MOVQ	24(SP), R8
+	TESTQ	R8, R8
+	JEQ	sigaltstack_darwin_ret
+	MOVQ	32(SP), AX
+	MOVQ	AX, 0(R8)	// Cosmopolitan ss_sp
+	MOVQ	40(SP), AX
+	MOVQ	AX, 16(R8)	// Cosmopolitan ss_size
+	MOVL	48(SP), AX	// Darwin ss_flags
+	XORL	DX, DX
+	TESTL	$4, AX		// Darwin _SS_DISABLE
+	JZ	sigaltstack_darwin_oldflags_done
+	MOVL	$2, DX		// Cosmopolitan _SS_DISABLE
+sigaltstack_darwin_oldflags_done:
+	MOVL	DX, 8(R8)	// Cosmopolitan ss_flags
+sigaltstack_darwin_ret:
 	RET
 
 // set tls base to DI

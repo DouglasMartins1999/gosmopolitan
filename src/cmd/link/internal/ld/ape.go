@@ -116,9 +116,10 @@ func findAPEX86_64Loader() []byte {
 	return nil
 }
 
-// emitDynRela scans all PT_LOAD segments for absolute pointers and generates
-// R_X86_64_RELATIVE entries in .rela.dyn. This covers pointers that the Go
-// linker may not have generated R_ADDR relocations for (e.g., in gopclntab).
+// emitDynRela scans non-executable PT_LOAD segments for absolute pointers and
+// generates R_X86_64_RELATIVE entries in .rela.dyn. This covers absolute
+// addresses baked into Go metadata tables that must be rebased when Darwin
+// loads the ET_DYN image at a randomized address.
 //
 // The output is laid out so a single new PT_LOAD carries both the .rela.dyn
 // table and the dynamic entry vector, and the new PT_DYNAMIC points into
@@ -126,12 +127,11 @@ func findAPEX86_64Loader() []byte {
 // page not covered by any PT_LOAD, which made the APE loader fall off the
 // end of mapped memory on darwin/amd64.
 //
-// Only writable PT_LOAD segments are scanned. Text and rodata legitimately
-// contain 8-byte values that look like absolute pointers but are not, and
-// emitting relocations for them corrupts unrelated constants. The Go linker
-// already emits R_ADDR relocations for real data references, so the only
-// ones we must add are absolute pointers in writable data (gopclntab,
-// moduledata tables, etc.).
+// Executable PT_LOAD segments are excluded because text may contain immediates
+// that merely look like absolute pointers, and rewriting code slots is not
+// safe. Read-only data segments are included because Go stores many metadata
+// pointers there (including function-entry pointers used during runtime
+// bootstrap), and those must be relocated just like writable data.
 //
 // Returns the modified elfData with PT_DYNAMIC + .rela.dyn added.
 func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
@@ -149,6 +149,7 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 		ptNull      = 0
 		ptLoad      = 1
 		ptDynamic   = 2
+		pfX         = 1
 		pfR         = 4
 		pfW         = 2
 		pfRW        = 6
@@ -195,6 +196,11 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 	}
 
 	// Collect existing .rela.dyn offsets to avoid double-relocation.
+	// We validate the PT_DYNAMIC content before using it: if the .dynamic
+	// section contains garbage (e.g., uninitialized data from a linker bug),
+	// we skip it entirely rather than risk poisoning existingRelocs with
+	// fake r_offset values that would prevent emitDynRela from generating
+	// the relocations we need.
 	existingRelocs := make(map[uint64]bool)
 	for i := 0; i < int(ePhnum); i++ {
 		off := int(ePhoff) + i*ePhentsize
@@ -203,9 +209,33 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 		}
 		dynVaddr := binary.LittleEndian.Uint64(elfData[off+16:])
 		dynFilesz := binary.LittleEndian.Uint64(elfData[off+32:])
+		if dynFilesz < dynEnt {
+			continue
+		}
 		for _, s := range segs {
 			if s.vaddr <= dynVaddr && dynVaddr < s.vaddr+s.memsz {
 				dynFileOff := int(s.offset) + int(dynVaddr-s.vaddr)
+				if dynFileOff+int(dynFilesz) > len(elfData) {
+					break
+				}
+				// Validate that the .dynamic section contains at least
+				// one recognized DT_* tag before trusting its contents.
+				// Garbage sections will have random d_tag values that
+				// don't match any known constant.
+				validDyn := false
+				for j := uint64(0); j+dynEnt <= dynFilesz; j += dynEnt {
+					dTag := int64(binary.LittleEndian.Uint64(elfData[dynFileOff+int(j):]))
+					if dTag == dynTagNull || dTag == dynTagRela || dTag == dynTagRelaS ||
+						dTag == dynTagRelaE || dTag == 1 /* DT_NEEDED */ || dTag == 5 /* DT_STRTAB */ ||
+						dTag == 6 /* DT_SYMTAB */ || dTag == 10 /* DT_STRSZ */ || dTag == 11 /* DT_SYMENT */ ||
+						dTag == 23 /* DT_RELACOUNT */ || dTag == 24 /* DT_PLTGOT */ {
+						validDyn = true
+						break
+					}
+				}
+				if !validDyn {
+					break
+				}
 				relaVaddr := uint64(0)
 				relaSize := uint64(0)
 				for j := uint64(0); j+dynEnt <= dynFilesz; j += dynEnt {
@@ -221,13 +251,26 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 						relaSize = dVal
 					}
 				}
-				if relaVaddr != 0 && relaSize != 0 {
+				if relaVaddr != 0 && relaSize != 0 &&
+					relaSize%relaEnt == 0 && relaSize < 1<<30 {
 					for _, s2 := range segs {
 						if s2.vaddr <= relaVaddr && relaVaddr < s2.vaddr+s2.memsz {
 							relaFileOff := int(s2.offset) + int(relaVaddr-s2.vaddr)
+							if relaFileOff+int(relaSize) > len(elfData) {
+								break
+							}
 							for k := uint64(0); k+relaEnt <= relaSize; k += relaEnt {
 								rOff := binary.LittleEndian.Uint64(elfData[relaFileOff+int(k):])
-								existingRelocs[rOff] = true
+								rInfo := binary.LittleEndian.Uint64(elfData[relaFileOff+int(k)+8:])
+								if (rInfo & 0xffffffff) == 8 { // R_X86_64_RELATIVE only
+									existingRelocs[rOff] = true
+									// DEBUG: log first few
+									if len(existingRelocs) <= 200 {
+										f2, _ := os.OpenFile("/tmp/emitDynRela_exist", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+										fmt.Fprintf(f2, "existingRelocs[0x%x]=true (rInfo=0x%x)\n", rOff, rInfo)
+										f2.Close()
+									}
+								}
 							}
 							break
 						}
@@ -238,16 +281,24 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 		}
 	}
 
-	// Scan writable PT_LOAD segments for absolute pointers. Skip text and
-	// rodata; see emitDynRela's docstring for the rationale.
+	// Scan non-executable PT_LOAD segments for absolute pointers.
 	type relocEntry struct {
 		offset, addend uint64
 	}
 	var entries []relocEntry
+	// DEBUG: check specific pointer
+	if len(elfData) > 0x1acf60 {
+		dbgVal := binary.LittleEndian.Uint64(elfData[0x1acf58:])
+		_ = os.WriteFile("/tmp/emitDynRela_dbg", []byte(fmt.Sprintf("val_at_1acf58=0x%x\n", dbgVal)), 0644)
+	}
 	for _, s := range segs {
-		if s.flags&pfW == 0 {
+		if s.flags&pfR == 0 || s.flags&pfX != 0 {
 			continue
 		}
+		// DEBUG
+		f, _ := os.OpenFile("/tmp/emitDynRela_allsegs", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+		fmt.Fprintf(f, "seg: vaddr=0x%x offset=0x%x filesz=%d memsz=%d flags=%d\n", s.vaddr, s.offset, s.filesz, s.memsz, s.flags)
+		f.Close()
 		for j := uint64(0); j+8 <= s.filesz; j += 8 {
 			fileOff := int(s.offset) + int(j)
 			if fileOff+8 > len(elfData) {
@@ -255,6 +306,9 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 			}
 			val := binary.LittleEndian.Uint64(elfData[fileOff:])
 			vaddr := s.vaddr + j
+			if fileOff == 0x1acf58 {
+				_ = os.WriteFile("/tmp/emitDynRela_hit", []byte(fmt.Sprintf("at offset 0x%x val=0x%x vaddr=0x%x existing=%v\n", fileOff, val, vaddr, existingRelocs[vaddr])), 0644)
+			}
 			if val >= virtmin && val < virtmax && !existingRelocs[vaddr] {
 				entries = append(entries, relocEntry{vaddr, val})
 			}
@@ -281,16 +335,19 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 	segSizeAligned := (segSize + pageSize - 1) &^ (pageSize - 1)
 
 	// Anchor the new PT_LOAD right after the highest existing segment
-	// (virtual) and the highest existing file offset, then page-align
+	// (virtual) and the actual end of the ELF file data, then page-align
 	// both ends so the loader can mmap them independently.
-	segFileOffset := (fileMax + pageSize - 1) &^ (pageSize - 1)
+	// Use len(elfData) instead of fileMax because the ELF file may contain
+	// data beyond the last PT_LOAD segment (e.g., section headers, debug info).
+	segFileOffset := (uint64(len(elfData)) + pageSize - 1) &^ (pageSize - 1)
 	segVaddr := (virtmax + pageSize - 1) &^ (pageSize - 1)
 
 	relaVaddr := segVaddr
 	dynVaddr := segVaddr + relaLen
 
 	// Build the output: original ELF + padding + new segment bytes.
-	newData := make([]byte, 0, int(segFileOffset)+int(segSizeAligned))
+	segTotal := segSizeAligned + (segFileOffset - uint64(len(elfData)))
+	newData := make([]byte, 0, int(segFileOffset)+int(segTotal))
 	newData = append(newData, elfData...)
 	for uint64(len(newData)) < segFileOffset {
 		newData = append(newData, 0)
@@ -299,12 +356,16 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 	// Append .rela.dyn entries.
 	newData = append(newData, relaBuf...)
 
+	// DEBUG: dump first relocation entry
+	if len(relaBuf) >= 24 {
+		_ = os.WriteFile("/tmp/emitDynRela_rela0", relaBuf[:24], 0644)
+	}
+	_ = os.WriteFile("/tmp/emitDynRela_info", []byte(fmt.Sprintf("segFileOffset=0x%x segVaddr=0x%x relaLen=%d dynEnt=%d newDataLen=%d relaBufLen=%d\n", segFileOffset, segVaddr, relaLen, len(relaBuf)/relaEnt, len(newData), len(relaBuf))), 0644)
+
 	// Append the dynamic vector (DT_RELA, DT_RELASZ, DT_RELAENT, DT_NULL).
-	pos := int(segFileOffset) + int(relaLen)
 	writeDyn := func(tag, val uint64) {
-		binary.LittleEndian.PutUint64(newData[pos:], tag)
-		binary.LittleEndian.PutUint64(newData[pos+8:], val)
-		pos += dynEnt
+		newData = binary.LittleEndian.AppendUint64(newData, tag)
+		newData = binary.LittleEndian.AppendUint64(newData, val)
 	}
 	writeDyn(dynTagRela, relaVaddr)
 	writeDyn(dynTagRelaS, relaLen)
@@ -396,6 +457,17 @@ func (ctxt *Link) convertToAPE() {
 	// Get ELF entry point for the embedded header
 	elfEntry := binary.LittleEndian.Uint64(elfData[24:32])
 
+	// DEBUG: print program headers before adjustment
+	for i := 0; i < int(elfPhnum); i++ {
+		phoff := phdrBase + i*phentsize
+		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
+		pFlags := binary.LittleEndian.Uint32(elfData[phoff+4 : phoff+8])
+		pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
+		pVaddr := binary.LittleEndian.Uint64(elfData[phoff+16 : phoff+24])
+		pFilesz := binary.LittleEndian.Uint64(elfData[phoff+32 : phoff+40])
+		fmt.Fprintf(os.Stderr, "DEBUG pre-adj PH[%d]: type=%d flags=%d offset=0x%x vaddr=0x%x filesz=0x%x\n", i, pType, pFlags, pOffset, pVaddr, pFilesz)
+	}
+
 	// Try to load the pre-signed macOS loader.
 	// ARM64: ape-m1.gz (pre-signed, for Apple Silicon)
 	// x86_64: ape-x86_64.gz (APE loader for Intel Macs)
@@ -436,6 +508,14 @@ func (ctxt *Link) convertToAPE() {
 		offField := phoff + 8 // p_offset field
 		old := binary.LittleEndian.Uint64(elfData[offField : offField+8])
 		binary.LittleEndian.PutUint64(elfData[offField:offField+8], old+uint64(apeHeaderSize))
+	}
+
+	// DEBUG: print program headers after adjustment
+	for i := 0; i < int(elfPhnum); i++ {
+		phoff := phdrBase + i*phentsize
+		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
+		pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
+		fmt.Fprintf(os.Stderr, "DEBUG post-adj PH[%d]: type=%d offset=0x%x\n", i, pType, pOffset)
 	}
 
 	// Write the ELF payload at the expected offset
@@ -600,7 +680,7 @@ Darwin*)
 	script.WriteString(`    ;;
   arm64)
 `)
-	if len(loaderData) > 0 {
+	if arch == sys.ARM64 && len(loaderData) > 0 {
 		// Pre-signed loader embedded: extract, cache, and exec.
 		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName)
 		script.WriteString(`    [ -x "$t" ] && exec "$t" "$o" "$@"
@@ -655,15 +735,14 @@ exit 1
 		// Replace the LOADER_OFFSET placeholder in the script
 		placeholder := []byte("LOADER_OFFSET")
 		offsetStr := []byte(fmt.Sprintf("%d", loaderOffset))
-		// Find and replace in the header (script is already copied there)
+		// Find and replace all occurrences in the header (script is already copied there)
 		for i := scriptOffset; i < scriptOffset+len(scriptBytes)-len(placeholder); i++ {
 			if bytes.Equal(header[i:i+len(placeholder)], placeholder) {
 				// Replace with the actual offset (pad with spaces to maintain script length)
 				copy(header[i:], offsetStr)
 				for j := len(offsetStr); j < len(placeholder); j++ {
-					header[i+len(offsetStr)+j-len(offsetStr)] = ' '
+					header[i+j] = ' '
 				}
-				break
 			}
 		}
 	}

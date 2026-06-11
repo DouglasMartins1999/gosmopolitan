@@ -849,6 +849,7 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
   unsigned long dynbase;
   unsigned long virtmin, virtmax;
   unsigned long a, b, c, d, i, j;
+  unsigned long applied = 0;
 
   /* validate elf */
   code = 0;
@@ -1005,6 +1006,18 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
      pointers must be adjusted by the load offset so they point to
      the correct relocated addresses. */
   if (IsXnu() && e->e_type == ET_DYN && dynbase != virtmin) {
+    for (i = 0; i < e->e_phnum; ++i) {
+      unsigned char *base;
+      unsigned long len;
+      if (p[i].p_type != PT_LOAD || !(p[i].p_flags & PF_R) || (p[i].p_flags & PF_X))
+        continue;
+      if (p[i].p_flags & PF_W)
+        continue;
+      base = (unsigned char *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
+      len = (p[i].p_vaddr & (pagesz - 1)) + p[i].p_memsz;
+      Mprotect(base, (len + pagesz - 1) & -pagesz, PROT_READ | PROT_WRITE, os);
+    }
+    { static const char m[] = "DBG: reloc enter\n"; Write(2, m, sizeof(m)-1, os); }
     /* Process .rela.dyn relocations from PT_DYNAMIC segment. */
     for (i = 0; i < e->e_phnum; ++i) {
       struct Elf64_Dyn *dyn;
@@ -1014,6 +1027,7 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
       unsigned long rela_ent = 24;
       if (p[i].p_type != PT_DYNAMIC)
         continue;
+      { static const char m[] = "DBG: found PT_DYNAMIC\n"; Write(2, m, sizeof(m)-1, os); }
       dyn = (struct Elf64_Dyn *)(dynbase + (p[i].p_vaddr - virtmin));
       for (j = 0; dyn[j].d_tag != DT_NULL; ++j) {
         switch (dyn[j].d_tag) {
@@ -1026,14 +1040,43 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
         struct Elf64_Rela *rela = (struct Elf64_Rela *)(dynbase + (rela_off - virtmin));
         unsigned long count = rela_size / rela_ent;
         unsigned long k;
-        for (k = 0; k < count; ++k) {
+        { static const char m[] = "DBG: count="; Write(2, m, sizeof(m)-1, os);
+          char ibuf[21]; Itoa(ibuf, (long)count); Write(2, ibuf, StrLen(ibuf), os);
+          static const char nl[] = "\n"; Write(2, nl, 1, os); }
+        /* Show first entry's r_info for debugging */
+        if (count > 0) {
+          { char buf[32]; int m = 0;
+            unsigned long ri = rela[0].r_info;
+            buf[m++]='r'; buf[m++]='0'; buf[m++]=':';
+            int h;
+            for (h = 15; h >= 0; h--) {
+              unsigned d = (ri >> (h*4)) & 0xf;
+              buf[m++] = d < 10 ? '0'+d : 'a'+d-10;
+            }
+            buf[m++]='\n'; Write(2, buf, m, os); }
+        }
+        for (k = 0; k < count; k++) {
           if ((rela[k].r_info & 0xffffffff) == R_X86_64_RELATIVE) {
             unsigned long *slot = (unsigned long *)(dynbase + (rela[k].r_offset - virtmin));
             *slot = dynbase + ((unsigned long)rela[k].r_addend - virtmin);
+            applied++;
           }
         }
       }
       break;
+    }
+    for (i = 0; i < e->e_phnum; ++i) {
+      unsigned char *base;
+      unsigned long len;
+      int prot;
+      if (p[i].p_type != PT_LOAD || !(p[i].p_flags & PF_R) || (p[i].p_flags & PF_X))
+        continue;
+      if (p[i].p_flags & PF_W)
+        continue;
+      base = (unsigned char *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
+      len = (p[i].p_vaddr & (pagesz - 1)) + p[i].p_memsz;
+      prot = PROT_READ;
+      Mprotect(base, (len + pagesz - 1) & -pagesz, prot, os);
     }
   }
 
