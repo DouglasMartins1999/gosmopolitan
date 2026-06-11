@@ -1033,28 +1033,26 @@ kevent_ok:
 TEXT runtime·syslib_call2_trampoline<ABI0>(SB),NOSPLIT,$0
 	// asmcgocall enters the trampoline using the host SysV ABI, so DI
 	// carries the pointer to syslibCall2Args.
-	MOVQ	DI, BX		// arg pointer into BX (callee may clobber)
+	MOVQ	DI, BX		// arg pointer into BX (callee-saved)
 	MOVQ	(BX), CX	// fn
 	MOVQ	8(BX), DI	// a1
 	MOVQ	16(BX), SI	// a2
 	CALL	CX
-	MOVQ	24(BX), CX	// r0 pointer
-	MOVQ	AX, (CX)
+	MOVQ	AX, 24(BX)	// store return value into call.r0
 	RET
 
 TEXT runtime·syslib_call3_trampoline<ABI0>(SB),NOSPLIT,$0
-	MOVQ	DI, BX
+	MOVQ	DI, BX		// arg pointer into BX (callee-saved)
 	MOVQ	(BX), CX	// fn
 	MOVQ	8(BX), DI	// a1
 	MOVQ	16(BX), SI	// a2
 	MOVQ	24(BX), DX	// a3
 	CALL	CX
-	MOVQ	32(BX), CX	// r0 pointer
-	MOVQ	AX, (CX)
+	MOVQ	AX, 32(BX)	// store return value into call.r0
 	RET
 
 TEXT runtime·syslib_call6_trampoline<ABI0>(SB),NOSPLIT,$0
-	MOVQ	DI, BX
+	MOVQ	DI, BX		// arg pointer into BX (callee-saved)
 	MOVQ	(BX), CX	// fn
 	MOVQ	8(BX), DI	// a1
 	MOVQ	16(BX), SI	// a2
@@ -1063,8 +1061,7 @@ TEXT runtime·syslib_call6_trampoline<ABI0>(SB),NOSPLIT,$0
 	MOVQ	40(BX), R9	// a5
 	MOVQ	48(BX), R10	// a6
 	CALL	CX
-	MOVQ	56(BX), CX	// r0 pointer
-	MOVQ	AX, (CX)
+	MOVQ	AX, 56(BX)	// store return value into call.r0
 	RET
 
 // readTLSBase reads Darwin's x86_64 pthread base from %gs:0.
