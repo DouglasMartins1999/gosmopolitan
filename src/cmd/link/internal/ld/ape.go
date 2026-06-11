@@ -119,17 +119,48 @@ func findAPEX86_64Loader() []byte {
 // emitDynRela scans all PT_LOAD segments for absolute pointers and generates
 // R_X86_64_RELATIVE entries in .rela.dyn. This covers pointers that the Go
 // linker may not have generated R_ADDR relocations for (e.g., in gopclntab).
+//
+// The output is laid out so a single new PT_LOAD carries both the .rela.dyn
+// table and the dynamic entry vector, and the new PT_DYNAMIC points into
+// that same PT_LOAD. The previous implementation put the new PT_DYNAMIC on a
+// page not covered by any PT_LOAD, which made the APE loader fall off the
+// end of mapped memory on darwin/amd64.
+//
+// Only writable PT_LOAD segments are scanned. Text and rodata legitimately
+// contain 8-byte values that look like absolute pointers but are not, and
+// emitting relocations for them corrupts unrelated constants. The Go linker
+// already emits R_ADDR relocations for real data references, so the only
+// ones we must add are absolute pointers in writable data (gopclntab,
+// moduledata tables, etc.).
+//
 // Returns the modified elfData with PT_DYNAMIC + .rela.dyn added.
 func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 	if len(elfData) < 64 || string(elfData[0:4]) != elfMagic {
 		return elfData
 	}
 
+	const (
+		dynTagNull  = 0
+		dynTagRela  = 7
+		dynTagRelaS = 8
+		dynTagRelaE = 9
+		dynEnt      = 16
+		relaEnt     = 24
+		ptNull      = 0
+		ptLoad      = 1
+		ptDynamic   = 2
+		pfR         = 4
+		pfW         = 2
+		pfRW        = 6
+		pageSize    = uint64(4096)
+	)
+
 	ePhoff := binary.LittleEndian.Uint64(elfData[32:40])
 	ePhnum := binary.LittleEndian.Uint16(elfData[56:58])
 	ePhentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
 	virtmin := uint64(^uint64(0))
 	virtmax := uint64(0)
+	fileMax := uint64(0)
 
 	type segment struct {
 		vaddr, memsz, offset, filesz uint64
@@ -140,7 +171,7 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 	for i := 0; i < int(ePhnum); i++ {
 		off := int(ePhoff) + i*ePhentsize
 		pType := binary.LittleEndian.Uint32(elfData[off:])
-		if pType != 1 { // PT_LOAD
+		if pType != ptLoad {
 			continue
 		}
 		pVaddr := binary.LittleEndian.Uint64(elfData[off+16:])
@@ -155,36 +186,38 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 		if pVaddr+pMemsz > virtmax {
 			virtmax = pVaddr + pMemsz
 		}
+		if pOffset+pFilesz > fileMax {
+			fileMax = pOffset + pFilesz
+		}
 	}
 	if virtmin >= virtmax {
 		return elfData
 	}
 
-	// Collect existing .rela.dyn offsets to avoid double-relocation
+	// Collect existing .rela.dyn offsets to avoid double-relocation.
 	existingRelocs := make(map[uint64]bool)
 	for i := 0; i < int(ePhnum); i++ {
 		off := int(ePhoff) + i*ePhentsize
-		if binary.LittleEndian.Uint32(elfData[off:]) != 2 { // PT_DYNAMIC
+		if binary.LittleEndian.Uint32(elfData[off:]) != ptDynamic {
 			continue
 		}
 		dynVaddr := binary.LittleEndian.Uint64(elfData[off+16:])
 		dynFilesz := binary.LittleEndian.Uint64(elfData[off+32:])
-		// Find which segment contains dynVaddr
 		for _, s := range segs {
 			if s.vaddr <= dynVaddr && dynVaddr < s.vaddr+s.memsz {
 				dynFileOff := int(s.offset) + int(dynVaddr-s.vaddr)
 				relaVaddr := uint64(0)
 				relaSize := uint64(0)
-				for j := uint64(0); j+16 <= dynFilesz; j += 16 {
+				for j := uint64(0); j+dynEnt <= dynFilesz; j += dynEnt {
 					dTag := int64(binary.LittleEndian.Uint64(elfData[dynFileOff+int(j):]))
 					dVal := binary.LittleEndian.Uint64(elfData[dynFileOff+int(j)+8:])
-					if dTag == 0 {
+					if dTag == dynTagNull {
 						break
 					}
-					if dTag == 7 { // DT_RELA
+					if dTag == dynTagRela {
 						relaVaddr = dVal
 					}
-					if dTag == 8 { // DT_RELASZ
+					if dTag == dynTagRelaS {
 						relaSize = dVal
 					}
 				}
@@ -192,7 +225,7 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 					for _, s2 := range segs {
 						if s2.vaddr <= relaVaddr && relaVaddr < s2.vaddr+s2.memsz {
 							relaFileOff := int(s2.offset) + int(relaVaddr-s2.vaddr)
-							for k := uint64(0); k+24 <= relaSize; k += 24 {
+							for k := uint64(0); k+relaEnt <= relaSize; k += relaEnt {
 								rOff := binary.LittleEndian.Uint64(elfData[relaFileOff+int(k):])
 								existingRelocs[rOff] = true
 							}
@@ -205,12 +238,16 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 		}
 	}
 
-	// Scan PT_LOAD segments for absolute pointers
+	// Scan writable PT_LOAD segments for absolute pointers. Skip text and
+	// rodata; see emitDynRela's docstring for the rationale.
 	type relocEntry struct {
 		offset, addend uint64
 	}
 	var entries []relocEntry
 	for _, s := range segs {
+		if s.flags&pfW == 0 {
+			continue
+		}
 		for j := uint64(0); j+8 <= s.filesz; j += 8 {
 			fileOff := int(s.offset) + int(j)
 			if fileOff+8 > len(elfData) {
@@ -227,88 +264,97 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 		return elfData
 	}
 
-	// Build .rela.dyn data: R_X86_64_RELATIVE entries
-	// Each entry: r_offset (8) + r_info (8) + r_addend (8) = 24 bytes
-	// r_info = R_X86_64_RELATIVE (8) with no symbol (sym=0)
-	relaBuf := make([]byte, 0, len(entries)*24)
+	// Build .rela.dyn: R_X86_64_RELATIVE entries (r_offset, r_info, r_addend).
+	relaBuf := make([]byte, 0, len(entries)*relaEnt)
 	for _, e := range entries {
-		relaBuf = binary.LittleEndian.AppendUint64(relaBuf, e.offset)   // r_offset
-		relaBuf = binary.LittleEndian.AppendUint64(relaBuf, 8)          // r_info = R_X86_64_RELATIVE
-		relaBuf = binary.LittleEndian.AppendUint64(relaBuf, e.addend)   // r_addend
+		relaBuf = binary.LittleEndian.AppendUint64(relaBuf, e.offset)
+		relaBuf = binary.LittleEndian.AppendUint64(relaBuf, 8) // R_X86_64_RELATIVE
+		relaBuf = binary.LittleEndian.AppendUint64(relaBuf, e.addend)
 	}
-
-	// Pad to page alignment
 	relaLen := uint64(len(relaBuf))
-	relaAligned := (relaLen + 4095) &^ 4095
 
-	// Find where to append data (after all existing content, using file size)
-	relaDataOffset := (uint64(len(elfData)) + 4095) &^ 4095 // page-align after full file
+	// Place the dynamic vector (DT_RELA, DT_RELASZ, DT_RELAENT, DT_NULL)
+	// immediately after .rela.dyn so a single PT_LOAD covers both tables.
+	dynEntTotal := uint64(4) * dynEnt
 
-	// Create PT_LOAD for .rela.dyn data
-	relaVaddr := (virtmax + 4095) &^ 4095 // page-align after all existing segments
-	relaLoad := make([]byte, 56)
-	binary.LittleEndian.PutUint32(relaLoad[0:], 1)       // p_type = PT_LOAD
-	binary.LittleEndian.PutUint32(relaLoad[4:], 4)        // p_flags = PF_R
-	binary.LittleEndian.PutUint64(relaLoad[8:], relaDataOffset) // p_offset
-	binary.LittleEndian.PutUint64(relaLoad[16:], relaVaddr)     // p_vaddr
-	binary.LittleEndian.PutUint64(relaLoad[32:], relaLen)        // p_filesz
-	binary.LittleEndian.PutUint64(relaLoad[40:], relaLen)        // p_memsz
+	segSize := relaLen + dynEntTotal
+	segSizeAligned := (segSize + pageSize - 1) &^ (pageSize - 1)
 
-	// Build the output: original ELF + padding + .rela.dyn
-	newData := make([]byte, 0, len(elfData)+int(relaAligned))
+	// Anchor the new PT_LOAD right after the highest existing segment
+	// (virtual) and the highest existing file offset, then page-align
+	// both ends so the loader can mmap them independently.
+	segFileOffset := (fileMax + pageSize - 1) &^ (pageSize - 1)
+	segVaddr := (virtmax + pageSize - 1) &^ (pageSize - 1)
+
+	relaVaddr := segVaddr
+	dynVaddr := segVaddr + relaLen
+
+	// Build the output: original ELF + padding + new segment bytes.
+	newData := make([]byte, 0, int(segFileOffset)+int(segSizeAligned))
 	newData = append(newData, elfData...)
-
-	// Pad to alignment
-	for uint64(len(newData)) < relaDataOffset {
+	for uint64(len(newData)) < segFileOffset {
 		newData = append(newData, 0)
 	}
 
-	// Append .rela.dyn
+	// Append .rela.dyn entries.
 	newData = append(newData, relaBuf...)
-	// Pad to page alignment
-	for uint64(len(newData)) < relaDataOffset+relaAligned {
+
+	// Append the dynamic vector (DT_RELA, DT_RELASZ, DT_RELAENT, DT_NULL).
+	pos := int(segFileOffset) + int(relaLen)
+	writeDyn := func(tag, val uint64) {
+		binary.LittleEndian.PutUint64(newData[pos:], tag)
+		binary.LittleEndian.PutUint64(newData[pos+8:], val)
+		pos += dynEnt
+	}
+	writeDyn(dynTagRela, relaVaddr)
+	writeDyn(dynTagRelaS, relaLen)
+	writeDyn(dynTagRelaE, relaEnt)
+	writeDyn(dynTagNull, 0)
+
+	// Pad the new segment to a page boundary.
+	for uint64(len(newData)) < segFileOffset+segSizeAligned {
 		newData = append(newData, 0)
 	}
 
-	// Disable original PT_DYNAMIC by setting p_type to PT_NULL (0)
-	// so the loader will skip it and use our new PT_DYNAMIC instead.
+	// Disable the existing PT_DYNAMIC by switching it to PT_NULL. Our
+	// replacement comes right after, so the loader picks it up.
 	for i := 0; i < int(ePhnum); i++ {
 		off := int(ePhoff) + i*ePhentsize
-		if binary.LittleEndian.Uint32(newData[off:]) == 2 { // PT_DYNAMIC
-			binary.LittleEndian.PutUint32(newData[off:], 0) // set to PT_NULL
+		if binary.LittleEndian.Uint32(newData[off:]) == ptDynamic {
+			binary.LittleEndian.PutUint32(newData[off:], ptNull)
 			break
 		}
 	}
 
-	// Create new PT_DYNAMIC pointing to .rela.dyn data
-	dynVaddr := relaVaddr + relaAligned
-	dynLoad := make([]byte, 56)
-	binary.LittleEndian.PutUint32(dynLoad[0:], 2)                              // p_type = PT_DYNAMIC
-	binary.LittleEndian.PutUint32(dynLoad[4:], 6)                              // p_flags = PF_R|PF_W
-	binary.LittleEndian.PutUint64(dynLoad[8:], relaDataOffset+relaAligned)     // p_offset
-	binary.LittleEndian.PutUint64(dynLoad[16:], dynVaddr)                      // p_vaddr
-	binary.LittleEndian.PutUint64(dynLoad[32:], 64)                            // p_filesz (4 entries * 16 bytes)
-	binary.LittleEndian.PutUint64(dynLoad[40:], 64)                            // p_memsz
+	// Build the new PT_LOAD + PT_DYNAMIC headers.
+	loadPhdr := make([]byte, 56)
+	binary.LittleEndian.PutUint32(loadPhdr[0:], ptLoad)
+	binary.LittleEndian.PutUint32(loadPhdr[4:], pfR)
+	binary.LittleEndian.PutUint64(loadPhdr[8:], segFileOffset)
+	binary.LittleEndian.PutUint64(loadPhdr[16:], segVaddr)
+	binary.LittleEndian.PutUint64(loadPhdr[32:], segSize)
+	binary.LittleEndian.PutUint64(loadPhdr[40:], segSize)
 
-	// Write dynamic entries into the .rela.dyn padding area (after relaBuf)
-	de := relaLen // offset within the appended data
-	// DT_RELA
-	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 7); de += 8
-	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], relaVaddr); de += 8
-	// DT_RELASZ
-	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 8); de += 8
-	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], relaLen); de += 8
-	// DT_RELAENT
-	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 9); de += 8
-	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 24); de += 8
-	// DT_NULL
-	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 0); de += 8
-	binary.LittleEndian.PutUint64(newData[int(relaDataOffset)+int(de):], 0)
+	dynPhdr := make([]byte, 56)
+	binary.LittleEndian.PutUint32(dynPhdr[0:], ptDynamic)
+	binary.LittleEndian.PutUint32(dynPhdr[4:], pfRW)
+	binary.LittleEndian.PutUint64(dynPhdr[8:], segFileOffset+relaLen)
+	binary.LittleEndian.PutUint64(dynPhdr[16:], dynVaddr)
+	binary.LittleEndian.PutUint64(dynPhdr[32:], dynEntTotal)
+	binary.LittleEndian.PutUint64(dynPhdr[40:], dynEntTotal)
 
-	// Write both new program headers into space after existing ones
+	// We need two more phdr slots. The original ELF reserves some slack
+	// after the existing program headers (the linker leaves headroom for
+	// the PT_LOAD program header of the binary itself), but to be safe we
+	// also grow the file if the next-phdr slot would overflow.
 	insertPos := int(ePhoff) + int(ePhnum)*ePhentsize
-	copy(newData[insertPos:], relaLoad)
-	copy(newData[insertPos+ePhentsize:], dynLoad)
+	needed := insertPos + 2*ePhentsize
+	if needed > len(newData) {
+		grow := needed - len(newData)
+		newData = append(newData, make([]byte, grow)...)
+	}
+	copy(newData[insertPos:], loadPhdr)
+	copy(newData[insertPos+ePhentsize:], dynPhdr)
 
 	// Update ELF header: e_phnum += 2
 	binary.LittleEndian.PutUint16(newData[56:58], ePhnum+2)
@@ -377,15 +423,19 @@ func (ctxt *Link) convertToAPE() {
 	// Patch p_offset values in the ELF payload.
 	// The APE format prepends apeHeaderSize bytes before the ELF data,
 	// so the APE loader (which reads p_offset as file-absolute) needs
-	// p_offset += apeHeaderSize for PT_LOAD segments.
+	// p_offset += apeHeaderSize for any segment whose p_offset is
+	// consumed directly by the loader. We adjust both PT_LOAD and the
+	// replacement PT_DYNAMIC, so the dynamic table stays inside the
+	// mapped region produced by emitDynRela.
 	for i := 0; i < int(elfPhnum); i++ {
 		phoff := phdrBase + i*phentsize
 		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
-		if pType == 1 { // PT_LOAD only
-			offField := phoff + 8 // p_offset field
-			old := binary.LittleEndian.Uint64(elfData[offField : offField+8])
-			binary.LittleEndian.PutUint64(elfData[offField:offField+8], old+uint64(apeHeaderSize))
+		if pType != 1 && pType != 2 { // PT_LOAD or PT_DYNAMIC
+			continue
 		}
+		offField := phoff + 8 // p_offset field
+		old := binary.LittleEndian.Uint64(elfData[offField : offField+8])
+		binary.LittleEndian.PutUint64(elfData[offField:offField+8], old+uint64(apeHeaderSize))
 	}
 
 	// Write the ELF payload at the expected offset

@@ -39,8 +39,7 @@ TEXT runtime·ulock_wake(SB),NOSPLIT|NOFRAME,$0-12
 TEXT runtime·darwinThreadEntry(SB),NOSPLIT|NOFRAME,$0
 	PUSH_REGS_HOST_TO_ABI0()
 	MOVQ	m_g0(DI), R14
-	get_tls(CX)
-	MOVQ	R14, g(CX)
+	CALL	runtime·save_g(SB)
 	CALL	runtime·mstart(SB)
 	POP_REGS_HOST_TO_ABI0()
 	XORL	AX, AX

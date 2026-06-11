@@ -174,8 +174,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
 	PUSH_REGS_HOST_TO_ABI0()
 
 	// Set up ABIInternal environment: g in R14, cleared X15.
-	get_tls(R12)
-	MOVQ	g(R12), R14
+	CALL	runtime·load_g(SB)
 	PXOR	X15, X15
 
 	// Reserve space for spill slots.
@@ -226,8 +225,8 @@ TEXT runtime·cgoSigtramp(SB),NOSPLIT,$0
 
 	// Figure out if we are currently in a cgo call.
 	// If not, just do usual sigtramp.
-	get_tls(CX)
-	MOVQ	g(CX),AX
+	CALL	runtime·load_g(SB)
+	MOVQ	R14,AX
 	TESTQ	AX, AX
 	JZ	sigtrampnog     // g == nil
 	MOVQ	g_m(AX), AX

@@ -590,8 +590,7 @@ TEXT runtime·sigtramp(SB),NOSPLIT|TOPFRAME|NOFRAME,$0
 	PUSH_REGS_HOST_TO_ABI0()
 
 	// Set up ABIInternal environment: g in R14, cleared X15.
-	get_tls(R12)
-	MOVQ	g(R12), R14
+	CALL	runtime·load_g(SB)
 	PXOR	X15, X15
 
 	// Reserve space for spill slots.
@@ -781,10 +780,9 @@ nog1:
 	MOVQ	AX, m_procid(R13)
 
 	// In child, set up new stack
-	get_tls(CX)
 	MOVQ	R13, g_m(R9)
-	MOVQ	R9, g(CX)
 	MOVQ	R9, R14 // set g register
+	CALL	runtime·save_g(SB)
 	CALL	runtime·stackcheck(SB)
 
 nog2:
@@ -1071,6 +1069,13 @@ TEXT runtime·syslib_call6_trampoline<ABI0>(SB),NOSPLIT,$0
 	CALL	CX
 	MOVQ	56(BX), CX	// r0 pointer
 	MOVQ	AX, (CX)
+	RET
+
+// readTLSBase reads Darwin's x86_64 pthread base from %gs:0.
+TEXT runtime·readTLSBase(SB),NOSPLIT|NOFRAME,$0-8
+	BYTE $0x65; BYTE $0x48; BYTE $0x8B; BYTE $0x04; BYTE $0x25
+	BYTE $0x00; BYTE $0x00; BYTE $0x00; BYTE $0x00
+	MOVQ	AX, ret+0(FP)
 	RET
 
 // -------------------------------------------------------------------
