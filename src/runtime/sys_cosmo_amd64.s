@@ -241,20 +241,20 @@ TEXT runtime·pipe2(SB),NOSPLIT,$0-20
 	MOVL	AX, errno+16(FP)
 	RET
 pipe2_darwin:
-	LEAQ	r+8(FP), R8
-	MOVQ	R8, DI
 	MOVL	$(0x2000000+42), AX
 	SYSCALL
 	JCS	pipe2_darwin_err
+	MOVL	AX, r+8(FP)
+	MOVL	DX, w+12(FP)
 	MOVL	flags+0(FP), CX
 	TESTL	$0x80000, CX
 	JZ	pipe2_darwin_ok
-	MOVL	(R8), DI
+	MOVL	r+8(FP), DI
 	MOVL	$2, SI
 	MOVL	$1, DX
 	MOVL	$(0x2000000+92), AX
 	SYSCALL
-	MOVL	4(R8), DI
+	MOVL	w+12(FP), DI
 	MOVL	$2, SI
 	MOVL	$1, DX
 	MOVL	$(0x2000000+92), AX
