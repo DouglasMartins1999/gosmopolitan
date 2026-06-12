@@ -287,7 +287,9 @@ func main() {
 		return
 	}
 	fn := main_main // make an indirect call, as the linker doesn't know the address of the main package when laying down the runtime
+	print("runtime.main:before_main_main\n")
 	fn()
+	print("runtime.main:after_main_main\n")
 
 	// Check for C memory leaks if using ASAN and we've made cgo calls,
 	// or if we are running as a library in a C program.
@@ -3288,6 +3290,7 @@ func wakep() {
 // Returns with acquired P.
 func stoplockedm() {
 	gp := getg()
+	print("stoplockedm:m=", gp.m.id, " gp=", gp.goid, " lockedg=", gp.m.lockedg.ptr().goid, "\n")
 
 	if gp.m.lockedg == 0 || gp.m.lockedg.ptr().lockedm.ptr() != gp.m {
 		throw("stoplockedm: inconsistent locking")
@@ -3316,6 +3319,7 @@ func stoplockedm() {
 //go:nowritebarrierrec
 func startlockedm(gp *g) {
 	mp := gp.lockedm.ptr()
+	print("startlockedm:gp=", gp.goid, " mp=", mp.id, "\n")
 	if mp == getg().m {
 		throw("startlockedm: locked to me")
 	}
@@ -3369,6 +3373,9 @@ func gcstopm() {
 //go:yeswritebarrierrec
 func execute(gp *g, inheritTime bool) {
 	mp := getg().m
+	if gp.goid == 1 {
+		print("execute:goid=1 m=", mp.id, " inherit=", inheritTime, " gp.sched.pc=", hex(gp.sched.pc), "\n")
+	}
 
 	if goroutineProfile.active {
 		// Make sure that gp has had its stack written out to the goroutine

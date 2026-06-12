@@ -195,92 +195,6 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 		return elfData
 	}
 
-	// Collect existing .rela.dyn offsets to avoid double-relocation.
-	// We validate the PT_DYNAMIC content before using it: if the .dynamic
-	// section contains garbage (e.g., uninitialized data from a linker bug),
-	// we skip it entirely rather than risk poisoning existingRelocs with
-	// fake r_offset values that would prevent emitDynRela from generating
-	// the relocations we need.
-	existingRelocs := make(map[uint64]bool)
-	for i := 0; i < int(ePhnum); i++ {
-		off := int(ePhoff) + i*ePhentsize
-		if binary.LittleEndian.Uint32(elfData[off:]) != ptDynamic {
-			continue
-		}
-		dynVaddr := binary.LittleEndian.Uint64(elfData[off+16:])
-		dynFilesz := binary.LittleEndian.Uint64(elfData[off+32:])
-		if dynFilesz < dynEnt {
-			continue
-		}
-		for _, s := range segs {
-			if s.vaddr <= dynVaddr && dynVaddr < s.vaddr+s.memsz {
-				dynFileOff := int(s.offset) + int(dynVaddr-s.vaddr)
-				if dynFileOff+int(dynFilesz) > len(elfData) {
-					break
-				}
-				// Validate that the .dynamic section contains at least
-				// one recognized DT_* tag before trusting its contents.
-				// Garbage sections will have random d_tag values that
-				// don't match any known constant.
-				validDyn := false
-				for j := uint64(0); j+dynEnt <= dynFilesz; j += dynEnt {
-					dTag := int64(binary.LittleEndian.Uint64(elfData[dynFileOff+int(j):]))
-					if dTag == dynTagNull || dTag == dynTagRela || dTag == dynTagRelaS ||
-						dTag == dynTagRelaE || dTag == 1 /* DT_NEEDED */ || dTag == 5 /* DT_STRTAB */ ||
-						dTag == 6 /* DT_SYMTAB */ || dTag == 10 /* DT_STRSZ */ || dTag == 11 /* DT_SYMENT */ ||
-						dTag == 23 /* DT_RELACOUNT */ || dTag == 24 /* DT_PLTGOT */ {
-						validDyn = true
-						break
-					}
-				}
-				if !validDyn {
-					break
-				}
-				relaVaddr := uint64(0)
-				relaSize := uint64(0)
-				for j := uint64(0); j+dynEnt <= dynFilesz; j += dynEnt {
-					dTag := int64(binary.LittleEndian.Uint64(elfData[dynFileOff+int(j):]))
-					dVal := binary.LittleEndian.Uint64(elfData[dynFileOff+int(j)+8:])
-					if dTag == dynTagNull {
-						break
-					}
-					if dTag == dynTagRela {
-						relaVaddr = dVal
-					}
-					if dTag == dynTagRelaS {
-						relaSize = dVal
-					}
-				}
-				if relaVaddr != 0 && relaSize != 0 &&
-					relaSize%relaEnt == 0 && relaSize < 1<<30 {
-					for _, s2 := range segs {
-						if s2.vaddr <= relaVaddr && relaVaddr < s2.vaddr+s2.memsz {
-							relaFileOff := int(s2.offset) + int(relaVaddr-s2.vaddr)
-							if relaFileOff+int(relaSize) > len(elfData) {
-								break
-							}
-							for k := uint64(0); k+relaEnt <= relaSize; k += relaEnt {
-								rOff := binary.LittleEndian.Uint64(elfData[relaFileOff+int(k):])
-								rInfo := binary.LittleEndian.Uint64(elfData[relaFileOff+int(k)+8:])
-								if (rInfo & 0xffffffff) == 8 { // R_X86_64_RELATIVE only
-									existingRelocs[rOff] = true
-									// DEBUG: log first few
-									if len(existingRelocs) <= 200 {
-										f2, _ := os.OpenFile("/tmp/emitDynRela_exist", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-										fmt.Fprintf(f2, "existingRelocs[0x%x]=true (rInfo=0x%x)\n", rOff, rInfo)
-										f2.Close()
-									}
-								}
-							}
-							break
-						}
-					}
-				}
-				break
-			}
-		}
-	}
-
 	// Scan non-executable PT_LOAD segments for absolute pointers.
 	type relocEntry struct {
 		offset, addend uint64
@@ -307,9 +221,9 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 			val := binary.LittleEndian.Uint64(elfData[fileOff:])
 			vaddr := s.vaddr + j
 			if fileOff == 0x1acf58 {
-				_ = os.WriteFile("/tmp/emitDynRela_hit", []byte(fmt.Sprintf("at offset 0x%x val=0x%x vaddr=0x%x existing=%v\n", fileOff, val, vaddr, existingRelocs[vaddr])), 0644)
+				_ = os.WriteFile("/tmp/emitDynRela_hit", []byte(fmt.Sprintf("at offset 0x%x val=0x%x vaddr=0x%x\n", fileOff, val, vaddr)), 0644)
 			}
-			if val >= virtmin && val < virtmax && !existingRelocs[vaddr] {
+			if val >= virtmin && val <= virtmax {
 				entries = append(entries, relocEntry{vaddr, val})
 			}
 		}
