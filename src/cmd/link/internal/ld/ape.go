@@ -116,6 +116,11 @@ func findAPEX86_64Loader() []byte {
 	return nil
 }
 
+type apeDarwinLoaders struct {
+	arm64 []byte
+	amd64 []byte
+}
+
 // emitDynRela scans non-executable PT_LOAD segments for absolute pointers and
 // generates R_X86_64_RELATIVE entries in .rela.dyn. This covers absolute
 // addresses baked into Go metadata tables that must be rebased when Darwin
@@ -353,14 +358,12 @@ func (ctxt *Link) convertToAPE() {
 	// Get ELF entry point for the embedded header
 	elfEntry := binary.LittleEndian.Uint64(elfData[24:32])
 
-	// Try to load the pre-signed macOS loader.
-	// ARM64: ape-m1.gz (pre-signed, for Apple Silicon)
-	// x86_64: ape-x86_64.gz (APE loader for Intel Macs)
-	var loaderData []byte
-	if ctxt.Arch.Family == sys.ARM64 {
-		loaderData = findAPEM1Loader()
-	} else if ctxt.Arch.Family == sys.AMD64 {
-		loaderData = findAPEX86_64Loader()
+	// Load both Darwin loaders when available. APE's shell entrypoint is
+	// architecture-neutral, so the Darwin dispatch path should be able to
+	// choose the native loader independently from the payload architecture.
+	loaders := apeDarwinLoaders{
+		arm64: findAPEM1Loader(),
+		amd64: findAPEX86_64Loader(),
 	}
 
 	// Create the APE file
@@ -371,7 +374,7 @@ func (ctxt *Link) convertToAPE() {
 	defer apeFile.Close()
 
 	// Build the APE header with embedded formats
-	header := makeAPEHeader(elfData, elfEntry, elfPhoff, elfPhnum, ctxt.Arch.Family, loaderData)
+	header := makeAPEHeader(elfData, elfEntry, elfPhoff, elfPhnum, ctxt.Arch.Family, loaders)
 
 	if _, err := apeFile.Write(header); err != nil {
 		Exitf("cannot write APE header: %v", err)
@@ -412,12 +415,14 @@ func (ctxt *Link) convertToAPE() {
 // - Shell script with printf-encoded ELF header for Linux/BSD
 // - Mach-O header and dd command for macOS x86-64
 // - Pre-signed Mach-O loader for macOS ARM64 (optional)
-func makeAPEHeader(elfData []byte, elfEntry, elfPhoff uint64, elfPhnum uint16, arch sys.ArchFamily, loaderData []byte) []byte {
+func makeAPEHeader(elfData []byte, elfEntry, elfPhoff uint64, elfPhnum uint16, arch sys.ArchFamily, loaders apeDarwinLoaders) []byte {
 	header := make([]byte, apeHeaderSize)
-	loaderCacheName := ".ape-go"
-	if len(loaderData) > 0 {
-		sum := sha256.Sum256(loaderData)
-		loaderCacheName = fmt.Sprintf(".ape-go-%x", sum[:8])
+	loaderCacheName := func(prefix string, data []byte) string {
+		if len(data) == 0 {
+			return ".ape-go"
+		}
+		sum := sha256.Sum256(data)
+		return fmt.Sprintf(".ape-go-%s-%x", prefix, sum[:8])
 	}
 
 	// Determine page size based on architecture
@@ -535,12 +540,12 @@ Darwin*)
   case "$(uname -m)" in
   x86_64)
 `)
-	if arch == sys.AMD64 && len(loaderData) > 0 {
+	if len(loaders.amd64) > 0 {
 		// Embedded x86_64 loader: extract, cache, and exec.
-		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName)
+		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName("x86_64", loaders.amd64))
 		script.WriteString(`    if [ "x$1" = x--assimilate ]; then
-      dd if="$o" bs=1 skip=LOADER_OFFSET count=`)
-		fmt.Fprintf(&script, "%d", len(loaderData))
+      dd if="$o" bs=1 skip=LOADER_AMD64_OFFSET count=`)
+		fmt.Fprintf(&script, "%d", len(loaders.amd64))
 		script.WriteString(` 2>/dev/null | gzip -dc >"$t.$$" || exit
       dd if="$t.$$" of="$o" bs=1 conv=notrunc 2>/dev/null || exit
       rm -f "$t.$$"
@@ -549,7 +554,7 @@ Darwin*)
 `)
 		script.WriteString(`    [ -x "$t" ] && exec "$t" "$o" "$@"
 `)
-		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaderData))
+		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_AMD64_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaders.amd64))
 		script.WriteString(`    chmod 755 "$t.$$" || exit
     mv -f "$t.$$" "$t" || exit
     exec "$t" "$o" "$@"
@@ -566,14 +571,14 @@ Darwin*)
 	script.WriteString(`    ;;
   arm64)
 `)
-	if arch == sys.ARM64 && len(loaderData) > 0 {
+	if len(loaders.arm64) > 0 {
 		// Pre-signed loader embedded: extract, cache, and exec.
-		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName)
+		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName("arm64", loaders.arm64))
 		script.WriteString(`    [ -x "$t" ] && exec "$t" "$o" "$@"
 `)
 		// We'll fill in the dd offset and count after we know where the loader is placed.
 		// Use placeholders for now.
-		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaderData))
+		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_ARM64_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaders.arm64))
 		script.WriteString(`    chmod 755 "$t.$$" || exit
     mv -f "$t.$$" "$t" || exit
     exec "$t" "$o" "$@"
@@ -607,32 +612,48 @@ exit 1
 	}
 	copy(header[scriptOffset:], scriptBytes)
 
-	// Place the compressed loader right after the script
-	loaderOffset := 0
-	if len(loaderData) > 0 {
-		loaderOffset = scriptOffset + len(scriptBytes)
-		if machoSize > 0 && loaderOffset < machoOffset+machoSize {
-			loaderOffset = machoOffset + machoSize
+	// Place compressed loaders right after the script / Mach-O header.
+	type loaderBlob struct {
+		placeholder string
+		data        []byte
+		offset      int
+	}
+	loaderBlobs := []loaderBlob{
+		{placeholder: "LOADER_AMD64_OFFSET", data: loaders.amd64},
+		{placeholder: "LOADER_ARM64_OFFSET", data: loaders.arm64},
+	}
+	nextLoaderOffset := scriptOffset + len(scriptBytes)
+	if machoSize > 0 && nextLoaderOffset < machoOffset+machoSize {
+		nextLoaderOffset = machoOffset + machoSize
+	}
+	for i := range loaderBlobs {
+		if len(loaderBlobs[i].data) == 0 {
+			continue
 		}
-		// Align to 8 bytes
-		loaderOffset = (loaderOffset + 7) &^ 7
-		if loaderOffset+len(loaderData) > apeHeaderSize {
-			Exitf("APE loader too large to fit in header: %d bytes", len(loaderData))
+		nextLoaderOffset = (nextLoaderOffset + 7) &^ 7
+		if nextLoaderOffset+len(loaderBlobs[i].data) > apeHeaderSize {
+			Exitf("APE loaders too large to fit in header")
 		}
-		copy(header[loaderOffset:], loaderData)
+		loaderBlobs[i].offset = nextLoaderOffset
+		copy(header[nextLoaderOffset:], loaderBlobs[i].data)
+		nextLoaderOffset += len(loaderBlobs[i].data)
+	}
 
-		// Replace the LOADER_OFFSET placeholder in the script
-		placeholder := []byte("LOADER_OFFSET")
-		offsetStr := []byte(fmt.Sprintf("%d", loaderOffset))
-		// Find and replace all occurrences in the header (script is already copied there)
-		for i := scriptOffset; i < scriptOffset+len(scriptBytes)-len(placeholder); i++ {
+	replacePlaceholder := func(name string, offset int) {
+		placeholder := []byte(name)
+		offsetStr := []byte(fmt.Sprintf("%d", offset))
+		for i := scriptOffset; i <= scriptOffset+len(scriptBytes)-len(placeholder); i++ {
 			if bytes.Equal(header[i:i+len(placeholder)], placeholder) {
-				// Replace with the actual offset (pad with spaces to maintain script length)
 				copy(header[i:], offsetStr)
 				for j := len(offsetStr); j < len(placeholder); j++ {
 					header[i+j] = ' '
 				}
 			}
+		}
+	}
+	for _, blob := range loaderBlobs {
+		if len(blob.data) != 0 {
+			replacePlaceholder(blob.placeholder, blob.offset)
 		}
 	}
 
@@ -668,8 +689,10 @@ exit 1
 	// IMPORTANT: Must NOT corrupt the PE header (0x80) or Mach-O header regions.
 	scriptEnd := scriptOffset + len(scriptBytes)
 	padEnd := apeHeaderSize
-	if loaderOffset > 0 && loaderOffset+len(loaderData) > scriptEnd {
-		padEnd = loaderOffset
+	for _, blob := range loaderBlobs {
+		if blob.offset > 0 && blob.offset < padEnd && blob.offset+len(blob.data) > scriptEnd {
+			padEnd = blob.offset
+		}
 	}
 	for i := scriptEnd; i < padEnd; i++ {
 		// Skip Mach-O header region
@@ -681,8 +704,8 @@ exit 1
 		}
 	}
 	// Pad after the loader with newlines (but skip Mach-O header region)
-	if loaderOffset > 0 {
-		loaderEnd := loaderOffset + len(loaderData)
+	if nextLoaderOffset > scriptEnd {
+		loaderEnd := nextLoaderOffset
 		for i := loaderEnd; i < apeHeaderSize; i++ {
 			// Skip Mach-O header region
 			if machoSize > 0 && i >= machoOffset && i < machoOffset+machoSize {

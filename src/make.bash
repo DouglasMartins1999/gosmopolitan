@@ -243,7 +243,7 @@ build_ape_loader() {
 			$extra_flags 2>/dev/null \
 		|| echo "WARNING: failed to compile APE loader for darwin/${arch}" >&2
 		if [[ -f "$ape_tool_dir/$out_name" ]]; then
-			gzip -c "$ape_tool_dir/$out_name" > "$ape_tool_dir/${out_name}.gz"
+			gzip -n -c "$ape_tool_dir/$out_name" > "$ape_tool_dir/${out_name}.gz"
 			cp "$ape_tool_dir/${out_name}.gz" "$GOROOT/ape/${out_name}.gz"
 			rm -f "$ape_tool_dir/$out_name"
 			echo "APE loader (${out_name}.gz): $ape_tool_dir/${out_name}.gz"
@@ -251,14 +251,16 @@ build_ape_loader() {
 	else
 		echo "WARNING: clang not found, skipping APE loader build for darwin/${arch}" >&2
 	fi
+	copy_ape_fallback "$out_name" "$arch"
 }
 
 copy_ape_fallback() {
 	local name="$1" arch="$2"
 	local ape_tool_dir="$GOROOT/pkg/tool/darwin_${arch}"
-	if [[ -f "$GOROOT/ape/${name}.gz" ]]; then
+	if [[ ! -f "$ape_tool_dir/${name}.gz" && -f "$GOROOT/ape/${name}.gz" ]]; then
 		mkdir -p "$ape_tool_dir"
 		cp "$GOROOT/ape/${name}.gz" "$ape_tool_dir/${name}.gz"
+		echo "APE loader fallback (${name}.gz): $ape_tool_dir/${name}.gz"
 	fi
 }
 
@@ -275,7 +277,7 @@ Darwin-arm64)
 			|| clang -O2 -o "$ape_tool_dir/ape-m1" ../ape/ape-m1.c 2>/dev/null \
 			|| echo "WARNING: failed to compile APE loader for darwin/arm64" >&2
 			if [[ -f "$ape_tool_dir/ape-m1" ]]; then
-				gzip -c "$ape_tool_dir/ape-m1" > "$ape_tool_dir/ape-m1.gz"
+				gzip -n -c "$ape_tool_dir/ape-m1" > "$ape_tool_dir/ape-m1.gz"
 				cp "$ape_tool_dir/ape-m1.gz" "$GOROOT/ape/ape-m1.gz"
 				rm -f "$ape_tool_dir/ape-m1"
 				echo "APE loader (ape-m1.gz): $ape_tool_dir/ape-m1.gz"
@@ -283,6 +285,7 @@ Darwin-arm64)
 		else
 			echo "WARNING: clang not found, skipping APE loader build for darwin/arm64" >&2
 		fi
+		copy_ape_fallback "ape-m1" "arm64"
 	fi
 	# amd64: cross-compile loader.c (needs start.S, launch.S, systemcall.S)
 	if [[ -f ../ape/loader.c ]]; then
@@ -304,7 +307,7 @@ Darwin-x86_64)
 				-framework CoreFoundation -framework Security 2>/dev/null \
 			|| echo "WARNING: failed to compile APE loader for darwin/arm64" >&2
 			if [[ -f "$ape_tool_dir/ape-m1" ]]; then
-				gzip -c "$ape_tool_dir/ape-m1" > "$ape_tool_dir/ape-m1.gz"
+				gzip -n -c "$ape_tool_dir/ape-m1" > "$ape_tool_dir/ape-m1.gz"
 				cp "$ape_tool_dir/ape-m1.gz" "$GOROOT/ape/ape-m1.gz"
 				rm -f "$ape_tool_dir/ape-m1"
 				echo "APE loader (ape-m1.gz): $ape_tool_dir/ape-m1.gz"
@@ -312,6 +315,7 @@ Darwin-x86_64)
 		else
 			echo "WARNING: clang not found, skipping APE loader build for darwin/arm64" >&2
 		fi
+		copy_ape_fallback "ape-m1" "arm64"
 	fi
 	;;
 *)
