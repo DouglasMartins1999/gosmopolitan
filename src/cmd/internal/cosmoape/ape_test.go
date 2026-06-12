@@ -31,7 +31,7 @@ func TestBuildSingleAPEHeaderInvariants(t *testing.T) {
 		t.Fatalf("missing printf ELF header in first 8192 bytes")
 	}
 	for _, want := range [][]byte{
-		[]byte(".ape-go-x86_64-"),
+		[]byte(".ape-gosmo1-x86_64-"),
 		[]byte("Darwin*)"),
 		[]byte("#'\"\n"),
 	} {
@@ -198,7 +198,6 @@ func TestAPEShellPreambleFollowsCosmopolitanOrdering(t *testing.T) {
 		[]byte("printf '"),
 		[]byte("o=$(command -v \"$0\")"),
 		[]byte("type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\""),
-		[]byte("t=\"${TMPDIR:-${HOME:-.}}/.ape-go-$(uname -m 2>/dev/null || echo unknown)\""),
 		[]byte("m=$(uname -m 2>/dev/null) || m=x86_64"),
 		[]byte("k=$(uname -s 2>/dev/null) || k=unknown"),
 		[]byte("case \"$k\" in\nLinux*)"),
@@ -215,6 +214,31 @@ func TestAPEShellPreambleFollowsCosmopolitanOrdering(t *testing.T) {
 			t.Fatalf("script order for %q = %d, want after %d", want, off, last)
 		}
 		last = off
+	}
+}
+
+func TestAPEShellSupportVectorControlsDispatch(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs:  []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Support: SupportXNU | SupportWindows,
+		Loaders: DarwinLoaders{
+			AMD64: []byte("amd64-loader-gz"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := apeShellScript(t, ape)
+	for _, absent := range [][]byte{
+		[]byte("case \"$k\" in\nLinux*)"),
+		[]byte("case \"$k\" in\nFreeBSD*|OpenBSD*|NetBSD*)"),
+	} {
+		if bytes.Contains(script, absent) {
+			t.Fatalf("script contains disabled support block %q", absent)
+		}
+	}
+	if !bytes.Contains(script, []byte("case \"$k\" in\nDarwin*)")) {
+		t.Fatalf("script missing enabled Darwin support")
 	}
 }
 
@@ -240,6 +264,55 @@ func TestAPEShellHasExplicitAssimilateGuards(t *testing.T) {
 		if !bytes.Contains(script, want) {
 			t.Fatalf("script missing assimilate fragment %q", want)
 		}
+	}
+}
+
+func TestAPEShellLoaderCacheIsVersionedAndSafe(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Loaders: DarwinLoaders{
+			AMD64: []byte("amd64-loader-gz"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := apeShellScript(t, ape)
+	for _, want := range [][]byte{
+		[]byte(".ape-gosmo1-x86_64-"),
+		[]byte("mkdir -p \"${t%/*}\" || exit"),
+		[]byte("[ -x \"$t\" ] && exec \"$t\" \"$o\" \"$@\""),
+		[]byte("gzip -dc >\"$t.$$\" || exit"),
+	} {
+		if !bytes.Contains(script, want) {
+			t.Fatalf("script missing loader cache fragment %q", want)
+		}
+	}
+	if bytes.Contains(script, []byte(".ape-go-$(uname -m")) {
+		t.Fatalf("script still uses generic uname-based loader cache")
+	}
+}
+
+func TestAPEPrintfHeadersTrackDiscoveryAndAssimilation(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{
+			{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64},
+			{ELF: minimalELF(t, elfMachineARM64), Arch: sys.ARM64},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := apeShellScript(t, ape)
+	if got := bytes.Count(script, []byte("' >/dev/null 2>&1\n")); got != 2 {
+		t.Fatalf("discovery printf headers = %d, want 2", got)
+	}
+	if got := bytes.Count(script, []byte("' >&7\n")); got != 4 {
+		t.Fatalf("assimilation printf headers = %d, want 4", got)
+	}
+	headers := FindPrintfELFHeaders(ape)
+	if len(headers) != 6 {
+		t.Fatalf("printf ELF headers = %d, want 6", len(headers))
 	}
 }
 
@@ -459,6 +532,44 @@ func TestFatAPEUnixExtractionUsesExactPayloadRanges(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("missing exact payload dd spans: %#v; got %#v", want, spans)
+	}
+}
+
+func TestDDSpanParserAcceptsGeneratedAndHistoricalForms(t *testing.T) {
+	script := []byte(`
+dd if="$o" of="$t" bs=1 skip=131072 count=4096 2>/dev/null || exit
+dd if="$o" count='8192' skip="32" bs=64 conv=notrunc 2>/dev/null ||exit
+dd if="$o" skip=4 bs=512 count=3 2>/dev/null | gzip -dc >"$t.$$" || exit
+`)
+	spans := ParseDDSpans(script)
+	want := []DDSpan{
+		{Offset: 131072, Size: 4096, BS: 1, Skip: 131072, Count: 4096},
+		{Offset: 2048, Size: 524288, BS: 64, Skip: 32, Count: 8192},
+		{Offset: 2048, Size: 1536, BS: 512, Skip: 4, Count: 3},
+	}
+	if len(spans) != len(want) {
+		t.Fatalf("spans = %#v, want %#v", spans, want)
+	}
+	for i := range want {
+		if spans[i] != want[i] {
+			t.Fatalf("span %d = %#v, want %#v", i, spans[i], want[i])
+		}
+	}
+}
+
+func TestAPEShellErrorMessagesUseProgramAndMachine(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := apeShellScript(t, ape)
+	if got := bytes.Count(script, []byte("this ape program lacks $m support")); got < 2 {
+		t.Fatalf("machine-specific error messages = %d, want at least 2", got)
+	}
+	if !bytes.Contains(script, []byte("echo \"$0: this ape program lacks $m support\" >&2")) {
+		t.Fatalf("script missing final $0/$m failure message")
 	}
 }
 

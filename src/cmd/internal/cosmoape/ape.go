@@ -20,6 +20,10 @@ import (
 const (
 	HeaderSize = 131072
 
+	apeCacheVersion = "gosmo1"
+
+	machoAMD64SkipPlaceholder = "MACHO_AMD64_SKIP"
+
 	pageSize4K  = 4096
 	pageSize16K = 16384
 
@@ -650,12 +654,11 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	if amd64Payload, ok := payloadForArch(payloads, sys.AMD64); ok {
 		elfEntry := binary.LittleEndian.Uint64(amd64Payload.ELF[24:32])
 		machoHeader = makeMachoHeader(amd64Payload.ELF, amd64Payload.Offset, elfEntry)
-		machoOffset = 0x1000
 		machoSize = len(machoHeader)
 	}
 
 	scriptOffset := writeAPEPrefix(header, support, heredoc)
-	scriptBytes := makeAPEShellScript(payloads, loaders, heredoc, machoOffset, machoSize)
+	scriptBytes := makeAPEShellScript(payloads, loaders, support, heredoc, machoOffset, machoSize)
 	if len(scriptBytes) > HeaderSize-scriptOffset {
 		return nil, fmt.Errorf("APE shell script too large: %d bytes", len(scriptBytes))
 	}
@@ -668,6 +671,17 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	}
 	copy(header[scriptOffset:], scriptBytes)
 
+	scriptEnd := scriptOffset + len(scriptBytes)
+	if machoSize > 0 {
+		machoOffset = (scriptEnd + 7) &^ 7
+		if machoOffset < 0x1000 {
+			machoOffset = 0x1000
+		}
+		if machoOffset+machoSize > HeaderSize {
+			return nil, fmt.Errorf("APE Mach-O header too large to fit in header")
+		}
+	}
+
 	type loaderBlob struct {
 		placeholder string
 		data        []byte
@@ -677,7 +691,7 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 		{placeholder: "LOADER_AMD64_OFFSET", data: loaders.AMD64},
 		{placeholder: "LOADER_ARM64_OFFSET", data: loaders.ARM64},
 	}
-	nextLoaderOffset := scriptOffset + len(scriptBytes)
+	nextLoaderOffset := scriptEnd
 	if machoSize > 0 && nextLoaderOffset < machoOffset+machoSize {
 		nextLoaderOffset = machoOffset + machoSize
 	}
@@ -711,6 +725,9 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 			replacePlaceholder(blob.placeholder, blob.offset)
 		}
 	}
+	if machoSize > 0 {
+		replacePlaceholder(machoAMD64SkipPlaceholder, machoOffset/8)
+	}
 
 	if support&SupportWindows != 0 {
 		writePEHeader(header, payloads[0].Arch)
@@ -721,7 +738,6 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	if scriptOffset > 0 {
 		header[scriptOffset-1] = '\n'
 	}
-	scriptEnd := scriptOffset + len(scriptBytes)
 	padEnd := HeaderSize
 	for _, blob := range loaderBlobs {
 		if blob.offset > 0 && blob.offset < padEnd && blob.offset+len(blob.data) > scriptEnd {
@@ -749,14 +765,20 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	return header, nil
 }
 
-func makeAPEShellScript(payloads []payload, loaders DarwinLoaders, heredoc string, machoOffset, machoSize int) []byte {
+func makeAPEShellScript(payloads []payload, loaders DarwinLoaders, support SupportVector, heredoc string, machoOffset, machoSize int) []byte {
 	var script bytes.Buffer
 	writeShellMarker(&script, heredoc)
-	writePrintfELFHeaders(&script, payloads, " >/dev/null 2>&1")
+	writeDiscoveryPrintfELFHeaders(&script, payloads)
 	writeShellPreamble(&script, loaders)
-	writeUnixPayloadDispatch(&script, payloads, "Linux*")
-	writeDarwinDispatch(&script, payloads, loaders, machoOffset, machoSize)
-	writeUnixPayloadDispatch(&script, payloads, "FreeBSD*|OpenBSD*|NetBSD*")
+	if support&SupportUnix != 0 {
+		writeUnixPayloadDispatch(&script, payloads, "Linux*")
+	}
+	if support&SupportXNU != 0 {
+		writeDarwinDispatch(&script, payloads, loaders, machoOffset, machoSize)
+	}
+	if support&SupportUnix != 0 {
+		writeUnixPayloadDispatch(&script, payloads, "FreeBSD*|OpenBSD*|NetBSD*")
+	}
 	writeShellFailure(&script)
 	return script.Bytes()
 }
@@ -769,16 +791,9 @@ func writeShellMarker(script *bytes.Buffer, heredoc string) {
 	script.WriteString("#'\"\n\n")
 }
 
-func writePrintfELFHeaders(script *bytes.Buffer, payloads []payload, redir string) {
+func writeDiscoveryPrintfELFHeaders(script *bytes.Buffer, payloads []payload) {
 	for _, p := range payloads {
-		embeddedElf := makeEmbeddedElfHeader(p.ELF, p.Offset, pageSizeForArch(p.Arch), p.Arch)
-		script.WriteString("printf '")
-		for _, b := range embeddedElf {
-			fmt.Fprintf(script, "\\%03o", b)
-		}
-		script.WriteString("'")
-		script.WriteString(redir)
-		script.WriteByte('\n')
+		writePrintfELFHeader(script, p, "", " >/dev/null 2>&1")
 	}
 }
 
@@ -788,8 +803,6 @@ func writeShellPreamble(script *bytes.Buffer, loaders DarwinLoaders) {
 	script.WriteString("case \"$o\" in /*) ;; *) o=\"$(cd \"$(dirname \"$o\")\" 2>/dev/null && echo \"$(pwd)/$(basename \"$o\")\")\" || o=\"./$o\" ;; esac\n")
 	if hasDarwinLoader(loaders) {
 		script.WriteString("[ x\"$1\" != x--assimilate ] && type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\"\n")
-		script.WriteString("t=\"${TMPDIR:-${HOME:-.}}/.ape-go-$(uname -m 2>/dev/null || echo unknown)\"\n")
-		script.WriteString("[ x\"$1\" != x--assimilate ] && [ -x \"$t\" ] && exec \"$t\" \"$o\" \"$@\"\n")
 	}
 	script.WriteString("m=$(uname -m 2>/dev/null) || m=x86_64\n")
 	script.WriteString("k=$(uname -s 2>/dev/null) || k=unknown\n")
@@ -814,7 +827,7 @@ func writeUnixPayloadDispatch(script *bytes.Buffer, payloads []payload, pattern 
 func writeUnixAssimilate(script *bytes.Buffer, p payload) {
 	script.WriteString("    if [ x\"$1\" = x--assimilate ]; then\n")
 	script.WriteString("      exec 7<> \"$o\" || exit 121\n")
-	writePrintfELFHeader(script, p, " >&7")
+	writeAssimilationPrintfELFHeader(script, p)
 	script.WriteString("      exec 7<&-\n")
 	script.WriteString("      exit\n")
 	script.WriteString("    fi\n")
@@ -854,9 +867,8 @@ func writeDarwinAMD64(script *bytes.Buffer, loader []byte, machoOffset, machoSiz
 	}
 	if machoSize > 0 {
 		bs := 8
-		skip := machoOffset / bs
 		count := (machoSize + bs - 1) / bs
-		fmt.Fprintf(script, "    dd if=\"$o\" of=\"$o\" bs=%d skip=%d count=%d conv=notrunc 2>/dev/null\n", bs, skip, count)
+		fmt.Fprintf(script, "    dd if=\"$o\" of=\"$o\" bs=%d skip=%s count=%d conv=notrunc 2>/dev/null\n", bs, machoAMD64SkipPlaceholder, count)
 		script.WriteString("    exec \"$o\" \"$@\"\n")
 		return
 	}
@@ -875,6 +887,7 @@ func writeDarwinARM64(script *bytes.Buffer, loader []byte) {
 
 func writeDarwinLoader(script *bytes.Buffer, archName string, loader []byte, placeholder string, assimilate bool) {
 	fmt.Fprintf(script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName(archName, loader))
+	script.WriteString("    mkdir -p \"${t%/*}\" || exit\n")
 	if assimilate {
 		script.WriteString("    if [ x\"$1\" = x--assimilate ]; then\n")
 		fmt.Fprintf(script, "      dd if=\"$o\" bs=1 skip=%s count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", placeholder, len(loader))
@@ -895,9 +908,14 @@ func writeShellFailure(script *bytes.Buffer) {
 	script.WriteString("exit 127\n")
 }
 
-func writePrintfELFHeader(script *bytes.Buffer, p payload, redir string) {
+func writeAssimilationPrintfELFHeader(script *bytes.Buffer, p payload) {
+	writePrintfELFHeader(script, p, "      ", " >&7")
+}
+
+func writePrintfELFHeader(script *bytes.Buffer, p payload, indent, redir string) {
 	embeddedElf := makeEmbeddedElfHeader(p.ELF, p.Offset, pageSizeForArch(p.Arch), p.Arch)
-	script.WriteString("      printf '")
+	script.WriteString(indent)
+	script.WriteString("printf '")
 	for _, b := range embeddedElf {
 		fmt.Fprintf(script, "\\%03o", b)
 	}
@@ -919,7 +937,7 @@ func loaderCacheName(prefix string, data []byte) string {
 		return ".ape-go"
 	}
 	sum := sha256.Sum256(data)
-	return fmt.Sprintf(".ape-go-%s-%x", prefix, sum[:8])
+	return fmt.Sprintf(".ape-%s-%s-%x", apeCacheVersion, prefix, sum[:8])
 }
 
 func pageSizeForArch(arch sys.ArchFamily) uint64 {

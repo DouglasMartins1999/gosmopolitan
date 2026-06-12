@@ -23,6 +23,15 @@ the boundary between completed infrastructure and remaining compatibility work.
   more Cosmopolitan-like order: `command -v "$0"`, optional system `ape`,
   cached extracted loader, `uname -m`, `uname -s`, Unix/XNU/BSD dispatch, and
   explicit `--assimilate` guards.
+- Support vectors now control which Unix/XNU dispatch blocks are emitted in the
+  shell prologue instead of leaving disabled platform families reachable.
+- Darwin loader cache paths are architecture, hash, and prologue-version scoped,
+  and the prologue creates the cache parent directory before extraction.
+- Discovery `printf` ELF headers and assimilation `printf ... >&7` headers are
+  emitted separately and covered for fat binaries.
+- The synthetic Mach-O patch area is allocated after the generated shell script
+  while preserving the first 4 KiB text-only Unix safety region, avoiding hidden
+  overlap between a growing prologue and binary header bytes.
 - Darwin amd64 `--assimilate` has been validated on Big Sur using a copy of
   `hello.com`; it morphs the file into a native Mach-O x86_64 executable that
   runs directly.
@@ -37,10 +46,12 @@ the boundary between completed infrastructure and remaining compatibility work.
 - Classic ELF assimilation via `exec 7<> "$o"` and `printf ... >&7` is now
   emitted, but still needs native Linux/BSD validation before it can be called
   complete.
-- The script still relies on fixed regions (`0x400` and `0x80`) for safety. A
-  pass-based prologue size and relocation model should replace those constants.
-- Parser tests cover modern printf headers and `dd` spans, but should expand to
-  historical argument formats accepted by Cosmopolitan `assimilate.c`.
+- The script still relies on fixed entry regions (`0x400` and `0x80`) for
+  safety. A pass-based prologue size and relocation model should replace those
+  constants.
+- Parser tests cover modern printf headers and `dd` spans, including historical
+  quoting/order forms accepted by Cosmopolitan `assimilate.c`, but should keep
+  expanding as more legacy forms are imported.
 
 ## Strategy And Format Gaps
 
