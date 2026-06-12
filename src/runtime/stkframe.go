@@ -267,10 +267,8 @@ func stkobjinit() {
 	// Set methodValueCallFrameObjs[0].gcdataoff so that
 	// stackObjectRecord.gcdata() will work correctly with it.
 	ptr := uintptr(unsafe.Pointer(&methodValueCallFrameObjs[0]))
-	print("stkobjinit:ptr=", hex(ptr), "\n")
 	var mod *moduledata
 	for datap := &firstmoduledata; datap != nil; datap = datap.next {
-		print("stkobjinit:module noptrbss=", hex(datap.noptrbss), " enoptrbss=", hex(datap.enoptrbss), " rodata=", hex(datap.rodata), "\n")
 		if datap.noptrbss <= ptr && ptr < datap.enoptrbss {
 			mod = datap
 			break

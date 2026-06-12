@@ -287,9 +287,7 @@ func main() {
 		return
 	}
 	fn := main_main // make an indirect call, as the linker doesn't know the address of the main package when laying down the runtime
-	print("runtime.main:before_main_main\n")
 	fn()
-	print("runtime.main:after_main_main\n")
 
 	// Check for C memory leaks if using ASAN and we've made cgo calls,
 	// or if we are running as a library in a C program.
@@ -873,33 +871,18 @@ func schedinit() {
 		parseRuntimeDebugVars(godebug)
 	}
 	ticks.init() // run as early as possible
-	print("schedinit:ticks\n")
-	print("schedinit:before_moduledataverify\n")
 	moduledataverify()
-	print("schedinit:moduledataverify_done\n")
 	stackinit()
-	print("schedinit:stackinit_done\n")
 	randinit() // must run before mallocinit, alginit, mcommoninit
-	print("schedinit:stackrand\n")
 	mallocinit()
-	print("schedinit:malloc\n")
-	print("schedinit:before_cpuinit\n")
-	// TEMP: skip cpuinit for debugging
-	// cpuinit(godebug) // must run before alginit
-	print("schedinit:after_cpuinit\n")
+	cpuinit(godebug) // must run before alginit
 	alginit()        // maps, hash, rand must not be used before this call
-	print("schedinit:cpualg\n")
-	print("schedinit:before_mcommon\n")
 	mcommoninit(gp.m, -1)
-	print("schedinit:mcommon\n")
 	modulesinit()   // provides activeModules
 	typelinksinit() // uses maps, activeModules
 	itabsinit()     // uses activeModules
 	stkobjinit()    // must run before GC starts
-	print("schedinit:modules\n")
-	print("schedinit:before_sigsave\n")
 	sigsave(&gp.m.sigmask)
-	print("schedinit:sigsave_done\n")
 	initSigmask = gp.m.sigmask
 
 	goargs()
@@ -910,15 +893,12 @@ func schedinit() {
 		parseRuntimeDebugVars(gogetenv("GODEBUG"))
 	}
 	finishDebugVarsSetup()
-	print("schedinit:debugvars_done\n")
 	gcinit()
-	print("schedinit:gcinit_done\n")
 
 	goargs()
 	goenvs()
 	secure()
 	checkfds()
-	print("schedinit:checkfds\n")
 	if !parsedGodebug {
 		// Some platforms, e.g., Windows, didn't make env vars available "early",
 		// so try again now.
@@ -944,11 +924,9 @@ func schedinit() {
 	// mcommoninit runs before parsedebugvars, so init profstacks again.
 	mProfStackInit(gp.m)
 	defaultGOMAXPROCSInit()
-	print("schedinit:gomaxprocs\n")
 
 	lock(&sched.lock)
 	sched.lastpoll.Store(nanotime())
-	print("schedinit:lastpoll\n")
 	var procs int32
 	if n, err := strconv.ParseInt(gogetenv("GOMAXPROCS"), 10, 32); err == nil && n > 0 {
 		procs = int32(n)
@@ -1027,7 +1005,6 @@ func mReserveID() int64 {
 
 // Pre-allocated ID may be passed as 'id', or omitted by passing -1.
 func mcommoninit(mp *m, id int64) {
-	print("mcommoninit:start\n")
 	gp := getg()
 
 	// g0 stack won't make sense for user (and is not necessary unwindable).
@@ -1036,21 +1013,16 @@ func mcommoninit(mp *m, id int64) {
 	}
 
 	lock(&sched.lock)
-	print("mcommoninit:after_lock\n")
 
 	if id >= 0 {
 		mp.id = id
 	} else {
 		mp.id = mReserveID()
 	}
-	print("mcommoninit:after_id\n")
 
 	mp.self = newMWeakPointer(mp)
-	print("mcommoninit:before_mrandinit\n")
 	mrandinit(mp)
-	print("mcommoninit:after_mrandinit\n")
 	mpreinit(mp)
-	print("mcommoninit:after_mpreinit\n")
 	if mp.gsignal != nil {
 		mp.gsignal.stackguard1 = mp.gsignal.stack.lo + stackGuard
 	}
@@ -1922,9 +1894,7 @@ func mstart0() {
 	// This is the g0, so we can also call go:systemstack
 	// functions, which check stackguard1.
 	gp.stackguard1 = gp.stackguard0
-	print("mstart0:mstart1_start\n")
 	mstart1()
-	print("mstart0:mstart1_done\n")
 
 	// Exit this thread.
 	if mStackIsSystemAllocated() {
@@ -1958,9 +1928,7 @@ func mstart1() {
 	gp.sched.sp = sys.GetCallerSP()
 
 	asminit()
-	print("mstart1:asminit_done\n")
 	minit()
-	print("mstart1:minit_done\n")
 
 	// Install signal handlers; after minit so that minit can
 	// prepare the thread to be able to handle the signals.
@@ -3290,7 +3258,6 @@ func wakep() {
 // Returns with acquired P.
 func stoplockedm() {
 	gp := getg()
-	print("stoplockedm:m=", gp.m.id, " gp=", gp.goid, " lockedg=", gp.m.lockedg.ptr().goid, "\n")
 
 	if gp.m.lockedg == 0 || gp.m.lockedg.ptr().lockedm.ptr() != gp.m {
 		throw("stoplockedm: inconsistent locking")
@@ -3319,7 +3286,6 @@ func stoplockedm() {
 //go:nowritebarrierrec
 func startlockedm(gp *g) {
 	mp := gp.lockedm.ptr()
-	print("startlockedm:gp=", gp.goid, " mp=", mp.id, "\n")
 	if mp == getg().m {
 		throw("startlockedm: locked to me")
 	}
@@ -3373,10 +3339,6 @@ func gcstopm() {
 //go:yeswritebarrierrec
 func execute(gp *g, inheritTime bool) {
 	mp := getg().m
-	if gp.goid == 1 {
-		print("execute:goid=1 m=", mp.id, " inherit=", inheritTime, " gp.sched.pc=", hex(gp.sched.pc), "\n")
-	}
-
 	if goroutineProfile.active {
 		// Make sure that gp has had its stack written out to the goroutine
 		// profile, exactly as it was when the goroutine profiler first stopped

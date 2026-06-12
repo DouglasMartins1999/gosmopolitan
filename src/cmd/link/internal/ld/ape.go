@@ -371,17 +371,6 @@ func (ctxt *Link) convertToAPE() {
 	// Get ELF entry point for the embedded header
 	elfEntry := binary.LittleEndian.Uint64(elfData[24:32])
 
-	// DEBUG: print program headers before adjustment
-	for i := 0; i < int(elfPhnum); i++ {
-		phoff := phdrBase + i*phentsize
-		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
-		pFlags := binary.LittleEndian.Uint32(elfData[phoff+4 : phoff+8])
-		pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
-		pVaddr := binary.LittleEndian.Uint64(elfData[phoff+16 : phoff+24])
-		pFilesz := binary.LittleEndian.Uint64(elfData[phoff+32 : phoff+40])
-		fmt.Fprintf(os.Stderr, "DEBUG pre-adj PH[%d]: type=%d flags=%d offset=0x%x vaddr=0x%x filesz=0x%x\n", i, pType, pFlags, pOffset, pVaddr, pFilesz)
-	}
-
 	// Try to load the pre-signed macOS loader.
 	// ARM64: ape-m1.gz (pre-signed, for Apple Silicon)
 	// x86_64: ape-x86_64.gz (APE loader for Intel Macs)
@@ -422,14 +411,6 @@ func (ctxt *Link) convertToAPE() {
 		offField := phoff + 8 // p_offset field
 		old := binary.LittleEndian.Uint64(elfData[offField : offField+8])
 		binary.LittleEndian.PutUint64(elfData[offField:offField+8], old+uint64(apeHeaderSize))
-	}
-
-	// DEBUG: print program headers after adjustment
-	for i := 0; i < int(elfPhnum); i++ {
-		phoff := phdrBase + i*phentsize
-		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
-		pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
-		fmt.Fprintf(os.Stderr, "DEBUG post-adj PH[%d]: type=%d offset=0x%x\n", i, pType, pOffset)
 	}
 
 	// Write the ELF payload at the expected offset

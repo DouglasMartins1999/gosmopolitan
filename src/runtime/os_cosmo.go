@@ -340,6 +340,9 @@ func osinit() {
 	cosmo.SetHostOS(cosmoHostOS())
 	print("osinit:sethostos2\n")
 	cosmopkg.SetHostOS(cosmoHostOS())
+	if cosmoIsDarwin() && goarch.GOARCH == "amd64" {
+		debug.asyncpreemptoff = 1
+	}
 	if cosmoIsDarwin() {
 		print("osinit:setsyslib\n")
 		cosmo.SetSyslib(libc___syslib)

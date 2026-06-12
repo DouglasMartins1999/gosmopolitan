@@ -37,8 +37,9 @@ TEXT runtime·ulock_wake(SB),NOSPLIT|NOFRAME,$0-12
 
 // Called by pthread_create with M* in DI.
 TEXT runtime·darwinThreadEntry(SB),NOSPLIT|NOFRAME,$0
+	MOVQ	DI, R12
 	PUSH_REGS_HOST_TO_ABI0()
-	MOVQ	m_g0(DI), R14
+	MOVQ	m_g0(R12), R14
 	CALL	runtime·save_g(SB)
 	CALL	runtime·mstart(SB)
 	POP_REGS_HOST_TO_ABI0()

@@ -297,7 +297,7 @@ usleep_darwin:
 	MOVQ	$0, 32(SP)
 	LEAQ	48(SP), R8
 	MOVQ	R8, 40(SP)
-	LEAQ	16(SP), AX
+	LEAQ	16(SP), DI
 	CALL	runtime·syslib_call2_trampoline(SB)
 	RET
 
@@ -1215,20 +1215,15 @@ TEXT runtime·pthreadSigmaskDarwinHost(SB),NOSPLIT|NOFRAME,$0-28
 	RET
 
 // func pthread_create_trampoline(mp unsafe.Pointer) int32
-TEXT runtime·pthread_create_trampoline(SB),NOSPLIT|NOFRAME,$0-12
+TEXT runtime·pthread_create_trampoline(SB),NOSPLIT,$16-12
 	MOVQ	mp+0(FP), R12
-	SUBQ	$16, SP
 	MOVQ	runtime·libc___syslib(SB), R8
 	MOVQ	SYSLIB_PTHREAD_CREATE(R8), R8
 	MOVQ	SP, DI		// &thread
 	XORL	SI, SI		// attr = NULL
 	LEAQ	runtime·darwinThreadEntry(SB), DX	// start_routine
 	MOVQ	R12, CX		// arg = mp
-	MOVQ	SP, BX
-	ANDQ	$~15, SP
 	CALL	R8
-	MOVQ	BX, SP
-	ADDQ	$16, SP
 	MOVL	AX, ret+8(FP)
 	RET
 
