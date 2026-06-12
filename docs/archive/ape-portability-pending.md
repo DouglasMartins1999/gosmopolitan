@@ -36,6 +36,10 @@ the boundary between completed infrastructure and remaining compatibility work.
 - The shell path fallback and machine dispatch are closer to `apelink.c`, using
   one resolved `$m`/`$k` pair and a versioned `.ape-gosmo1` loader cache base
   with arch/hash suffixes.
+- The prologue generator now has documented region constants, a `shellBuilder`,
+  testable placeholder patching and header padding helpers, uniform `|| exit`
+  spelling, broader architecture aliases, and tests for Unix-only/MZ/jartsr
+  invariants, heredoc escaping, and accidental terminators.
 - The synthetic Mach-O patch area is allocated after the generated shell script
   while preserving the first 4 KiB text-only Unix safety region, avoiding hidden
   overlap between a growing prologue and binary header bytes.

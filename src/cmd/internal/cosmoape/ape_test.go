@@ -137,6 +137,12 @@ func TestAPEHeredocIsDeterministicAndContentNamed(t *testing.T) {
 	}
 }
 
+func TestAPEHeredocRejectsAccidentalTerminator(t *testing.T) {
+	if err := validateHeredoc("justineabc123", "echo before\njustineabc123\necho after"); err == nil {
+		t.Fatalf("validateHeredoc accepted accidental terminator")
+	}
+}
+
 func TestAPEWindowsDosHeaderMatchesCosmopolitanShape(t *testing.T) {
 	ape, err := Build(BuildConfig{
 		Inputs: []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
@@ -181,6 +187,37 @@ func TestAPEWindowsDosHeaderMatchesCosmopolitanShape(t *testing.T) {
 	}
 	if off, ok := FindShellScriptOffset(ape); !ok || off < apeWindowsScriptOffset {
 		t.Fatalf("script offset = %d, %v, want at or after %d", off, ok, apeWindowsScriptOffset)
+	}
+}
+
+func TestWindowsMZKeepsExpectedEarlyNULs(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(ape[:dosPEHeaderOffset+4], []byte{0}) {
+		t.Fatalf("MZ/PE prologue unexpectedly lacks early NUL bytes")
+	}
+	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != dosPEHeaderOffset {
+		t.Fatalf("e_lfanew = %#x, want %#x", got, dosPEHeaderOffset)
+	}
+}
+
+func TestUnixOnlyJartsrOmitsPEHeader(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs:  []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Support: SupportUnix | SupportXNU,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(ape, []byte("jartsr='")) {
+		t.Fatalf("bad Unix-only magic: %q", ape[:8])
+	}
+	if bytes.Contains(ape[:4096], []byte("PE\x00\x00")) {
+		t.Fatalf("Unix-only jartsr prologue contains PE header")
 	}
 }
 
@@ -643,11 +680,96 @@ func TestAPEShellErrorMessagesUseProgramAndMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := apeShellScript(t, ape)
-	if got := bytes.Count(script, []byte("this ape program lacks $m support")); got < 2 {
+	if got := bytes.Count(script, []byte("this ape program lacks $m support for $k")); got < 2 {
 		t.Fatalf("machine-specific error messages = %d, want at least 2", got)
 	}
-	if !bytes.Contains(script, []byte("echo \"$0: this ape program lacks $m support\" >&2")) {
+	if !bytes.Contains(script, []byte("echo \"$0: this ape program lacks $m support for $k\" >&2")) {
 		t.Fatalf("script missing final $0/$m failure message")
+	}
+}
+
+func TestShellBuilderUniformExitGuards(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Loaders: DarwinLoaders{
+			AMD64: []byte("amd64-loader-gz"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := apeShellScript(t, ape)
+	if bytes.Contains(script, []byte("||exit")) {
+		t.Fatalf("script contains non-uniform ||exit spelling")
+	}
+	for _, want := range [][]byte{
+		[]byte("chmod +x \"$t\" || exit"),
+		[]byte("rm -f \"$t.$$\" || exit"),
+	} {
+		if !bytes.Contains(script, want) {
+			t.Fatalf("script missing guarded command %q", want)
+		}
+	}
+}
+
+func TestPatchDecimalPlaceholderReplacesAllOccurrences(t *testing.T) {
+	buf := []byte("skip=PLACEHOLDER count=PLACEHOLDER done")
+	if got := patchDecimalPlaceholder(buf, "PLACEHOLDER", 123); got != 2 {
+		t.Fatalf("patched placeholders = %d, want 2", got)
+	}
+	if want := "skip=123         count=123         done"; string(buf) != want {
+		t.Fatalf("patched buffer = %q, want %q", buf, want)
+	}
+}
+
+func TestPadAPEHeaderSkipsReservedRanges(t *testing.T) {
+	header := make([]byte, 16)
+	header[6] = 'X'
+	padAPEHeader(header, 2, len(header), []reservedRange{{start: 8, end: 12}})
+	for i := 2; i < len(header); i++ {
+		switch {
+		case i >= 8 && i < 12:
+			if header[i] != 0 {
+				t.Fatalf("reserved byte %d = %#x, want NUL", i, header[i])
+			}
+		case i == 6:
+			if header[i] != 'X' {
+				t.Fatalf("existing byte was overwritten")
+			}
+		case header[i] != '\n':
+			t.Fatalf("padded byte %d = %#x, want newline", i, header[i])
+		}
+	}
+}
+
+func TestMachineAliasesIncludeBSDAndCommonNames(t *testing.T) {
+	amd64 := machineIf(sys.AMD64, "")
+	for _, want := range []string{"x86_64", "amd64", "x64"} {
+		if !bytes.Contains([]byte(amd64), []byte(want)) {
+			t.Fatalf("amd64 aliases missing %q in %q", want, amd64)
+		}
+	}
+	arm64 := machineIf(sys.ARM64, "")
+	for _, want := range []string{"aarch64", "arm64", "arm64e", "evbarm", "earmv8hf"} {
+		if !bytes.Contains([]byte(arm64), []byte(want)) {
+			t.Fatalf("arm64 aliases missing %q in %q", want, arm64)
+		}
+	}
+}
+
+func TestPrintfEscapingUsesOctalOnly(t *testing.T) {
+	var script shellBuilder
+	layout, err := planLayout([]Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}}, HeaderSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePrintfELFHeaderVariables(&script, layout.Payloads)
+	line := script.Bytes()
+	if bytes.Contains(line, []byte("\x7fELF")) {
+		t.Fatalf("printf header contains raw ELF magic")
+	}
+	if !bytes.Contains(line, []byte("\\177\\105\\114\\106")) {
+		t.Fatalf("printf header missing octal-escaped ELF magic: %q", line[:64])
 	}
 }
 
