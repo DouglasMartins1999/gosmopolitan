@@ -130,8 +130,92 @@ func TestAutoStrategyPreservesAPEContainer(t *testing.T) {
 	}
 }
 
+func TestApelinkStrategyChoosesBySupportVector(t *testing.T) {
+	tests := []struct {
+		name    string
+		inputs  []Input
+		support SupportVector
+		want    Strategy
+	}{
+		{
+			name:    "single unix only chooses elf",
+			inputs:  []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+			support: SupportUnix,
+			want:    StrategyELF,
+		},
+		{
+			name:    "single xnu only chooses macho",
+			inputs:  []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+			support: SupportXNU,
+			want:    StrategyMacho,
+		},
+		{
+			name:    "single windows xnu chooses pe",
+			inputs:  []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+			support: SupportWindows | SupportXNU,
+			want:    StrategyPE,
+		},
+		{
+			name: "fat chooses ape",
+			inputs: []Input{
+				{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64},
+				{ELF: minimalELF(t, elfMachineARM64), Arch: sys.ARM64},
+			},
+			support: SupportUnix,
+			want:    StrategyAPE,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := chooseStrategy(BuildConfig{
+				Inputs:   tt.inputs,
+				Support:  tt.support,
+				Strategy: StrategyApelink,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Fatalf("strategy = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestELFStrategyReturnsSingleELFInput(t *testing.T) {
+	elf := minimalELF(t, elfMachineAMD64)
+	out, err := Build(BuildConfig{
+		Inputs:   []Input{{ELF: elf, Arch: sys.AMD64}},
+		Support:  SupportUnix,
+		Strategy: StrategyELF,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out, elf) {
+		t.Fatalf("elf strategy changed input: got %d bytes, want %d", len(out), len(elf))
+	}
+	if bytes.HasPrefix(out, []byte("MZqFpD='")) || bytes.HasPrefix(out, []byte("jartsr='")) {
+		t.Fatalf("elf strategy produced APE magic")
+	}
+}
+
+func TestApelinkUnixOnlyBuildsELF(t *testing.T) {
+	out, err := Build(BuildConfig{
+		Inputs:   []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Support:  SupportUnix,
+		Strategy: StrategyApelink,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(out, []byte(elfMagic)) {
+		t.Fatalf("apelink unix-only output magic = %q, want ELF", out[:4])
+	}
+}
+
 func TestNativeStrategiesAreExplicitlyUnsupported(t *testing.T) {
-	for _, strategy := range []Strategy{StrategyELF, StrategyPE, StrategyMacho} {
+	for _, strategy := range []Strategy{StrategyPE, StrategyMacho} {
 		_, err := Build(BuildConfig{
 			Inputs:   []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
 			Strategy: strategy,

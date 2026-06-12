@@ -66,6 +66,7 @@ const (
 	StrategyELF
 	StrategyPE
 	StrategyMacho
+	StrategyApelink
 )
 
 func (s Strategy) String() string {
@@ -80,6 +81,8 @@ func (s Strategy) String() string {
 		return "pe"
 	case StrategyMacho:
 		return "macho"
+	case StrategyApelink:
+		return "apelink"
 	default:
 		return fmt.Sprintf("Strategy(%d)", int(s))
 	}
@@ -136,14 +139,21 @@ func Build(cfg BuildConfig) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if strategy == StrategyELF {
+		return buildELF(cfg.Inputs)
+	}
 	layout, err := planLayout(cfg.Inputs, HeaderSize)
 	if err != nil {
 		return nil, err
 	}
 	payloads := layout.Payloads
 
-	if strategy != StrategyAPE {
+	switch strategy {
+	case StrategyAPE:
+	case StrategyPE, StrategyMacho:
 		return nil, fmt.Errorf("%s strategy is not implemented yet", strategy)
+	default:
+		return nil, fmt.Errorf("unknown APE strategy %d", int(strategy))
 	}
 
 	header, err := makeAPEHeader(payloads, cfg.Loaders, cfg.Support)
@@ -166,6 +176,8 @@ func chooseStrategy(cfg BuildConfig) (Strategy, error) {
 		switch cfg.Strategy {
 		case StrategyAPE, StrategyELF, StrategyPE, StrategyMacho:
 			return cfg.Strategy, nil
+		case StrategyApelink:
+			return chooseApelinkStrategy(cfg), nil
 		default:
 			return StrategyAuto, fmt.Errorf("unknown APE strategy %d", int(cfg.Strategy))
 		}
@@ -174,6 +186,31 @@ func chooseStrategy(cfg BuildConfig) (Strategy, error) {
 	// names one family, auto still means "portable APE container" rather than an
 	// assimilated native executable.
 	return StrategyAPE, nil
+}
+
+func chooseApelinkStrategy(cfg BuildConfig) Strategy {
+	if len(cfg.Inputs) == 1 && cfg.Support&(SupportWindows|SupportXNU) == 0 {
+		return StrategyELF
+	}
+	if len(cfg.Inputs) == 1 && cfg.Support == SupportXNU {
+		return StrategyMacho
+	}
+	if len(cfg.Inputs) == 1 && cfg.Support&^(SupportWindows|SupportXNU) == 0 {
+		return StrategyPE
+	}
+	return StrategyAPE
+}
+
+func buildELF(inputs []Input) ([]byte, error) {
+	if len(inputs) != 1 {
+		return nil, fmt.Errorf("elf strategy requires exactly one input")
+	}
+	input := inputs[0]
+	elfData := append([]byte(nil), input.ELF...)
+	if err := validateELFInput(elfData, input.Arch); err != nil {
+		return nil, err
+	}
+	return elfData, nil
 }
 
 type layoutPlan struct {
@@ -193,8 +230,8 @@ func planLayout(inputs []Input, headerSize uint64) (layoutPlan, error) {
 	}
 	for _, input := range inputs {
 		elfData := append([]byte(nil), input.ELF...)
-		if len(elfData) < 64 || string(elfData[0:4]) != elfMagic {
-			return layoutPlan{}, fmt.Errorf("input file is not a valid ELF binary")
+		if err := validateELFInput(elfData, input.Arch); err != nil {
+			return layoutPlan{}, err
 		}
 		if input.Arch == sys.AMD64 {
 			elfData = EmitDynRela(elfData)
@@ -212,6 +249,16 @@ func planLayout(inputs []Input, headerSize uint64) (layoutPlan, error) {
 		return layoutPlan{}, err
 	}
 	return layout, nil
+}
+
+func validateELFInput(elfData []byte, arch sys.ArchFamily) error {
+	if len(elfData) < 64 || string(elfData[0:4]) != elfMagic {
+		return fmt.Errorf("input file is not a valid ELF binary")
+	}
+	if got := binary.LittleEndian.Uint16(elfData[18:20]); got != archMachine(arch) {
+		return fmt.Errorf("%s input has ELF machine 0x%x", archName(arch), got)
+	}
+	return nil
 }
 
 type payload struct {

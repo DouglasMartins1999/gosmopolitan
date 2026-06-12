@@ -33,7 +33,7 @@ func main() {
 	flag.StringVar(&loaderAMD64, "loader-amd64", "", "gzip-compressed Darwin amd64 APE loader")
 	flag.StringVar(&loaderARM64, "loader-arm64", "", "gzip-compressed Darwin arm64 APE loader")
 	flag.BoolVar(&unixOnly, "unix-only", false, "use jartsr Unix-only APE magic and omit PE/Windows headers")
-	flag.StringVar(&strategyFlag, "strategy", "auto", "output strategy: auto, ape, elf, pe, macho")
+	flag.StringVar(&strategyFlag, "strategy", "auto", "output strategy: auto, ape, apelink, elf, pe, macho")
 	flag.Usage = usage
 	flag.Parse()
 	if out == "" || flag.NArg() == 0 {
@@ -83,6 +83,8 @@ func parseStrategy(s string) (cosmoape.Strategy, error) {
 		return cosmoape.StrategyAuto, nil
 	case "ape":
 		return cosmoape.StrategyAPE, nil
+	case "apelink", "native-auto":
+		return cosmoape.StrategyApelink, nil
 	case "elf":
 		return cosmoape.StrategyELF, nil
 	case "pe":
