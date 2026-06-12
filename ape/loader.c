@@ -164,6 +164,8 @@
 #define DT_RELASZ                   8
 #define DT_RELAENT                  9
 #define R_X86_64_RELATIVE           8
+#define APE_PAYLOAD_OFFSET          131072
+#define MACHO_MAGIC_64              0xFEEDFACF
 
 #define EF_APE_MODERN      0x101ca75
 #define EF_APE_MODERN_MASK 0x1ffffff
@@ -836,6 +838,39 @@ static char *Commandv(struct PathSearcher *ps, int os, char *name,
   }
 }
 
+static char IsAssimilatedApe(int os, char *name, char **envp) {
+  int fd;
+  char *path;
+  unsigned magic;
+  char buf[4];
+  struct PathSearcher ps = {0};
+  if (!IsXnu())
+    return 0;
+  path = name;
+  if ((fd = Open(path, O_RDONLY, 0, os)) < 0) {
+    if (!(path = Commandv(&ps, os, name, GetEnv(envp, "PATH"))))
+      return 0;
+    fd = Open(path, O_RDONLY, 0, os);
+  }
+  if (fd < 0)
+    return 0;
+  if (Pread(fd, buf, 4, 0, os) != 4) {
+    Close(fd, os);
+    return 0;
+  }
+  magic = READ32(buf);
+  if (magic != MACHO_MAGIC_64) {
+    Close(fd, os);
+    return 0;
+  }
+  if (Pread(fd, buf, 4, APE_PAYLOAD_OFFSET, os) != 4) {
+    Close(fd, os);
+    return 0;
+  }
+  Close(fd, os);
+  return READ32(buf) == READ32("\177ELF");
+}
+
 __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
                                                 long *sp, unsigned long pagesz,
                                                 struct ElfEhdr *e,
@@ -920,7 +955,6 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
     if (rc < 0)
       Pexit(os, exe, rc, "pie mmap");
     dynbase = rc;
-    { static const char m[] = "DBG: dynbase OK\n"; Write(2, m, sizeof(m)-1, os); }
     if (dynbase & (pagesz - 1)) {
       Pexit(os, exe, 0, "OS mmap incongruent w/ AT_PAGESZ");
     }
@@ -991,12 +1025,9 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
     }
   }
 
-  { static const char m[] = "DBG: segments OK\n"; Write(2, m, sizeof(m)-1, os); }
-
   /* finish up */
   Close(fd, os);
   Msyscall(dynbase + code, codesize, os);
-  { static const char m[] = "DBG: rela start\n"; Write(2, m, sizeof(m)-1, os); }
 
   /*
      Relocate absolute pointers in writable segments.
@@ -1017,7 +1048,6 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
       len = (p[i].p_vaddr & (pagesz - 1)) + p[i].p_memsz;
       Mprotect(base, (len + pagesz - 1) & -pagesz, PROT_READ | PROT_WRITE, os);
     }
-    { static const char m[] = "DBG: reloc enter\n"; Write(2, m, sizeof(m)-1, os); }
     /* Process .rela.dyn relocations from PT_DYNAMIC segment. */
     for (i = 0; i < e->e_phnum; ++i) {
       struct Elf64_Dyn *dyn;
@@ -1027,7 +1057,6 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
       unsigned long rela_ent = 24;
       if (p[i].p_type != PT_DYNAMIC)
         continue;
-      { static const char m[] = "DBG: found PT_DYNAMIC\n"; Write(2, m, sizeof(m)-1, os); }
       dyn = (struct Elf64_Dyn *)(dynbase + (p[i].p_vaddr - virtmin));
       for (j = 0; dyn[j].d_tag != DT_NULL; ++j) {
         switch (dyn[j].d_tag) {
@@ -1040,21 +1069,6 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
         struct Elf64_Rela *rela = (struct Elf64_Rela *)(dynbase + (rela_off - virtmin));
         unsigned long count = rela_size / rela_ent;
         unsigned long k;
-        { static const char m[] = "DBG: count="; Write(2, m, sizeof(m)-1, os);
-          char ibuf[21]; Itoa(ibuf, (long)count); Write(2, ibuf, StrLen(ibuf), os);
-          static const char nl[] = "\n"; Write(2, nl, 1, os); }
-        /* Show first entry's r_info for debugging */
-        if (count > 0) {
-          { char buf[32]; int m = 0;
-            unsigned long ri = rela[0].r_info;
-            buf[m++]='r'; buf[m++]='0'; buf[m++]=':';
-            int h;
-            for (h = 15; h >= 0; h--) {
-              unsigned d = (ri >> (h*4)) & 0xf;
-              buf[m++] = d < 10 ? '0'+d : 'a'+d-10;
-            }
-            buf[m++]='\n'; Write(2, buf, m, os); }
-        }
         for (k = 0; k < count; k++) {
           if ((rela[k].r_info & 0xffffffff) == R_X86_64_RELATIVE) {
             unsigned long *slot = (unsigned long *)(dynbase + (rela[k].r_offset - virtmin));
@@ -1148,7 +1162,6 @@ __attribute__((__noreturn__)) static void Spawn(int os, char *exe, int fd,
     long entry = (e->e_type == ET_DYN || IsXnu())
                      ? dynbase + (e->e_entry - virtmin)
                      : e->e_entry;
-    { static const char m[] = "DBG: pre-launch\n"; Write(2, m, sizeof(m)-1, os); }
     void *syslib_ptr = 0;
 #if defined(__APPLE__) && defined(__x86_64__)
     if (IsXnu()) {
@@ -1305,6 +1318,7 @@ EXTERN_C __attribute__((__noreturn__)) void ApeLoader(long di, long *sp,
   int c, fd, os, argc;
   struct ApeLoader *M;
   char arg0, literally;
+  char assimilated;
   unsigned long pagesz;
   union ElfEhdrBuf *ebuf;
   long *auxv, *ap, *endp, *sp2;
@@ -1312,18 +1326,9 @@ EXTERN_C __attribute__((__noreturn__)) void ApeLoader(long di, long *sp,
 
   (void)Printf;
 
-  {
-    const char msg[] = "ape: ApeLoader entered\n";
-    Write(2, msg, sizeof(msg) - 1, dl);
-  }
-
   /* detect freebsd */
   if (SupportsXnu() && dl == XNU) {
     os = XNU;
-    {
-      const char msg[] = "ape: os=XNU\n";
-      Write(2, msg, sizeof(msg) - 1, dl);
-    }
   } else if (SupportsFreebsd() && di) {
     os = FREEBSD;
     sp = (long *)di;
@@ -1333,7 +1338,7 @@ EXTERN_C __attribute__((__noreturn__)) void ApeLoader(long di, long *sp,
   /* extract arguments */
   if (os == XNU) {
     argc = di;
-    argv = (char **)sp;
+    argv = (char **)(sp + 1);
     envp = argv + argc + 1;
     auxv = (long *)envp;
     while (*(char **)auxv) {
@@ -1394,7 +1399,11 @@ EXTERN_C __attribute__((__noreturn__)) void ApeLoader(long di, long *sp,
   }
 
   /* we can load via shell, shebang, or binfmt_misc */
-  if (arg0) {
+  assimilated = IsAssimilatedApe(os, argv[0], envp);
+  if (assimilated) {
+    literally = 1;
+    prog = argv[0];
+  } else if (arg0) {
     literally = 1;
     prog = (char *)sp[2];
     argc = sp[2] = sp[0] - 2;
@@ -1459,6 +1468,17 @@ EXTERN_C __attribute__((__noreturn__)) void ApeLoader(long di, long *sp,
     Pexit(os, exe, 0, "too small");
   }
   pe = ebuf->buf + rc;
+
+  if (assimilated) {
+    rc = Pread(fd, ebuf->buf, sizeof(ebuf->ehdr), APE_PAYLOAD_OFFSET, os);
+    if (rc < 0) {
+      Pexit(os, exe, rc, "read assimilated ELF header");
+    } else if ((unsigned long)rc < sizeof(ebuf->ehdr)) {
+      Pexit(os, exe, 0, "truncated assimilated ELF header");
+    }
+    ebuf->ehdr.e_phoff += APE_PAYLOAD_OFFSET;
+    TryElf(M, ebuf, exe, fd, sp, auxv, pagesz, os);
+  }
 
   /* ape intended behavior
      1. if ape, will scan shell script for elf printf statements

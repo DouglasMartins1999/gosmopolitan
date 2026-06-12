@@ -28,40 +28,40 @@ import (
 const (
 	// APE header must be page-aligned for ELF loading
 	// Using 64KB for Windows allocation granularity compatibility
-	apeHeaderSize = 65536
+	apeHeaderSize = 131072
 
 	// Page sizes
 	pageSize4K  = 4096
 	pageSize16K = 16384
 
 	// ELF constants
-	elfMagic      = "\x7fELF"
-	elfClass64    = 2
-	elfDataLSB    = 1
+	elfMagic        = "\x7fELF"
+	elfClass64      = 2
+	elfDataLSB      = 1
 	elfOSABIFreeBSD = 9 // Use FreeBSD ABI per spec
-	elfTypeExec   = 2
+	elfTypeExec     = 2
 	elfMachineAMD64 = 0x3E
 	elfMachineARM64 = 0xB7
 
 	// Mach-O constants
-	machoMagic64     = 0xFEEDFACF
-	machoCPUTypeX64  = 0x01000007
+	machoMagic64       = 0xFEEDFACF
+	machoCPUTypeX64    = 0x01000007
 	machoCPUSubtypeX64 = 0x80000003
-	machoFileTypeExec = 0x2
-	machoFlagNoUndefs = 0x1
+	machoFileTypeExec  = 0x2
+	machoFlagNoUndefs  = 0x1
 	machoFlagSplitSegs = 0x200
-	machoFlagPIE      = 0x200000
+	machoFlagPIE       = 0x200000
 
 	// Load commands
-	machoLCSegment64   = 0x19
-	machoLCUUID        = 0x1b
-	machoLCUnixThread  = 0x5
-	machoLCMain        = 0x80000028
+	machoLCSegment64  = 0x19
+	machoLCUUID       = 0x1b
+	machoLCUnixThread = 0x5
+	machoLCMain       = 0x80000028
 
 	// Segment protection
-	machoProtRead    = 0x1
-	machoProtWrite   = 0x2
-	machoProtExec    = 0x4
+	machoProtRead  = 0x1
+	machoProtWrite = 0x2
+	machoProtExec  = 0x4
 )
 
 // findAPEM1Loader looks for the macOS ARM64 APE loader (ape-m1.gz).
@@ -200,19 +200,10 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 		offset, addend uint64
 	}
 	var entries []relocEntry
-	// DEBUG: check specific pointer
-	if len(elfData) > 0x1acf60 {
-		dbgVal := binary.LittleEndian.Uint64(elfData[0x1acf58:])
-		_ = os.WriteFile("/tmp/emitDynRela_dbg", []byte(fmt.Sprintf("val_at_1acf58=0x%x\n", dbgVal)), 0644)
-	}
 	for _, s := range segs {
 		if s.flags&pfR == 0 || s.flags&pfX != 0 {
 			continue
 		}
-		// DEBUG
-		f, _ := os.OpenFile("/tmp/emitDynRela_allsegs", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-		fmt.Fprintf(f, "seg: vaddr=0x%x offset=0x%x filesz=%d memsz=%d flags=%d\n", s.vaddr, s.offset, s.filesz, s.memsz, s.flags)
-		f.Close()
 		for j := uint64(0); j+8 <= s.filesz; j += 8 {
 			fileOff := int(s.offset) + int(j)
 			if fileOff+8 > len(elfData) {
@@ -220,9 +211,6 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 			}
 			val := binary.LittleEndian.Uint64(elfData[fileOff:])
 			vaddr := s.vaddr + j
-			if fileOff == 0x1acf58 {
-				_ = os.WriteFile("/tmp/emitDynRela_hit", []byte(fmt.Sprintf("at offset 0x%x val=0x%x vaddr=0x%x\n", fileOff, val, vaddr)), 0644)
-			}
 			if val >= virtmin && val <= virtmax {
 				entries = append(entries, relocEntry{vaddr, val})
 			}
@@ -269,12 +257,6 @@ func emitDynRela(elfData []byte, apeHeaderSize uint64) []byte {
 
 	// Append .rela.dyn entries.
 	newData = append(newData, relaBuf...)
-
-	// DEBUG: dump first relocation entry
-	if len(relaBuf) >= 24 {
-		_ = os.WriteFile("/tmp/emitDynRela_rela0", relaBuf[:24], 0644)
-	}
-	_ = os.WriteFile("/tmp/emitDynRela_info", []byte(fmt.Sprintf("segFileOffset=0x%x segVaddr=0x%x relaLen=%d dynEnt=%d newDataLen=%d relaBufLen=%d\n", segFileOffset, segVaddr, relaLen, len(relaBuf)/relaEnt, len(newData), len(relaBuf))), 0644)
 
 	// Append the dynamic vector (DT_RELA, DT_RELASZ, DT_RELAENT, DT_NULL).
 	writeDyn := func(tag, val uint64) {
@@ -460,11 +442,11 @@ func makeAPEHeader(elfData []byte, elfEntry, elfPhoff uint64, elfPhnum uint16, a
 	// ELF payload instead of rewriting it to an in-memory offset.
 	embeddedElfWithPhdrs := embeddedElf
 
-	// Create Mach-O header for macOS x86-64 (fallback when no loader is available)
-	// Skip if loader is available to avoid overlapping with loader data.
+	// Create Mach-O header for macOS x86-64. It is embedded so the APE
+	// script can assimilate the file into Darwin's native executable format.
 	var machoHeader []byte
 	var machoOffset, machoSize int
-	if arch == sys.AMD64 && len(loaderData) == 0 {
+	if arch == sys.AMD64 {
 		machoHeader = makeMachoHeader(elfData, elfOffset, apeEntry)
 		machoOffset = 0x1000 // 4KB into the header
 		machoSize = len(machoHeader)
@@ -556,6 +538,15 @@ Darwin*)
 	if arch == sys.AMD64 && len(loaderData) > 0 {
 		// Embedded x86_64 loader: extract, cache, and exec.
 		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName)
+		script.WriteString(`    if [ "x$1" = x--assimilate ]; then
+      dd if="$o" bs=1 skip=LOADER_OFFSET count=`)
+		fmt.Fprintf(&script, "%d", len(loaderData))
+		script.WriteString(` 2>/dev/null | gzip -dc >"$t.$$" || exit
+      dd if="$t.$$" of="$o" bs=1 conv=notrunc 2>/dev/null || exit
+      rm -f "$t.$$"
+      exit
+    fi
+`)
 		script.WriteString(`    [ -x "$t" ] && exec "$t" "$o" "$@"
 `)
 		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaderData))
@@ -620,6 +611,9 @@ exit 1
 	loaderOffset := 0
 	if len(loaderData) > 0 {
 		loaderOffset = scriptOffset + len(scriptBytes)
+		if machoSize > 0 && loaderOffset < machoOffset+machoSize {
+			loaderOffset = machoOffset + machoSize
+		}
 		// Align to 8 bytes
 		loaderOffset = (loaderOffset + 7) &^ 7
 		if loaderOffset+len(loaderData) > apeHeaderSize {
@@ -711,10 +705,10 @@ func makeEmbeddedElfHeader(origElf []byte, elfOffset uint64, pageSize uint64, ar
 
 	// ELF magic
 	copy(hdr[0:4], elfMagic)
-	hdr[4] = elfClass64                    // 64-bit
-	hdr[5] = elfDataLSB                    // Little endian
-	hdr[6] = 1                             // ELF version
-	hdr[7] = elfOSABIFreeBSD               // FreeBSD ABI per spec
+	hdr[4] = elfClass64      // 64-bit
+	hdr[5] = elfDataLSB      // Little endian
+	hdr[6] = 1               // ELF version
+	hdr[7] = elfOSABIFreeBSD // FreeBSD ABI per spec
 
 	// Object file type - copy from original ELF (ET_EXEC or ET_DYN)
 	binary.LittleEndian.PutUint16(hdr[16:], binary.LittleEndian.Uint16(origElf[16:18]))
@@ -830,14 +824,14 @@ func makeMachoHeader(elfData []byte, elfOffset uint64, entry uint64) []byte {
 	}
 
 	// Mach-O header (32 bytes)
-	binary.Write(&buf, binary.LittleEndian, uint32(machoMagic64))      // magic
-	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUTypeX64))   // cputype
-	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUSubtypeX64)) // cpusubtype
-	binary.Write(&buf, binary.LittleEndian, uint32(machoFileTypeExec)) // filetype
-	binary.Write(&buf, binary.LittleEndian, uint32(len(loads)+3))           // ncmds (__PAGEZERO + segments + LC_UUID + LC_UNIXTHREAD)
-	binary.Write(&buf, binary.LittleEndian, uint32((len(loads)+1)*72+24+184)) // sizeofcmds
+	binary.Write(&buf, binary.LittleEndian, uint32(machoMagic64))                         // magic
+	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUTypeX64))                      // cputype
+	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUSubtypeX64))                   // cpusubtype
+	binary.Write(&buf, binary.LittleEndian, uint32(machoFileTypeExec))                    // filetype
+	binary.Write(&buf, binary.LittleEndian, uint32(len(loads)+3))                         // ncmds (__PAGEZERO + segments + LC_UUID + LC_UNIXTHREAD)
+	binary.Write(&buf, binary.LittleEndian, uint32((len(loads)+1)*72+24+184))             // sizeofcmds
 	binary.Write(&buf, binary.LittleEndian, uint32(machoFlagNoUndefs|machoFlagSplitSegs)) // flags
-	binary.Write(&buf, binary.LittleEndian, uint32(0))                 // reserved
+	binary.Write(&buf, binary.LittleEndian, uint32(0))                                    // reserved
 
 	// LC_SEGMENT_64 for __PAGEZERO. The upstream loader uses a 2MB guard region.
 	binary.Write(&buf, binary.LittleEndian, uint32(machoLCSegment64))
@@ -882,16 +876,16 @@ func makeMachoHeader(elfData []byte, elfOffset uint64, entry uint64) []byte {
 
 	// LC_UNIXTHREAD (184 bytes for x86_64)
 	binary.Write(&buf, binary.LittleEndian, uint32(machoLCUnixThread)) // cmd
-	binary.Write(&buf, binary.LittleEndian, uint32(184))              // cmdsize
-	binary.Write(&buf, binary.LittleEndian, uint32(4))                // flavor (x86_THREAD_STATE64)
-	binary.Write(&buf, binary.LittleEndian, uint32(42))               // count
+	binary.Write(&buf, binary.LittleEndian, uint32(184))               // cmdsize
+	binary.Write(&buf, binary.LittleEndian, uint32(4))                 // flavor (x86_THREAD_STATE64)
+	binary.Write(&buf, binary.LittleEndian, uint32(42))                // count
 
 	// Thread state (42 uint64 values = 336 bytes, but we only write key ones)
 	// Registers: rax, rbx, rcx, rdx, rdi, rsi, rbp, rsp, r8-r15, rip, rflags, cs, fs, gs
 	for i := 0; i < 16; i++ {
 		binary.Write(&buf, binary.LittleEndian, uint64(0)) // rax through r15
 	}
-	binary.Write(&buf, binary.LittleEndian, entry)    // rip (entry point)
+	binary.Write(&buf, binary.LittleEndian, entry)     // rip (entry point)
 	binary.Write(&buf, binary.LittleEndian, uint64(0)) // rflags
 	for i := 0; i < 4; i++ {
 		binary.Write(&buf, binary.LittleEndian, uint64(0)) // cs, fs, gs, etc.
@@ -926,35 +920,35 @@ func writePEHeader(header []byte, arch sys.ArchFamily) {
 
 	// Optional Header (PE32+)
 	optStart := coffStart + 20
-	binary.LittleEndian.PutUint16(header[optStart+0:], 0x20B)       // Magic: PE32+
-	header[optStart+2] = 1                                          // MajorLinkerVersion
-	header[optStart+3] = 0                                          // MinorLinkerVersion
-	binary.LittleEndian.PutUint32(header[optStart+4:], 0x200)       // SizeOfCode
-	binary.LittleEndian.PutUint32(header[optStart+8:], 0)           // SizeOfInitializedData
-	binary.LittleEndian.PutUint32(header[optStart+12:], 0)          // SizeOfUninitializedData
-	binary.LittleEndian.PutUint32(header[optStart+16:], 0x1000)     // AddressOfEntryPoint
-	binary.LittleEndian.PutUint32(header[optStart+20:], 0x1000)     // BaseOfCode
+	binary.LittleEndian.PutUint16(header[optStart+0:], 0x20B)        // Magic: PE32+
+	header[optStart+2] = 1                                           // MajorLinkerVersion
+	header[optStart+3] = 0                                           // MinorLinkerVersion
+	binary.LittleEndian.PutUint32(header[optStart+4:], 0x200)        // SizeOfCode
+	binary.LittleEndian.PutUint32(header[optStart+8:], 0)            // SizeOfInitializedData
+	binary.LittleEndian.PutUint32(header[optStart+12:], 0)           // SizeOfUninitializedData
+	binary.LittleEndian.PutUint32(header[optStart+16:], 0x1000)      // AddressOfEntryPoint
+	binary.LittleEndian.PutUint32(header[optStart+20:], 0x1000)      // BaseOfCode
 	binary.LittleEndian.PutUint64(header[optStart+24:], 0x140000000) // ImageBase
-	binary.LittleEndian.PutUint32(header[optStart+32:], 0x1000)     // SectionAlignment
-	binary.LittleEndian.PutUint32(header[optStart+36:], 0x200)      // FileAlignment
-	binary.LittleEndian.PutUint16(header[optStart+40:], 6)          // MajorOSVersion
-	binary.LittleEndian.PutUint16(header[optStart+42:], 0)          // MinorOSVersion
-	binary.LittleEndian.PutUint16(header[optStart+44:], 0)          // MajorImageVersion
-	binary.LittleEndian.PutUint16(header[optStart+46:], 0)          // MinorImageVersion
-	binary.LittleEndian.PutUint16(header[optStart+48:], 6)          // MajorSubsystemVersion
-	binary.LittleEndian.PutUint16(header[optStart+50:], 0)          // MinorSubsystemVersion
-	binary.LittleEndian.PutUint32(header[optStart+52:], 0)          // Win32VersionValue
-	binary.LittleEndian.PutUint32(header[optStart+56:], 0x2000)     // SizeOfImage
-	binary.LittleEndian.PutUint32(header[optStart+60:], 0x200)      // SizeOfHeaders
-	binary.LittleEndian.PutUint32(header[optStart+64:], 0)          // CheckSum
-	binary.LittleEndian.PutUint16(header[optStart+68:], 3)          // Subsystem: CONSOLE
-	binary.LittleEndian.PutUint16(header[optStart+70:], 0x8160)     // DllCharacteristics
-	binary.LittleEndian.PutUint64(header[optStart+72:], 0x100000)   // SizeOfStackReserve
-	binary.LittleEndian.PutUint64(header[optStart+80:], 0x1000)     // SizeOfStackCommit
-	binary.LittleEndian.PutUint64(header[optStart+88:], 0x100000)   // SizeOfHeapReserve
-	binary.LittleEndian.PutUint64(header[optStart+96:], 0x1000)     // SizeOfHeapCommit
-	binary.LittleEndian.PutUint32(header[optStart+104:], 0)         // LoaderFlags
-	binary.LittleEndian.PutUint32(header[optStart+108:], 16)        // NumberOfRvaAndSizes
+	binary.LittleEndian.PutUint32(header[optStart+32:], 0x1000)      // SectionAlignment
+	binary.LittleEndian.PutUint32(header[optStart+36:], 0x200)       // FileAlignment
+	binary.LittleEndian.PutUint16(header[optStart+40:], 6)           // MajorOSVersion
+	binary.LittleEndian.PutUint16(header[optStart+42:], 0)           // MinorOSVersion
+	binary.LittleEndian.PutUint16(header[optStart+44:], 0)           // MajorImageVersion
+	binary.LittleEndian.PutUint16(header[optStart+46:], 0)           // MinorImageVersion
+	binary.LittleEndian.PutUint16(header[optStart+48:], 6)           // MajorSubsystemVersion
+	binary.LittleEndian.PutUint16(header[optStart+50:], 0)           // MinorSubsystemVersion
+	binary.LittleEndian.PutUint32(header[optStart+52:], 0)           // Win32VersionValue
+	binary.LittleEndian.PutUint32(header[optStart+56:], 0x2000)      // SizeOfImage
+	binary.LittleEndian.PutUint32(header[optStart+60:], 0x200)       // SizeOfHeaders
+	binary.LittleEndian.PutUint32(header[optStart+64:], 0)           // CheckSum
+	binary.LittleEndian.PutUint16(header[optStart+68:], 3)           // Subsystem: CONSOLE
+	binary.LittleEndian.PutUint16(header[optStart+70:], 0x8160)      // DllCharacteristics
+	binary.LittleEndian.PutUint64(header[optStart+72:], 0x100000)    // SizeOfStackReserve
+	binary.LittleEndian.PutUint64(header[optStart+80:], 0x1000)      // SizeOfStackCommit
+	binary.LittleEndian.PutUint64(header[optStart+88:], 0x100000)    // SizeOfHeapReserve
+	binary.LittleEndian.PutUint64(header[optStart+96:], 0x1000)      // SizeOfHeapCommit
+	binary.LittleEndian.PutUint32(header[optStart+104:], 0)          // LoaderFlags
+	binary.LittleEndian.PutUint32(header[optStart+108:], 16)         // NumberOfRvaAndSizes
 
 	// Section Header
 	sectStart := optStart + 240

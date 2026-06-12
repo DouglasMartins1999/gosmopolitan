@@ -236,7 +236,6 @@ func mincore(addr unsafe.Pointer, n uintptr, dst *byte) int32
 var auxvreadbuf [128]uintptr
 
 func sysargs(argc int32, argv **byte) {
-	print("sysargs:start\n")
 	n := argc + 1
 
 	// skip over argv, envp to get to auxv
@@ -252,13 +251,11 @@ func sysargs(argc int32, argv **byte) {
 
 	if pairs := sysauxv(auxvp[:]); pairs != 0 {
 		auxv = auxvp[: pairs*2 : pairs*2]
-		print("sysargs:auxv\n")
 		return
 	}
 	// Fall back to /proc/self/auxv.
 	fd := open(&procAuxv[0], 0 /* O_RDONLY */, 0)
 	if fd < 0 {
-		print("sysargs:procfail\n")
 		// On some platforms, /proc might not be available.
 		// Try to detect page size using mincore.
 		const size = 256 << 10
@@ -278,20 +275,17 @@ func sysargs(argc int32, argv **byte) {
 			physPageSize = size
 		}
 		munmap(p, size)
-		print("sysargs:mincore\n")
 		return
 	}
 
 	n = read(fd, noescape(unsafe.Pointer(&auxvreadbuf[0])), int32(unsafe.Sizeof(auxvreadbuf)))
 	closefd(fd)
 	if n < 0 {
-		print("sysargs:readfail\n")
 		return
 	}
 	auxvreadbuf[len(auxvreadbuf)-2] = _AT_NULL
 	pairs := sysauxv(auxvreadbuf[:])
 	auxv = auxvreadbuf[: pairs*2 : pairs*2]
-	print("sysargs:done\n")
 }
 
 var secureMode bool
@@ -335,25 +329,16 @@ func sysauxv(auxv []uintptr) (pairs int) {
 
 //go:nosplit
 func osinit() {
-	print("osinit:start\n")
-	print("osinit:sethostos1\n")
 	cosmo.SetHostOS(cosmoHostOS())
-	print("osinit:sethostos2\n")
 	cosmopkg.SetHostOS(cosmoHostOS())
 	if cosmoIsDarwin() && goarch.GOARCH == "amd64" {
 		debug.asyncpreemptoff = 1
 	}
 	if cosmoIsDarwin() {
-		print("osinit:setsyslib\n")
 		cosmo.SetSyslib(libc___syslib)
-		print("osinit:initsyms\n")
 		cosmoDarwinInitOptionalSymbols()
-		print("osinit:initsyms_done\n")
 	}
-	print("osinit:getcpu\n")
 	numCPUStartup = getCPUCount()
-	print("osinit:getcpu_done\n")
-	print("osinit:done\n")
 }
 
 var urandom_dev = []byte("/dev/urandom\x00")
@@ -389,20 +374,14 @@ func mpreinit(mp *m) {
 // Called to initialize a new m (including the bootstrap m).
 // Called on the new thread, cannot allocate memory.
 func minit() {
-	print("minit:start\n")
 	if cosmoIsDarwin() {
-		print("minit:sigstack_start\n")
 		minitSignalStack()
-		print("minit:sigstack_done\n")
 		minitSignalMaskCosmo()
-		print("minit:sigmask_done\n")
 	} else {
 		minitSignals()
 	}
 
-	print("minit:gettid_start\n")
 	getg().m.procid = uint64(gettid())
-	print("minit:done\n")
 }
 
 func gettid() uint32

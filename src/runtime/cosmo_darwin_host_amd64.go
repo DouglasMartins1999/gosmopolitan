@@ -71,13 +71,10 @@ func runtimeCosmoUsesDarwinSync() bool {
 
 //go:nosplit
 func cosmoDarwinCPUCount() int32 {
-	print("cpu:sysctl_start\n")
 	ret, out := sysctlbynameInt32DarwinHost(&cosmoDarwinHWNCPU[0])
-	print("cpu:sysctl_ret=", ret, " out=", out, "\n")
 	if ret >= 0 && out > 0 {
 		return out
 	}
-	print("cpu:sysctl_fallback\n")
 	return 0
 }
 
