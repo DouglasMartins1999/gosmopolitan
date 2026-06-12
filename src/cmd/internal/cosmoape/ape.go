@@ -30,8 +30,9 @@ const (
 	pageSize4K  = 4096
 	pageSize16K = 16384
 
-	// dosPEHeaderOffset is the current e_lfanew target for the synthetic PE
-	// header. It intentionally mirrors the historical APE/DOS stub region.
+	// dosPEHeaderOffset is kept as the historical DOS/APE prologue PE slot
+	// baseline. Real Windows support patches e_lfanew to the linked ape_pe
+	// image instead of writing a synthetic header here.
 	dosPEHeaderOffset      = 0x80
 	dosELfanewOffset       = 0x3c
 	apeWindowsScriptOffset = 0x400
@@ -61,6 +62,20 @@ const (
 	machoProtExec      = 0x4
 
 	elfSectionSymtab = 2
+	elfSectionStrtab = 3
+
+	peMachineAMD64            = 0x8664
+	peMachineARM64            = 0xAA64
+	peOptionalHeader64        = 0x20b
+	peFileExecutableImage     = 0x0002
+	peFileLargeAddressAware   = 0x0020
+	peFileDLL                 = 0x2000
+	peSubsystemWindowsGUI     = 2
+	peSubsystemWindowsCUI     = 3
+	peSectionCNTCode          = 0x00000020
+	peSectionCNTInitialized   = 0x00000040
+	peSectionCNTUninitialized = 0x00000080
+	peImportDirectoryIndex    = 1
 )
 
 // SupportVector describes the host families an APE image should target.
@@ -169,15 +184,21 @@ func Build(cfg BuildConfig) ([]byte, error) {
 	}
 	payloads := layout.Payloads
 
+	strictWindows := strategy == StrategyPE
+	peImages, effectiveSupport, err := preparePortableExecutables(payloads, cfg.Support, strictWindows)
+	if err != nil {
+		return nil, err
+	}
+
 	switch strategy {
-	case StrategyAPE:
-	case StrategyPE, StrategyMacho:
+	case StrategyAPE, StrategyPE:
+	case StrategyMacho:
 		return nil, fmt.Errorf("%s strategy is not implemented yet", strategy)
 	default:
 		return nil, fmt.Errorf("unknown APE strategy %d", int(strategy))
 	}
 
-	header, err := makeAPEHeader(payloads, cfg.Loaders, cfg.Support, cfg.DebugMagic, cfg.CustomShell)
+	header, err := makeAPEHeader(payloads, cfg.Loaders, effectiveSupport, cfg.DebugMagic, cfg.CustomShell, peImages.eLfanew)
 	if err != nil {
 		return nil, err
 	}
@@ -289,6 +310,10 @@ type payload struct {
 	Size   uint64
 }
 
+type peImageSet struct {
+	eLfanew uint32
+}
+
 type loaderBlob struct {
 	placeholder string
 	data        []byte
@@ -392,6 +417,435 @@ func validatePayloads(payloads []payload) error {
 		}
 	}
 	return nil
+}
+
+func preparePortableExecutables(payloads []payload, support SupportVector, strict bool) (peImageSet, SupportVector, error) {
+	if support&SupportWindows == 0 {
+		return peImageSet{}, support, nil
+	}
+	var peImages peImageSet
+	effectiveSupport := support &^ SupportWindows
+	for i := range payloads {
+		if payloads[i].Arch != sys.AMD64 {
+			continue
+		}
+		pe, ok, err := findPortableExecutable(&payloads[i])
+		if err != nil {
+			return peImageSet{}, support, err
+		}
+		if !ok {
+			continue
+		}
+		if err := fixupPortableExecutable(payloads[i].ELF, pe, payloads[i].Offset); err != nil {
+			return peImageSet{}, support, err
+		}
+		effectiveSupport |= SupportWindows
+		if peImages.eLfanew == 0 {
+			peImages.eLfanew = uint32(payloads[i].Offset) + uint32(pe.offset)
+		}
+	}
+	if effectiveSupport&SupportWindows == 0 {
+		if strict {
+			return peImageSet{}, support, fmt.Errorf("windows support requires an amd64 ELF defining valid ape_pe")
+		}
+		return peImageSet{}, effectiveSupport, nil
+	}
+	return peImages, effectiveSupport, nil
+}
+
+type portableExecutable struct {
+	offset               uint64
+	sizeOfHeaders        uint32
+	sizeOfImage          uint32
+	sectionAlignment     uint32
+	fileAlignment        uint32
+	numberOfSections     uint16
+	sizeOfOptionalHeader uint16
+	numberOfRvaAndSizes  uint32
+	sectionsOffset       uint64
+}
+
+func findPortableExecutable(p *payload) (portableExecutable, bool, error) {
+	sym, ok, err := findELFSymbolInfo(p.ELF, "ape_pe")
+	if err != nil {
+		return portableExecutable{}, false, err
+	}
+	if !ok {
+		return portableExecutable{}, false, nil
+	}
+	if sym.section >= uint16(elfSectionHeaderCount(p.ELF)) {
+		return portableExecutable{}, false, fmt.Errorf("ape_pe symbol section is out of range")
+	}
+	sh, err := elfSectionHeader(p.ELF, int(sym.section))
+	if err != nil {
+		return portableExecutable{}, false, err
+	}
+	if sym.value < sh.addr {
+		return portableExecutable{}, false, fmt.Errorf("ape_pe symbol address precedes its section")
+	}
+	offset := sym.value - sh.addr + sh.offset
+	if offset > uint64(len(p.ELF)) || uint64(len(p.ELF))-offset < 24+112 {
+		return portableExecutable{}, false, fmt.Errorf("ape_pe symbol headers corrupted")
+	}
+	pe, err := validatePortableExecutable(p.ELF, offset, p.Arch)
+	if err != nil {
+		return portableExecutable{}, false, err
+	}
+	return pe, true, nil
+}
+
+func validatePortableExecutable(image []byte, off uint64, arch sys.ArchFamily) (portableExecutable, error) {
+	if off > uint64(len(image)) || uint64(len(image))-off < 24+112 {
+		return portableExecutable{}, fmt.Errorf("PE header at %#x overflows image", off)
+	}
+	pe := image[off:]
+	if !bytes.Equal(pe[:4], []byte{'P', 'E', 0, 0}) {
+		return portableExecutable{}, fmt.Errorf("PE Signature must be 0x00004550")
+	}
+	machine := binary.LittleEndian.Uint16(pe[4:])
+	if machine != peMachineForArch(arch) {
+		return portableExecutable{}, fmt.Errorf("%s ape_pe has PE machine 0x%x", archName(arch), machine)
+	}
+	numberOfSections := binary.LittleEndian.Uint16(pe[6:])
+	if numberOfSections == 0 {
+		return portableExecutable{}, fmt.Errorf("PE NumberOfSections >= 1 must be the case")
+	}
+	sizeOfOptionalHeader := binary.LittleEndian.Uint16(pe[20:])
+	characteristics := binary.LittleEndian.Uint16(pe[22:])
+	if characteristics&peFileExecutableImage == 0 {
+		return portableExecutable{}, fmt.Errorf("PE Characteristics must have executable bit set")
+	}
+	if characteristics&peFileDLL != 0 {
+		return portableExecutable{}, fmt.Errorf("PE Characteristics can't have DLL bit set")
+	}
+	if binary.LittleEndian.Uint16(pe[24:]) != peOptionalHeader64 {
+		return portableExecutable{}, fmt.Errorf("PE OptionalHeader Magic must be 0x020b")
+	}
+	if uint64(sizeOfOptionalHeader) < 112 || uint64(len(pe)) < 24+uint64(sizeOfOptionalHeader) {
+		return portableExecutable{}, fmt.Errorf("PE SizeOfOptionalHeader too small")
+	}
+	opt := pe[24 : 24+sizeOfOptionalHeader]
+	addressOfEntryPoint := binary.LittleEndian.Uint32(opt[16:])
+	imageBase := binary.LittleEndian.Uint64(opt[24:])
+	sectionAlignment := binary.LittleEndian.Uint32(opt[32:])
+	fileAlignment := binary.LittleEndian.Uint32(opt[36:])
+	sizeOfImage := binary.LittleEndian.Uint32(opt[56:])
+	sizeOfHeaders := binary.LittleEndian.Uint32(opt[60:])
+	subsystem := binary.LittleEndian.Uint16(opt[68:])
+	sizeOfStackReserve := binary.LittleEndian.Uint64(opt[72:])
+	sizeOfStackCommit := binary.LittleEndian.Uint64(opt[80:])
+	sizeOfHeapReserve := binary.LittleEndian.Uint64(opt[88:])
+	sizeOfHeapCommit := binary.LittleEndian.Uint64(opt[96:])
+	numberOfRvaAndSizes := binary.LittleEndian.Uint32(opt[108:])
+	if fileAlignment < 512 || fileAlignment > 65536 || !isPowerOfTwo32(fileAlignment) {
+		return portableExecutable{}, fmt.Errorf("PE FileAlignment must be a power of two between 512 and 65536")
+	}
+	if !isPowerOfTwo32(sectionAlignment) {
+		return portableExecutable{}, fmt.Errorf("PE SectionAlignment must be a power of two")
+	}
+	if sectionAlignment < fileAlignment {
+		return portableExecutable{}, fmt.Errorf("PE SectionAlignment >= FileAlignment must be the case")
+	}
+	if sectionAlignment < pageSize4K && sectionAlignment != fileAlignment {
+		return portableExecutable{}, fmt.Errorf("PE SectionAlignment must equal FileAlignment below page size")
+	}
+	if imageBase&65535 != 0 {
+		return portableExecutable{}, fmt.Errorf("PE ImageBase must be multiple of 65536")
+	}
+	if imageBase > uint64(^uint32(0)) && characteristics&peFileLargeAddressAware == 0 {
+		return portableExecutable{}, fmt.Errorf("PE requires IMAGE_FILE_LARGE_ADDRESS_AWARE if ImageBase > UINT32_MAX")
+	}
+	if subsystem != peSubsystemWindowsCUI && subsystem != peSubsystemWindowsGUI {
+		return portableExecutable{}, fmt.Errorf("PE Subsystem must be Windows CUI or GUI")
+	}
+	if sizeOfImage%sectionAlignment != 0 {
+		return portableExecutable{}, fmt.Errorf("PE SizeOfImage must be multiple of SectionAlignment")
+	}
+	if sizeOfHeaders%fileAlignment != 0 {
+		return portableExecutable{}, fmt.Errorf("PE SizeOfHeaders must be multiple of FileAlignment")
+	}
+	if sizeOfHeaders > addressOfEntryPoint {
+		return portableExecutable{}, fmt.Errorf("PE SizeOfHeaders <= AddressOfEntryPoint must be the case")
+	}
+	if sizeOfHeaders >= sizeOfImage {
+		return portableExecutable{}, fmt.Errorf("PE SizeOfHeaders < SizeOfImage must be the case")
+	}
+	if sizeOfStackReserve>>32 != 0 || sizeOfStackCommit>>32 != 0 || sizeOfHeapReserve>>32 != 0 || sizeOfHeapCommit>>32 != 0 {
+		return portableExecutable{}, fmt.Errorf("PE stack and heap commit/reserve sizes must fit in 32 bits")
+	}
+	if uint64(numberOfRvaAndSizes)*8+112 > uint64(sizeOfOptionalHeader) {
+		return portableExecutable{}, fmt.Errorf("PE SizeOfOptionalHeader too small for data directories")
+	}
+	sectionsOffset := off + 24 + uint64(sizeOfOptionalHeader)
+	sectionsEnd := sectionsOffset + uint64(numberOfSections)*40
+	if sectionsEnd > uint64(len(image)) {
+		return portableExecutable{}, fmt.Errorf("PE section table overflows image")
+	}
+	info := portableExecutable{
+		offset:               off,
+		sizeOfHeaders:        sizeOfHeaders,
+		sizeOfImage:          sizeOfImage,
+		sectionAlignment:     sectionAlignment,
+		fileAlignment:        fileAlignment,
+		numberOfSections:     numberOfSections,
+		sizeOfOptionalHeader: sizeOfOptionalHeader,
+		numberOfRvaAndSizes:  numberOfRvaAndSizes,
+		sectionsOffset:       sectionsOffset,
+	}
+	for i := 0; i < int(numberOfSections); i++ {
+		sect := image[sectionsOffset+uint64(i)*40:]
+		virtualAddress := binary.LittleEndian.Uint32(sect[12:])
+		sizeOfRawData := binary.LittleEndian.Uint32(sect[16:])
+		pointerToRawData := binary.LittleEndian.Uint32(sect[20:])
+		characteristics := binary.LittleEndian.Uint32(sect[36:])
+		if sizeOfRawData%fileAlignment != 0 {
+			return portableExecutable{}, fmt.Errorf("PE SizeOfRawData must be multiple of FileAlignment")
+		}
+		if pointerToRawData%fileAlignment != 0 {
+			return portableExecutable{}, fmt.Errorf("PE PointerToRawData must be multiple of FileAlignment")
+		}
+		if uint64(pointerToRawData) >= uint64(len(image)) || uint64(pointerToRawData)+uint64(sizeOfRawData) > uint64(len(image)) {
+			return portableExecutable{}, fmt.Errorf("PE section raw data points outside image")
+		}
+		if virtualAddress == 0 || virtualAddress%sectionAlignment != 0 {
+			return portableExecutable{}, fmt.Errorf("PE section VirtualAddress must be nonzero and aligned")
+		}
+		if characteristics&(peSectionCNTCode|peSectionCNTInitialized|peSectionCNTUninitialized) == peSectionCNTUninitialized {
+			if sizeOfRawData != 0 || pointerToRawData != 0 {
+				return portableExecutable{}, fmt.Errorf("PE pure BSS section must not have raw data")
+			}
+		}
+		wantVA := align32(sizeOfHeaders, sectionAlignment)
+		if i > 0 {
+			prev := image[sectionsOffset+uint64(i-1)*40:]
+			prevVA := binary.LittleEndian.Uint32(prev[12:])
+			prevVS := binary.LittleEndian.Uint32(prev[8:])
+			wantVA = prevVA + align32(prevVS, sectionAlignment)
+		}
+		if virtualAddress != wantVA {
+			return portableExecutable{}, fmt.Errorf("PE sections must be adjacent after SectionAlignment rounding")
+		}
+	}
+	return info, nil
+}
+
+func fixupPortableExecutable(image []byte, pe portableExecutable, payloadOffset uint64) error {
+	if payloadOffset > uint64(^uint32(0)) {
+		return fmt.Errorf("PE payload offset %#x is too large for e_lfanew", payloadOffset)
+	}
+	if payloadOffset%65536 != 0 {
+		return fmt.Errorf("PE payload offset %#x must be 64 KiB aligned", payloadOffset)
+	}
+	opt := image[pe.offset+24:]
+	imageBase := binary.LittleEndian.Uint64(opt[24:])
+	if imageBase < payloadOffset {
+		return fmt.Errorf("skewing PE ImageBase VA underflowed")
+	}
+	binary.LittleEndian.PutUint64(opt[24:], imageBase-payloadOffset)
+	add32 := func(off uint64, v uint64, what string) error {
+		old := binary.LittleEndian.Uint32(image[off:])
+		if uint64(old)+v > uint64(^uint32(0)) {
+			return fmt.Errorf("skewing PE %s overflowed", what)
+		}
+		binary.LittleEndian.PutUint32(image[off:], old+uint32(v))
+		return nil
+	}
+	if err := add32(pe.offset+24+16, payloadOffset, "AddressOfEntryPoint RVA"); err != nil {
+		return err
+	}
+	if err := add32(pe.offset+24+56, payloadOffset, "SizeOfImage VSZ"); err != nil {
+		return err
+	}
+	if err := add32(pe.offset+24+60, payloadOffset, "SizeOfHeaders FSZ"); err != nil {
+		return err
+	}
+	if err := fixupPEImports(image, pe, payloadOffset); err != nil {
+		return err
+	}
+	for i := 0; i < int(pe.numberOfSections); i++ {
+		sect := pe.sectionsOffset + uint64(i)*40
+		if err := add32(sect+12, payloadOffset, "section VirtualAddress"); err != nil {
+			return err
+		}
+		if err := add32(sect+20, payloadOffset, "section PointerToRawData"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func fixupPEImports(image []byte, pe portableExecutable, rvaSkew uint64) error {
+	if pe.numberOfRvaAndSizes <= peImportDirectoryIndex {
+		return nil
+	}
+	dir := pe.offset + 24 + 112 + peImportDirectoryIndex*8
+	virtualAddress := binary.LittleEndian.Uint32(image[dir:])
+	size := binary.LittleEndian.Uint32(image[dir+4:])
+	if size == 0 {
+		return nil
+	}
+	idtOff, ok := peRVA(image, pe, virtualAddress)
+	if !ok {
+		return fmt.Errorf("couldn't resolve PE Import Directory Table RVA")
+	}
+	addRVA := func(off uint64, what string) error {
+		old := binary.LittleEndian.Uint32(image[off:])
+		if uint64(old)+rvaSkew > uint64(^uint32(0)) {
+			return fmt.Errorf("skewing PE %s overflowed", what)
+		}
+		binary.LittleEndian.PutUint32(image[off:], old+uint32(rvaSkew))
+		return nil
+	}
+	for desc := idtOff; ; desc += 20 {
+		if desc+20 > uint64(len(image)) {
+			return fmt.Errorf("PE Import Directory Table overflows image")
+		}
+		iltRVA := binary.LittleEndian.Uint32(image[desc:])
+		if iltRVA == 0 {
+			break
+		}
+		iatRVA := binary.LittleEndian.Uint32(image[desc+16:])
+		for _, tableRVA := range []uint32{iltRVA, iatRVA} {
+			tableOff, ok := peRVA(image, pe, tableRVA)
+			if !ok {
+				return fmt.Errorf("PE import thunk RVA didn't resolve to a section")
+			}
+			for item := tableOff; ; item += 8 {
+				if item+8 > uint64(len(image)) {
+					return fmt.Errorf("PE import thunk table overflows image")
+				}
+				thunk := binary.LittleEndian.Uint64(image[item:])
+				if thunk == 0 {
+					break
+				}
+				if thunk+rvaSkew < thunk {
+					return fmt.Errorf("skewing PE import thunk overflowed")
+				}
+				binary.LittleEndian.PutUint64(image[item:], thunk+rvaSkew)
+			}
+		}
+		if err := addRVA(desc+12, "IDT DllNameRva RVA"); err != nil {
+			return err
+		}
+		if err := addRVA(desc, "IDT ImportLookupTable RVA"); err != nil {
+			return err
+		}
+		if err := addRVA(desc+16, "IDT ImportAddressTable RVA"); err != nil {
+			return err
+		}
+	}
+	return addRVA(dir, "IMAGE_DIRECTORY_ENTRY_IMPORT RVA")
+}
+
+func peRVA(image []byte, pe portableExecutable, rva uint32) (uint64, bool) {
+	for i := 0; i < int(pe.numberOfSections); i++ {
+		sect := pe.sectionsOffset + uint64(i)*40
+		virtualSize := binary.LittleEndian.Uint32(image[sect+8:])
+		virtualAddress := binary.LittleEndian.Uint32(image[sect+12:])
+		pointerToRawData := binary.LittleEndian.Uint32(image[sect+20:])
+		if virtualAddress <= rva && rva < virtualAddress+virtualSize {
+			off := uint64(pointerToRawData) + uint64(rva-virtualAddress)
+			return off, off < uint64(len(image))
+		}
+	}
+	return 0, false
+}
+
+func peMachineForArch(arch sys.ArchFamily) uint16 {
+	if arch == sys.ARM64 {
+		return peMachineARM64
+	}
+	return peMachineAMD64
+}
+
+func isPowerOfTwo32(x uint32) bool {
+	return x != 0 && x&(x-1) == 0
+}
+
+func align32(x, a uint32) uint32 {
+	return (x + a - 1) &^ (a - 1)
+}
+
+type elfSymbolInfo struct {
+	value   uint64
+	section uint16
+}
+
+type elfSectionInfo struct {
+	addr   uint64
+	offset uint64
+	size   uint64
+}
+
+func findELFSymbolInfo(elfData []byte, name string) (elfSymbolInfo, bool, error) {
+	shoff := binary.LittleEndian.Uint64(elfData[40:48])
+	shentsize := int(binary.LittleEndian.Uint16(elfData[58:60]))
+	shnum := int(binary.LittleEndian.Uint16(elfData[60:62]))
+	if shoff == 0 || shentsize == 0 || shnum == 0 {
+		return elfSymbolInfo{}, false, nil
+	}
+	for i := 0; i < shnum; i++ {
+		off := int(shoff) + i*shentsize
+		if off+64 > len(elfData) {
+			return elfSymbolInfo{}, false, fmt.Errorf("ELF section header table overflows input")
+		}
+		if binary.LittleEndian.Uint32(elfData[off+4:off+8]) != elfSectionSymtab {
+			continue
+		}
+		link := int(binary.LittleEndian.Uint32(elfData[off+40 : off+44]))
+		if link < 0 || link >= shnum {
+			continue
+		}
+		strtab, err := elfSectionHeader(elfData, link)
+		if err != nil {
+			return elfSymbolInfo{}, false, err
+		}
+		symOff := binary.LittleEndian.Uint64(elfData[off+24 : off+32])
+		symSize := binary.LittleEndian.Uint64(elfData[off+32 : off+40])
+		symEnt := binary.LittleEndian.Uint64(elfData[off+56 : off+64])
+		if symEnt == 0 || symOff+symSize > uint64(len(elfData)) || strtab.offset+strtab.size > uint64(len(elfData)) {
+			continue
+		}
+		for pos := symOff; pos+24 <= symOff+symSize; pos += symEnt {
+			stName := binary.LittleEndian.Uint32(elfData[pos:])
+			if uint64(stName) >= strtab.size {
+				continue
+			}
+			symName := cstring(elfData[strtab.offset+uint64(stName) : strtab.offset+strtab.size])
+			if symName == name {
+				return elfSymbolInfo{
+					value:   binary.LittleEndian.Uint64(elfData[pos+8:]),
+					section: binary.LittleEndian.Uint16(elfData[pos+6:]),
+				}, true, nil
+			}
+		}
+	}
+	return elfSymbolInfo{}, false, nil
+}
+
+func elfSectionHeaderCount(elfData []byte) int {
+	if len(elfData) < 64 {
+		return 0
+	}
+	return int(binary.LittleEndian.Uint16(elfData[60:62]))
+}
+
+func elfSectionHeader(elfData []byte, index int) (elfSectionInfo, error) {
+	shoff := binary.LittleEndian.Uint64(elfData[40:48])
+	shentsize := int(binary.LittleEndian.Uint16(elfData[58:60]))
+	shnum := int(binary.LittleEndian.Uint16(elfData[60:62]))
+	if index < 0 || index >= shnum || shoff == 0 || shentsize == 0 {
+		return elfSectionInfo{}, fmt.Errorf("ELF section header %d is unavailable", index)
+	}
+	off := int(shoff) + index*shentsize
+	if off+64 > len(elfData) {
+		return elfSectionInfo{}, fmt.Errorf("ELF section header %d overflows input", index)
+	}
+	return elfSectionInfo{
+		addr:   binary.LittleEndian.Uint64(elfData[off+16 : off+24]),
+		offset: binary.LittleEndian.Uint64(elfData[off+24 : off+32]),
+		size:   binary.LittleEndian.Uint64(elfData[off+32 : off+40]),
+	}, nil
 }
 
 // PrintfELFHeader is an ELF header decoded from a shell printf statement in an
@@ -724,7 +1178,7 @@ func EmitDynRela(elfData []byte) []byte {
 	return newData
 }
 
-func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVector, debugMagic bool, customShell string) ([]byte, error) {
+func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVector, debugMagic bool, customShell string, peHeaderOffset uint32) ([]byte, error) {
 	if err := validatePayloads(payloads); err != nil {
 		return nil, err
 	}
@@ -742,7 +1196,7 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 		machoSize = len(machoHeader)
 	}
 
-	scriptOffset := writeAPEPrefix(header, support, heredoc, debugMagic)
+	scriptOffset := writeAPEPrefix(header, support, heredoc, debugMagic, peHeaderOffset)
 	scriptBytes := makeAPEShellScript(payloads, loaders, support, heredoc, customShell, machoOffset, machoSize)
 	if len(scriptBytes) > HeaderSize-scriptOffset {
 		return nil, fmt.Errorf("APE shell script too large: %d bytes", len(scriptBytes))
@@ -797,9 +1251,6 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 		patchDecimalPlaceholder(header[scriptOffset:scriptEnd], machoAMD64SkipPlaceholder, machoOffset/8)
 	}
 
-	if support&SupportWindows != 0 {
-		writePEHeader(header, payloads[0].Arch)
-	}
 	if machoSize > 0 && machoOffset+machoSize <= HeaderSize {
 		copy(header[machoOffset:], machoHeader)
 	}
@@ -1114,11 +1565,14 @@ func validateHeredoc(heredoc, shellText string) error {
 	return nil
 }
 
-func writeAPEPrefix(header []byte, support SupportVector, heredoc string, debugMagic bool) int {
+func writeAPEPrefix(header []byte, support SupportVector, heredoc string, debugMagic bool, peHeaderOffset uint32) int {
 	if debugMagic {
 		copy(header, []byte("APEDBG='\n\n"))
 		if support&(SupportWindows|SupportXNU) != 0 {
-			finishGeneratingDosHeader(header, len("APEDBG='\n\n"), heredoc, dosPEHeaderOffset)
+			if peHeaderOffset == 0 {
+				peHeaderOffset = dosPEHeaderOffset
+			}
+			finishGeneratingDosHeader(header, len("APEDBG='\n\n"), heredoc, peHeaderOffset)
 			for i := dosELfanewOffset + 4; i < dosPEHeaderOffset; i++ {
 				header[i] = ' '
 			}
@@ -1129,7 +1583,7 @@ func writeAPEPrefix(header []byte, support SupportVector, heredoc string, debugM
 	}
 	if support&SupportWindows != 0 {
 		copy(header, []byte("MZqFpD='\n\n"))
-		finishGeneratingDosHeader(header, len("MZqFpD='\n\n"), heredoc, dosPEHeaderOffset)
+		finishGeneratingDosHeader(header, len("MZqFpD='\n\n"), heredoc, peHeaderOffset)
 		for i := dosELfanewOffset + 4; i < dosPEHeaderOffset; i++ {
 			header[i] = ' '
 		}
@@ -1385,45 +1839,4 @@ func writeSegment64(buf *bytes.Buffer, name string, vmaddr, vmsize, fileoff, fil
 	binary.Write(buf, binary.LittleEndian, initprot)
 	binary.Write(buf, binary.LittleEndian, uint32(0))
 	binary.Write(buf, binary.LittleEndian, uint32(0))
-}
-
-func writePEHeader(header []byte, arch sys.ArchFamily) {
-	peStart := 0x80
-	copy(header[peStart:], []byte{'P', 'E', 0, 0})
-	coffStart := peStart + 4
-	machineType := uint16(0x8664)
-	if arch == sys.ARM64 {
-		machineType = 0xAA64
-	}
-	binary.LittleEndian.PutUint16(header[coffStart+0:], machineType)
-	binary.LittleEndian.PutUint16(header[coffStart+2:], 1)
-	binary.LittleEndian.PutUint16(header[coffStart+16:], 240)
-	binary.LittleEndian.PutUint16(header[coffStart+18:], 0x22)
-	optStart := coffStart + 20
-	binary.LittleEndian.PutUint16(header[optStart+0:], 0x20B)
-	header[optStart+2] = 1
-	binary.LittleEndian.PutUint32(header[optStart+4:], 0x200)
-	binary.LittleEndian.PutUint32(header[optStart+16:], 0x1000)
-	binary.LittleEndian.PutUint32(header[optStart+20:], 0x1000)
-	binary.LittleEndian.PutUint64(header[optStart+24:], 0x140000000)
-	binary.LittleEndian.PutUint32(header[optStart+32:], 0x1000)
-	binary.LittleEndian.PutUint32(header[optStart+36:], 0x200)
-	binary.LittleEndian.PutUint16(header[optStart+40:], 6)
-	binary.LittleEndian.PutUint16(header[optStart+48:], 6)
-	binary.LittleEndian.PutUint32(header[optStart+56:], 0x2000)
-	binary.LittleEndian.PutUint32(header[optStart+60:], 0x200)
-	binary.LittleEndian.PutUint16(header[optStart+68:], 3)
-	binary.LittleEndian.PutUint16(header[optStart+70:], 0x8160)
-	binary.LittleEndian.PutUint64(header[optStart+72:], 0x100000)
-	binary.LittleEndian.PutUint64(header[optStart+80:], 0x1000)
-	binary.LittleEndian.PutUint64(header[optStart+88:], 0x100000)
-	binary.LittleEndian.PutUint64(header[optStart+96:], 0x1000)
-	binary.LittleEndian.PutUint32(header[optStart+108:], 16)
-	sectStart := optStart + 240
-	copy(header[sectStart:], []byte(".text\x00\x00\x00"))
-	binary.LittleEndian.PutUint32(header[sectStart+8:], 0x1000)
-	binary.LittleEndian.PutUint32(header[sectStart+12:], 0x1000)
-	binary.LittleEndian.PutUint32(header[sectStart+16:], 0x200)
-	binary.LittleEndian.PutUint32(header[sectStart+20:], 0x200)
-	binary.LittleEndian.PutUint32(header[sectStart+36:], 0x60000020)
 }

@@ -24,7 +24,7 @@ func TestBuildSingleAPEHeaderInvariants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(ape, []byte("MZqFpD='\n")) {
+	if !hasAPEMagic(ape) {
 		t.Fatalf("bad APE magic: %q", ape[:8])
 	}
 	if off := bytes.Index(ape[:8192], []byte("printf '")); off < 0 {
@@ -150,6 +150,22 @@ func TestAPEWindowsDosHeaderMatchesCosmopolitanShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.HasPrefix(ape, []byte("jartsr='")) {
+		t.Fatalf("APE without ape_pe should not advertise Windows: %q", ape[:8])
+	}
+	if bytes.Contains(ape[:HeaderSize], []byte("PE\x00\x00")) {
+		t.Fatalf("APE without ape_pe contains synthetic PE signature")
+	}
+}
+
+func TestAPEWindowsDosHeaderUsesRealApePE(t *testing.T) {
+	elf := minimalELFWithPE(t)
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: elf, Arch: sys.AMD64}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.HasPrefix(ape, []byte("MZqFpD='\n\n")) {
 		t.Fatalf("bad DOS magic prefix: %q", ape[:10])
 	}
@@ -176,11 +192,29 @@ func TestAPEWindowsDosHeaderMatchesCosmopolitanShape(t *testing.T) {
 			t.Fatalf("DOS word at %#x = %#x, want %#x", off, got, want)
 		}
 	}
-	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != dosPEHeaderOffset {
-		t.Fatalf("e_lfanew = %#x, want %#x", got, dosPEHeaderOffset)
+	wantPE := uint32(HeaderSize + testPEOffset)
+	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != wantPE {
+		t.Fatalf("e_lfanew = %#x, want real ape_pe at %#x", got, wantPE)
 	}
-	if got := string(ape[dosPEHeaderOffset : dosPEHeaderOffset+4]); got != "PE\x00\x00" {
+	if got := string(ape[wantPE : wantPE+4]); got != "PE\x00\x00" {
 		t.Fatalf("PE header at e_lfanew = %q", got)
+	}
+	opt := int(wantPE) + 24
+	if got := binary.LittleEndian.Uint32(ape[opt+16:]); got != HeaderSize+0x1000 {
+		t.Fatalf("AddressOfEntryPoint = %#x, want skewed", got)
+	}
+	if got := binary.LittleEndian.Uint32(ape[opt+56:]); got != HeaderSize+0x2000 {
+		t.Fatalf("SizeOfImage = %#x, want skewed", got)
+	}
+	if got := binary.LittleEndian.Uint32(ape[opt+60:]); got != HeaderSize+0x1000 {
+		t.Fatalf("SizeOfHeaders = %#x, want skewed", got)
+	}
+	sect := opt + 240
+	if got := binary.LittleEndian.Uint32(ape[sect+12:]); got != HeaderSize+0x1000 {
+		t.Fatalf("section VirtualAddress = %#x, want skewed", got)
+	}
+	if got := binary.LittleEndian.Uint32(ape[sect+20:]); got != HeaderSize+0x1000 {
+		t.Fatalf("section PointerToRawData = %#x, want skewed", got)
 	}
 	if !bytes.Contains(ape[:dosELfanewOffset], []byte("' <<'justine")) {
 		t.Fatalf("DOS prefix missing deterministic heredoc terminator: %q", ape[:dosELfanewOffset])
@@ -192,7 +226,7 @@ func TestAPEWindowsDosHeaderMatchesCosmopolitanShape(t *testing.T) {
 
 func TestWindowsMZKeepsExpectedEarlyNULs(t *testing.T) {
 	ape, err := Build(BuildConfig{
-		Inputs: []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Inputs: []Input{{ELF: minimalELFWithPE(t), Arch: sys.AMD64}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -200,8 +234,8 @@ func TestWindowsMZKeepsExpectedEarlyNULs(t *testing.T) {
 	if !bytes.Contains(ape[:dosPEHeaderOffset+4], []byte{0}) {
 		t.Fatalf("MZ/PE prologue unexpectedly lacks early NUL bytes")
 	}
-	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != dosPEHeaderOffset {
-		t.Fatalf("e_lfanew = %#x, want %#x", got, dosPEHeaderOffset)
+	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != HeaderSize+testPEOffset {
+		t.Fatalf("e_lfanew = %#x, want %#x", got, HeaderSize+testPEOffset)
 	}
 }
 
@@ -474,7 +508,7 @@ func TestAutoStrategyPreservesAPEContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(ape, []byte("MZqFpD='\n")) {
+	if !hasAPEMagic(ape) {
 		t.Fatalf("auto strategy did not produce APE magic: %q", ape[:8])
 	}
 }
@@ -563,18 +597,42 @@ func TestApelinkUnixOnlyBuildsELF(t *testing.T) {
 	}
 }
 
-func TestNativeStrategiesAreExplicitlyUnsupported(t *testing.T) {
-	for _, strategy := range []Strategy{StrategyPE, StrategyMacho} {
-		_, err := Build(BuildConfig{
-			Inputs:   []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
-			Strategy: strategy,
-		})
-		if err == nil {
-			t.Fatalf("%s strategy unexpectedly succeeded", strategy)
-		}
-		if !bytes.Contains([]byte(err.Error()), []byte("not implemented")) {
-			t.Fatalf("%s strategy error = %v, want not implemented", strategy, err)
-		}
+func TestPEStrategyRequiresRealApePE(t *testing.T) {
+	_, err := Build(BuildConfig{
+		Inputs:   []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Strategy: StrategyPE,
+	})
+	if err == nil {
+		t.Fatalf("PE strategy unexpectedly succeeded without ape_pe")
+	}
+	if !bytes.Contains([]byte(err.Error()), []byte("ape_pe")) {
+		t.Fatalf("PE strategy error = %v, want ape_pe", err)
+	}
+}
+
+func TestPEStrategyUsesRealApePE(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs:   []Input{{ELF: minimalELFWithPE(t), Arch: sys.AMD64}},
+		Strategy: StrategyPE,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != HeaderSize+testPEOffset {
+		t.Fatalf("e_lfanew = %#x, want %#x", got, HeaderSize+testPEOffset)
+	}
+}
+
+func TestMachoStrategyIsExplicitlyUnsupported(t *testing.T) {
+	_, err := Build(BuildConfig{
+		Inputs:   []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Strategy: StrategyMacho,
+	})
+	if err == nil {
+		t.Fatalf("Macho strategy unexpectedly succeeded")
+	}
+	if !bytes.Contains([]byte(err.Error()), []byte("not implemented")) {
+		t.Fatalf("Macho strategy error = %v, want not implemented", err)
 	}
 }
 
@@ -872,6 +930,84 @@ func minimalELF(t *testing.T, machine uint16) []byte {
 	return elf
 }
 
+const testPEOffset = 0x1200
+
+func minimalELFWithPE(t *testing.T) []byte {
+	t.Helper()
+	elf := make([]byte, 0x5000)
+	copy(elf, minimalELF(t, elfMachineAMD64))
+	const (
+		symtabOff = 0x3000
+		strtabOff = 0x3100
+		shoff     = 0x3200
+		peVA      = 0x401200
+	)
+	writeTestPE(elf[testPEOffset:])
+	copy(elf[strtabOff:], []byte("\x00ape_pe\x00"))
+	binary.LittleEndian.PutUint32(elf[symtabOff+24:], 1)   // st_name ape_pe
+	elf[symtabOff+24+4] = 0x11                             // STB_GLOBAL|STT_OBJECT
+	binary.LittleEndian.PutUint16(elf[symtabOff+24+6:], 1) // st_shndx
+	binary.LittleEndian.PutUint64(elf[symtabOff+24+8:], peVA)
+	binary.LittleEndian.PutUint64(elf[symtabOff+24+16:], 24+240+40)
+
+	// Section 1: allocated image section containing ape_pe.
+	binary.LittleEndian.PutUint32(elf[shoff+64+4:], 1) // SHT_PROGBITS
+	binary.LittleEndian.PutUint64(elf[shoff+64+8:], 6) // SHF_ALLOC|SHF_EXECINSTR
+	binary.LittleEndian.PutUint64(elf[shoff+64+16:], 0x400000)
+	binary.LittleEndian.PutUint64(elf[shoff+64+24:], 0)
+	binary.LittleEndian.PutUint64(elf[shoff+64+32:], 0x2000)
+
+	symSh := shoff + 2*64
+	binary.LittleEndian.PutUint32(elf[symSh+4:], elfSectionSymtab)
+	binary.LittleEndian.PutUint64(elf[symSh+24:], symtabOff)
+	binary.LittleEndian.PutUint64(elf[symSh+32:], 48)
+	binary.LittleEndian.PutUint32(elf[symSh+40:], 3) // sh_link -> strtab
+	binary.LittleEndian.PutUint32(elf[symSh+44:], 1) // sh_info
+	binary.LittleEndian.PutUint64(elf[symSh+56:], 24)
+
+	strSh := shoff + 3*64
+	binary.LittleEndian.PutUint32(elf[strSh+4:], elfSectionStrtab)
+	binary.LittleEndian.PutUint64(elf[strSh+24:], strtabOff)
+	binary.LittleEndian.PutUint64(elf[strSh+32:], 8)
+
+	binary.LittleEndian.PutUint64(elf[40:], shoff)
+	binary.LittleEndian.PutUint16(elf[58:], 64)
+	binary.LittleEndian.PutUint16(elf[60:], 4)
+	return elf
+}
+
+func writeTestPE(pe []byte) {
+	copy(pe[:4], []byte("PE\x00\x00"))
+	binary.LittleEndian.PutUint16(pe[4:], peMachineAMD64)
+	binary.LittleEndian.PutUint16(pe[6:], 1) // NumberOfSections
+	binary.LittleEndian.PutUint16(pe[20:], 240)
+	binary.LittleEndian.PutUint16(pe[22:], peFileExecutableImage|peFileLargeAddressAware)
+	opt := pe[24:]
+	binary.LittleEndian.PutUint16(opt[0:], peOptionalHeader64)
+	opt[2] = 14
+	opt[3] = 15
+	binary.LittleEndian.PutUint32(opt[16:], 0x1000)      // AddressOfEntryPoint
+	binary.LittleEndian.PutUint32(opt[20:], 0x1000)      // BaseOfCode
+	binary.LittleEndian.PutUint64(opt[24:], 0x140000000) // ImageBase
+	binary.LittleEndian.PutUint32(opt[32:], 0x1000)      // SectionAlignment
+	binary.LittleEndian.PutUint32(opt[36:], 0x1000)      // FileAlignment
+	binary.LittleEndian.PutUint16(opt[40:], 10)          // MajorOperatingSystemVersion
+	binary.LittleEndian.PutUint16(opt[48:], 6)           // MajorSubsystemVersion
+	binary.LittleEndian.PutUint32(opt[56:], 0x2000)      // SizeOfImage
+	binary.LittleEndian.PutUint32(opt[60:], 0x1000)      // SizeOfHeaders
+	binary.LittleEndian.PutUint16(opt[68:], peSubsystemWindowsCUI)
+	binary.LittleEndian.PutUint64(opt[72:], 0x10000)
+	binary.LittleEndian.PutUint64(opt[80:], 0x1000)
+	binary.LittleEndian.PutUint32(opt[108:], 2) // NumberOfRvaAndSizes
+	sect := pe[24+240:]
+	copy(sect[:8], []byte(".text\x00\x00\x00"))
+	binary.LittleEndian.PutUint32(sect[8:], 0x1000)
+	binary.LittleEndian.PutUint32(sect[12:], 0x1000)
+	binary.LittleEndian.PutUint32(sect[16:], 0x1000)
+	binary.LittleEndian.PutUint32(sect[20:], 0x1000)
+	binary.LittleEndian.PutUint32(sect[36:], peSectionCNTCode|peSectionCNTInitialized|0x60000000)
+}
+
 func minimalELFWithMachoShape(t *testing.T) []byte {
 	t.Helper()
 	elf := make([]byte, 0x3800)
@@ -1002,4 +1138,10 @@ func apeShellScript(t *testing.T, ape []byte) []byte {
 		t.Fatalf("missing APE shell script")
 	}
 	return ape[off:HeaderSize]
+}
+
+func hasAPEMagic(ape []byte) bool {
+	return bytes.HasPrefix(ape, []byte("MZqFpD='\n")) ||
+		bytes.HasPrefix(ape, []byte("jartsr='")) ||
+		bytes.HasPrefix(ape, []byte("APEDBG='"))
 }

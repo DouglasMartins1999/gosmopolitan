@@ -17,8 +17,10 @@ the boundary between completed infrastructure and remaining compatibility work.
 - The APE prologue now uses deterministic `justine......` heredoc names and an
   assimilate-compatible `#'"` marker followed by a blank line.
 - The Windows/MZ path now has a Go equivalent of Cosmopolitan's
-  `FinishGeneratingDosHeader` for the DOS words, deterministic heredoc
-  terminator, and `e_lfanew` pointing at the current PE header.
+  `FinishGeneratingDosHeader` for the DOS words and deterministic heredoc
+  terminator. It no longer emits a synthetic PE header; Windows is only kept in
+  the effective support vector when an amd64 payload defines a valid `ape_pe`
+  image.
 - The shell script is split into explicit generation helpers and now follows a
   more Cosmopolitan-like order: `command -v "$0"`, optional system `ape`,
   cached extracted loader, `uname -m`, `uname -s`, Unix/XNU/BSD dispatch, and
@@ -50,12 +52,16 @@ the boundary between completed infrastructure and remaining compatibility work.
 - Darwin amd64 `--assimilate` has been validated on Big Sur using a copy of
   `hello.com`; it morphs the file into a native Mach-O x86_64 executable that
   runs directly.
+- The PE path now validates a real `ape_pe` image, patches DOS `e_lfanew` to
+  the linked PE header, applies Cosmopolitan-style RVA/raw-offset skew for
+  headers, sections, and import tables, and rejects explicit `kPe` output when
+  `ape_pe` is missing instead of fabricating Windows compatibility.
 
 ## APE Prologue Gaps
 
-- The DOS/MZ prefix is closer to Cosmopolitan, but still uses a fixed
-  `e_lfanew=0x80`, fixed script reservation, and the current synthetic PE
-  header. It still needs to become pass/layout driven.
+- The DOS/MZ prefix is closer to Cosmopolitan, but still uses fixed script
+  reservation regions. Its `e_lfanew` is now real when `ape_pe` exists, but the
+  surrounding prologue still needs to become pass/layout driven.
 - The shell script is still not byte-for-byte equivalent to Cosmopolitan and
   still lacks several loader/kernel combinations handled by `apelink.c`.
 - Classic ELF assimilation via `exec 7<> "$o"` and `printf ... >&7` is now
@@ -70,11 +76,12 @@ the boundary between completed infrastructure and remaining compatibility work.
 
 ## Strategy And Format Gaps
 
-- `kPe` and `kMacho` are selected explicitly but intentionally fail until real
-  generators exist. This is not compatibility yet.
-- The current PE header is synthetic and should be replaced by real PE fixup:
-  section table, RVAs, imports, `e_lfanew`, image alignment, and support-vector
-  behavior.
+- `kPe` is backed by the real `ape_pe` fixup path and intentionally fails when
+  the input does not provide `ape_pe`. `kMacho` is selected explicitly but still
+  fails until standalone native Mach-O output exists.
+- The Go linker does not yet emit an `ape_pe` payload for ordinary
+  `GOOS=cosmo` binaries, so default single-arch outputs currently omit Windows
+  from their effective support vector rather than claiming fake compatibility.
 - Native `kMacho` output is still not enabled as a standalone strategy; current
   work covers the embedded Darwin amd64 morph header used by APE assimilation.
 - Full `ThirdPass` behavior is still pending: minload/maxload planning, ELF
