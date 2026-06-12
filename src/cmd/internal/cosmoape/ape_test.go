@@ -5,9 +5,11 @@
 package cosmoape
 
 import (
+	"archive/zip"
 	"bytes"
 	"cmd/internal/sys"
 	"encoding/binary"
+	"io"
 	"testing"
 )
 
@@ -985,6 +987,155 @@ func TestThirdPassRejectsProgramHeadersOutsideLoadImage(t *testing.T) {
 	}
 }
 
+func TestZipAssetsArePreservedAfterLoadImage(t *testing.T) {
+	elf := minimalELFWithZip(t, map[string]string{
+		"assets/config.json": `{"ok":true}`,
+		".symtab":            "debug-symbols",
+	})
+	layout, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(layout.Assets); got != 1 {
+		t.Fatalf("assets = %d, want 1 non-.symtab asset", got)
+	}
+	if got, want := layout.Size, payloadsEnd(layout.Payloads)+zipAssetsSize(layout.Assets); got != want {
+		t.Fatalf("layout size = %#x, want payload end + zip assets %#x", got, want)
+	}
+	ape, err := Build(BuildConfig{Inputs: []Input{{ELF: elf, Arch: sys.AMD64}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(ape, []byte("debug-symbols")) {
+		t.Fatalf("generic .symtab asset was preserved")
+	}
+	zipFiles := readZipFiles(t, ape)
+	if got := zipFiles["assets/config.json"]; got != `{"ok":true}` {
+		t.Fatalf("zip asset content = %q", got)
+	}
+	if _, ok := zipFiles[".symtab"]; ok {
+		t.Fatalf(".symtab unexpectedly present in final zip")
+	}
+	eocd := mustFindZipEOCD(t, ape)
+	cdirOff := binary.LittleEndian.Uint32(ape[eocd+16 : eocd+20])
+	localOff := binary.LittleEndian.Uint32(ape[cdirOff+42 : cdirOff+46])
+	if uint64(localOff) != payloadsEnd(layout.Payloads) {
+		t.Fatalf("central directory local offset = %#x, want final asset offset %#x", localOff, payloadsEnd(layout.Payloads))
+	}
+	if binary.LittleEndian.Uint32(ape[localOff:localOff+4]) != zipLocalFileMagic {
+		t.Fatalf("central directory local offset does not point at local file header")
+	}
+}
+
+func TestZipAssetsDeduplicateAcrossInputs(t *testing.T) {
+	amd64ELF := minimalELFWithZip(t, map[string]string{"asset.txt": "same"})
+	arm64ELF := minimalELFWithZipForMachine(t, elfMachineARM64, map[string]string{"asset.txt": "same"})
+	ape, err := Build(BuildConfig{Inputs: []Input{
+		{ELF: amd64ELF, Arch: sys.AMD64},
+		{ELF: arm64ELF, Arch: sys.ARM64},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readZipFiles(t, ape)["asset.txt"]; got != "same" {
+		t.Fatalf("deduplicated asset content = %q", got)
+	}
+	eocd := mustFindZipEOCD(t, ape)
+	if got := binary.LittleEndian.Uint16(ape[eocd+10 : eocd+12]); got != 1 {
+		t.Fatalf("zip central directory records = %d, want 1", got)
+	}
+}
+
+func TestZipAssetsRejectConflictingDuplicates(t *testing.T) {
+	_, err := Build(BuildConfig{Inputs: []Input{
+		{ELF: minimalELFWithZip(t, map[string]string{"asset.txt": "one"}), Arch: sys.AMD64},
+		{ELF: minimalELFWithZipForMachine(t, elfMachineARM64, map[string]string{"asset.txt": "two"}), Arch: sys.ARM64},
+	}})
+	if err == nil {
+		t.Fatalf("Build unexpectedly accepted conflicting duplicate zip assets")
+	}
+	if !bytes.Contains([]byte(err.Error()), []byte("same ZIP path")) {
+		t.Fatalf("error = %v, want duplicate ZIP path error", err)
+	}
+}
+
+func TestZipAssetsRejectCorruptEOCD(t *testing.T) {
+	elf := minimalELFWithZip(t, map[string]string{"asset.txt": "ok"})
+	eocd := mustFindZipEOCD(t, elf)
+	elf[eocd+20] = 1 // claims a comment byte after EOF
+	_, err := Build(BuildConfig{Inputs: []Input{{ELF: elf, Arch: sys.AMD64}}})
+	if err == nil {
+		t.Fatalf("Build unexpectedly accepted corrupt zip eocd")
+	}
+	if !bytes.Contains([]byte(err.Error()), []byte("zip eocd not found")) {
+		t.Fatalf("error = %v, want corrupt eocd error", err)
+	}
+}
+
+func TestZipAssetsRejectZIP64AndSplitArchives(t *testing.T) {
+	zip64 := minimalELFWithZip(t, map[string]string{"asset.txt": "ok"})
+	eocd := mustFindZipEOCD(t, zip64)
+	binary.LittleEndian.PutUint16(zip64[eocd+10:eocd+12], 0xffff)
+	if _, err := Build(BuildConfig{Inputs: []Input{{ELF: zip64, Arch: sys.AMD64}}}); err == nil {
+		t.Fatalf("Build unexpectedly accepted ZIP64 eocd sentinel")
+	} else if !bytes.Contains([]byte(err.Error()), []byte("ZIP64")) {
+		t.Fatalf("error = %v, want ZIP64 error", err)
+	}
+
+	split := minimalELFWithZip(t, map[string]string{"asset.txt": "ok"})
+	eocd = mustFindZipEOCD(t, split)
+	binary.LittleEndian.PutUint16(split[eocd+4:eocd+6], 1)
+	if _, err := Build(BuildConfig{Inputs: []Input{{ELF: split, Arch: sys.AMD64}}}); err == nil {
+		t.Fatalf("Build unexpectedly accepted split zip archive")
+	} else if !bytes.Contains([]byte(err.Error()), []byte("split ZIP")) {
+		t.Fatalf("error = %v, want split ZIP error", err)
+	}
+}
+
+func TestZipAssetsWriteMultipleCentralDirectoryOffsets(t *testing.T) {
+	elf := minimalELFWithZip(t, map[string]string{
+		"a.txt": "alpha",
+		"b.txt": "bravo",
+	})
+	layout, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ape, err := Build(BuildConfig{Inputs: []Input{{ELF: elf, Arch: sys.AMD64}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readZipFiles(t, ape); got["a.txt"] != "alpha" || got["b.txt"] != "bravo" {
+		t.Fatalf("zip files = %#v, want both preserved", got)
+	}
+	eocd := mustFindZipEOCD(t, ape)
+	if got := binary.LittleEndian.Uint16(ape[eocd+10 : eocd+12]); got != 2 {
+		t.Fatalf("zip central directory records = %d, want 2", got)
+	}
+	cdirSize := uint64(binary.LittleEndian.Uint32(ape[eocd+12 : eocd+16]))
+	cdirOff := uint64(binary.LittleEndian.Uint32(ape[eocd+16 : eocd+20]))
+	var localOffsets []uint64
+	for pos := cdirOff; pos < cdirOff+cdirSize; {
+		if binary.LittleEndian.Uint32(ape[pos:pos+4]) != zipCentralFileMagic {
+			t.Fatalf("bad central directory magic at %#x", pos)
+		}
+		localOffsets = append(localOffsets, uint64(binary.LittleEndian.Uint32(ape[pos+42:pos+46])))
+		nameLen := uint64(binary.LittleEndian.Uint16(ape[pos+28 : pos+30]))
+		extraLen := uint64(binary.LittleEndian.Uint16(ape[pos+30 : pos+32]))
+		commentLen := uint64(binary.LittleEndian.Uint16(ape[pos+32 : pos+34]))
+		pos += zipCentralMinSize + nameLen + extraLen + commentLen
+	}
+	if len(localOffsets) != 2 {
+		t.Fatalf("central directory offsets = %#v, want 2 entries", localOffsets)
+	}
+	if localOffsets[0] != payloadsEnd(layout.Payloads) {
+		t.Fatalf("first local offset = %#x, want payload end %#x", localOffsets[0], payloadsEnd(layout.Payloads))
+	}
+	if localOffsets[1] <= localOffsets[0] {
+		t.Fatalf("local offsets were not rewritten monotonically: %#v", localOffsets)
+	}
+}
+
 func minimalELF(t *testing.T, machine uint16) []byte {
 	t.Helper()
 	const phoff = 64
@@ -1030,6 +1181,98 @@ func minimalELFWithNonZeroLoad(t *testing.T) []byte {
 	binary.LittleEndian.PutUint64(elf[phoff+40:], 0x2000)
 	binary.LittleEndian.PutUint64(elf[phoff+48:], 0x1000)
 	return elf
+}
+
+func minimalELFWithZip(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	return minimalELFWithZipForMachine(t, elfMachineAMD64, files)
+}
+
+func minimalELFWithZipForMachine(t *testing.T, machine uint16, files map[string]string) []byte {
+	t.Helper()
+	zipData := makeTestZip(t, files)
+	const (
+		zipOff   = 0x5000
+		shstrOff = 0x3000
+		shoff    = 0x3100
+	)
+	zipData = rebaseTestZip(t, zipData, zipOff)
+	elf := make([]byte, zipOff+len(zipData))
+	copy(elf, minimalELF(t, machine))
+	copy(elf[zipOff:], zipData)
+	shstr := []byte("\x00.zip\x00.shstrtab\x00")
+	copy(elf[shstrOff:], shstr)
+
+	zipSh := shoff + 64
+	binary.LittleEndian.PutUint32(elf[zipSh:], 1)   // sh_name ".zip"
+	binary.LittleEndian.PutUint32(elf[zipSh+4:], 1) // SHT_PROGBITS
+	binary.LittleEndian.PutUint64(elf[zipSh+24:], zipOff)
+	binary.LittleEndian.PutUint64(elf[zipSh+32:], uint64(len(zipData)))
+
+	shstrSh := shoff + 2*64
+	binary.LittleEndian.PutUint32(elf[shstrSh:], 6)   // sh_name ".shstrtab"
+	binary.LittleEndian.PutUint32(elf[shstrSh+4:], 3) // SHT_STRTAB
+	binary.LittleEndian.PutUint64(elf[shstrSh+24:], shstrOff)
+	binary.LittleEndian.PutUint64(elf[shstrSh+32:], uint64(len(shstr)))
+
+	binary.LittleEndian.PutUint64(elf[40:], shoff)
+	binary.LittleEndian.PutUint16(elf[58:], 64)
+	binary.LittleEndian.PutUint16(elf[60:], 3)
+	binary.LittleEndian.PutUint16(elf[62:], 2)
+	return elf
+}
+
+func rebaseTestZip(t *testing.T, zipData []byte, base uint64) []byte {
+	t.Helper()
+	rebased := append([]byte(nil), zipData...)
+	eocd := mustFindZipEOCD(t, rebased)
+	cdirSize := uint64(binary.LittleEndian.Uint32(rebased[eocd+12 : eocd+16]))
+	cdirOff := uint64(binary.LittleEndian.Uint32(rebased[eocd+16 : eocd+20]))
+	binary.LittleEndian.PutUint32(rebased[eocd+16:eocd+20], uint32(cdirOff+base))
+	for pos := cdirOff; pos < cdirOff+cdirSize; {
+		if binary.LittleEndian.Uint32(rebased[pos:pos+4]) != zipCentralFileMagic {
+			t.Fatalf("bad central file magic at %#x", pos)
+		}
+		old := binary.LittleEndian.Uint32(rebased[pos+42 : pos+46])
+		binary.LittleEndian.PutUint32(rebased[pos+42:pos+46], old+uint32(base))
+		nameLen := uint64(binary.LittleEndian.Uint16(rebased[pos+28 : pos+30]))
+		extraLen := uint64(binary.LittleEndian.Uint16(rebased[pos+30 : pos+32]))
+		commentLen := uint64(binary.LittleEndian.Uint16(rebased[pos+32 : pos+34]))
+		pos += zipCentralMinSize + nameLen + extraLen + commentLen
+	}
+	return rebased
+}
+
+func makeTestZip(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sortStrings(names)
+	for _, name := range names {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(files[name])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func sortStrings(ss []string) {
+	for i := 1; i < len(ss); i++ {
+		for j := i; j > 0 && ss[j] < ss[j-1]; j-- {
+			ss[j], ss[j-1] = ss[j-1], ss[j]
+		}
+	}
 }
 
 const testPEOffset = 0x1200
@@ -1266,4 +1509,38 @@ func hasAPEMagic(ape []byte) bool {
 	return bytes.HasPrefix(ape, []byte("MZqFpD='\n")) ||
 		bytes.HasPrefix(ape, []byte("jartsr='")) ||
 		bytes.HasPrefix(ape, []byte("APEDBG='"))
+}
+
+func readZipFiles(t *testing.T, image []byte) map[string]string {
+	t.Helper()
+	eocd := mustFindZipEOCD(t, image)
+	zr, err := zip.NewReader(bytes.NewReader(image), int64(eocd)+zipEOCDMinSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := make(map[string]string)
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		if closeErr := rc.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f.Name] = string(data)
+	}
+	return files
+}
+
+func mustFindZipEOCD(t *testing.T, image []byte) uint64 {
+	t.Helper()
+	off, err := findZipEOCD(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return off
 }

@@ -62,6 +62,12 @@ the boundary between completed infrastructure and remaining compatibility work.
   to 64 KiB when a real PE image is present, and reflected consistently in
   printf ELF headers, PE `e_lfanew`/RVA fixups, and embedded Darwin amd64
   Mach-O segment file offsets.
+- ZIP assets carried by input ELFs are now modeled explicitly instead of being
+  preserved by accidental tail copying. The builder detects `.zip`, validates
+  the final EOCD, rejects ZIP64/split archives, deduplicates identical
+  cross-architecture assets, drops the generic `.symtab`, copies local file
+  records after the final payload image, rewrites central-directory local file
+  offsets, and emits a fresh EOCD at the final APE EOF.
 
 ## APE Prologue Gaps
 
@@ -91,17 +97,21 @@ the boundary between completed infrastructure and remaining compatibility work.
 - Native `kMacho` output is still not enabled as a standalone strategy; current
   work covers the embedded Darwin amd64 morph header used by APE assimilation.
 - `ThirdPass`-style load-image copying, ELF congruence, PE 64 KiB skew
-  alignment, Mach-O file-offset skewing, and payload offset relocations are
-  implemented in `cmd/internal/cosmoape`. Remaining work in this area is mostly
-  platform validation and preserving non-load assets that intentionally live
-  outside `PT_LOAD`.
+  alignment, Mach-O file-offset skewing, payload offset relocations, and ZIP
+  asset copying are implemented in `cmd/internal/cosmoape`. Remaining work in
+  this area is mostly platform validation and any future non-ZIP/non-load asset
+  classes that intentionally live outside `PT_LOAD`.
 
 ## Assets And Tooling Gaps
 
-- ZIP and `.symtab` assets are not yet preserved through final layout.
-- Because final layout now copies only `PT_LOAD` bytes, asset preservation needs
-  an explicit model for ZIP central-directory offsets and optional debug symbol
-  payloads instead of relying on accidental tail copying.
+- ZIP assets already present in input ELFs are preserved through final layout,
+  including central-directory offset rewriting. The generic `.symtab` ZIP entry
+  is intentionally dropped like Cosmopolitan `apelink.c`.
+- Cosmopolitan can synthesize compressed architecture-specific
+  `.symtab.<arch>` ZIP entries when `__zipos_get` is linked. Gosmopolitan does
+  not generate those entries yet; implementing that requires matching
+  Cosmopolitan's internal `SymbolTable` serialization rather than inventing a
+  lookalike format.
 - `go tool cosmoape` does not yet expose a complete `--assimilate` mode.
 - Fat real-world `amd64+arm64` outputs still need validation on Apple Silicon
   and Darwin Intel.
