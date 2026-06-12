@@ -1,0 +1,857 @@
+// Copyright 2024 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package cosmoape builds Actually Portable Executable files for GOOS=cosmo.
+//
+// The package is intentionally separate from cmd/link/internal/ld so the APE
+// writer can grow into an apelink-compatible multi-input builder and be reused
+// by a standalone go tool.
+package cosmoape
+
+import (
+	"bytes"
+	"cmd/internal/sys"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+)
+
+const (
+	HeaderSize = 131072
+
+	pageSize4K  = 4096
+	pageSize16K = 16384
+
+	elfMagic        = "\x7fELF"
+	elfClass64      = 2
+	elfDataLSB      = 1
+	elfOSABIFreeBSD = 9
+	elfMachineAMD64 = 0x3E
+	elfMachineARM64 = 0xB7
+
+	machoMagic64       = 0xFEEDFACF
+	machoCPUTypeX64    = 0x01000007
+	machoCPUSubtypeX64 = 0x80000003
+	machoFileTypeExec  = 0x2
+	machoFlagNoUndefs  = 0x1
+	machoFlagSplitSegs = 0x200
+	machoLCSegment64   = 0x19
+	machoLCUUID        = 0x1b
+	machoLCUnixThread  = 0x5
+	machoProtRead      = 0x1
+	machoProtWrite     = 0x2
+	machoProtExec      = 0x4
+)
+
+// DarwinLoaders are gzip-compressed APE loaders embedded in the shell prologue.
+type DarwinLoaders struct {
+	ARM64 []byte
+	AMD64 []byte
+}
+
+// SingleInput describes the current go-linker integration point: one ELF
+// payload plus the Darwin loaders that make it executable on macOS.
+type SingleInput struct {
+	ELF     []byte
+	Arch    sys.ArchFamily
+	Loaders DarwinLoaders
+}
+
+// BuildSingle wraps one linker-produced ELF as an APE file.
+func BuildSingle(in SingleInput) ([]byte, error) {
+	return Build(BuildConfig{
+		Inputs: []Input{{
+			ELF:  in.ELF,
+			Arch: in.Arch,
+		}},
+		Loaders: in.Loaders,
+	})
+}
+
+// Input is one architecture-specific ELF payload to include in an APE file.
+type Input struct {
+	ELF  []byte
+	Arch sys.ArchFamily
+}
+
+// BuildConfig configures APE generation.
+type BuildConfig struct {
+	Inputs  []Input
+	Loaders DarwinLoaders
+}
+
+// Build wraps one or more linker-produced ELFs as an APE file.
+func Build(cfg BuildConfig) ([]byte, error) {
+	if len(cfg.Inputs) == 0 {
+		return nil, fmt.Errorf("missing ELF input")
+	}
+	payloads := make([]payload, 0, len(cfg.Inputs))
+	nextPayloadOffset := uint64(HeaderSize)
+	for _, input := range cfg.Inputs {
+		elfData := append([]byte(nil), input.ELF...)
+		if len(elfData) < 64 || string(elfData[0:4]) != elfMagic {
+			return nil, fmt.Errorf("input file is not a valid ELF binary")
+		}
+		if input.Arch == sys.AMD64 {
+			elfData = EmitDynRela(elfData)
+		}
+		nextPayloadOffset = align(nextPayloadOffset, pageSize4K)
+		payloads = append(payloads, payload{
+			ELF:    elfData,
+			Arch:   input.Arch,
+			Offset: nextPayloadOffset,
+			Size:   uint64(len(elfData)),
+		})
+		nextPayloadOffset += uint64(len(elfData))
+	}
+
+	header, err := makeAPEHeader(payloads, cfg.Loaders)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]byte, int(nextPayloadOffset))
+	copy(out, header)
+	for _, p := range payloads {
+		elfData := append([]byte(nil), p.ELF...)
+		patchPayloadOffsets(elfData, p.Offset)
+		copy(out[p.Offset:], elfData)
+	}
+	return out, nil
+}
+
+type payload struct {
+	ELF    []byte
+	Arch   sys.ArchFamily
+	Offset uint64
+	Size   uint64
+}
+
+func patchPayloadOffsets(elfData []byte, payloadOffset uint64) {
+	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
+	elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
+	phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+	for i := 0; i < int(elfPhnum); i++ {
+		phoff := int(elfPhoff) + i*phentsize
+		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
+		if pType != 1 && pType != 2 { // PT_LOAD or PT_DYNAMIC
+			continue
+		}
+		offField := phoff + 8
+		old := binary.LittleEndian.Uint64(elfData[offField : offField+8])
+		binary.LittleEndian.PutUint64(elfData[offField:offField+8], old+payloadOffset)
+	}
+}
+
+func align(x uint64, a uint64) uint64 {
+	return (x + a - 1) &^ (a - 1)
+}
+
+func archName(arch sys.ArchFamily) string {
+	switch arch {
+	case sys.ARM64:
+		return "arm64"
+	default:
+		return "amd64"
+	}
+}
+
+func archMachine(arch sys.ArchFamily) uint16 {
+	switch arch {
+	case sys.ARM64:
+		return elfMachineARM64
+	default:
+		return elfMachineAMD64
+	}
+}
+
+func payloadForArch(payloads []payload, arch sys.ArchFamily) (payload, bool) {
+	for _, p := range payloads {
+		if p.Arch == arch {
+			return p, true
+		}
+	}
+	return payload{}, false
+}
+
+func machineIf(arch sys.ArchFamily, indent string) string {
+	switch arch {
+	case sys.ARM64:
+		return indent + `if [ "$(uname -m)" = aarch64 ] || [ "$(uname -m)" = arm64 ] || [ "$(uname -m)" = evbarm ]; then
+`
+	default:
+		return indent + `if [ "$(uname -m)" = x86_64 ] || [ "$(uname -m)" = amd64 ]; then
+`
+	}
+}
+
+func validatePayloads(payloads []payload) error {
+	seen := map[sys.ArchFamily]bool{}
+	for _, p := range payloads {
+		if seen[p.Arch] {
+			return fmt.Errorf("multiple ELFs for %s", archName(p.Arch))
+		}
+		seen[p.Arch] = true
+		if got := binary.LittleEndian.Uint16(p.ELF[18:20]); got != archMachine(p.Arch) {
+			return fmt.Errorf("%s input has ELF machine 0x%x", archName(p.Arch), got)
+		}
+	}
+	return nil
+}
+
+// PrintfELFHeader is an ELF header decoded from a shell printf statement in an
+// APE prologue. APE loaders and assimilate-compatible tools use these headers
+// to select the native payload from fat binaries.
+type PrintfELFHeader struct {
+	Offset  int
+	Machine uint16
+	Phoff   uint64
+	Phnum   uint16
+	Raw     [64]byte
+}
+
+// FindPrintfELFHeaders decodes all printf-embedded ELF headers in the first
+// 8192 bytes of image, matching the parser behavior documented by APE and used
+// by Cosmopolitan assimilate.
+func FindPrintfELFHeaders(image []byte) []PrintfELFHeader {
+	limit := len(image)
+	if limit > 8192 {
+		limit = 8192
+	}
+	var headers []PrintfELFHeader
+	for i := 0; i+8 <= limit; i++ {
+		if !bytes.Equal(image[i:i+8], []byte("printf '")) {
+			continue
+		}
+		var raw [64]byte
+		n := 0
+		for j := i + 8; j < limit && n <= len(raw); {
+			c := image[j]
+			j++
+			if c == '\'' {
+				break
+			}
+			if c == '\\' && j < limit && image[j] >= '0' && image[j] <= '7' {
+				c = image[j] - '0'
+				j++
+				if j < limit && image[j] >= '0' && image[j] <= '7' {
+					c = c*8 + image[j] - '0'
+					j++
+					if j < limit && image[j] >= '0' && image[j] <= '7' {
+						c = c*8 + image[j] - '0'
+						j++
+					}
+				}
+			}
+			if n < len(raw) {
+				raw[n] = c
+			}
+			n++
+		}
+		if n != len(raw) || string(raw[0:4]) != elfMagic || raw[4] == 1 {
+			continue
+		}
+		headers = append(headers, PrintfELFHeader{
+			Offset:  i,
+			Machine: binary.LittleEndian.Uint16(raw[18:20]),
+			Phoff:   binary.LittleEndian.Uint64(raw[32:40]),
+			Phnum:   binary.LittleEndian.Uint16(raw[56:58]),
+			Raw:     raw,
+		})
+	}
+	return headers
+}
+
+// DDSpan describes a simple dd extraction/memmove range from an APE script.
+type DDSpan struct {
+	Offset uint64
+	Size   uint64
+	BS     uint64
+	Skip   uint64
+	Count  uint64
+}
+
+// ParseDDSpans finds dd commands whose bs/skip/count arguments use the modern
+// deterministic format generated by this package.
+func ParseDDSpans(script []byte) []DDSpan {
+	var spans []DDSpan
+	for _, line := range bytes.Split(script, []byte{'\n'}) {
+		bs, okBS := parseDDArg(line, "bs=")
+		skip, okSkip := parseDDArg(line, "skip=")
+		count, okCount := parseDDArg(line, "count=")
+		if !okBS || !okSkip || !okCount {
+			continue
+		}
+		spans = append(spans, DDSpan{
+			Offset: skip * bs,
+			Size:   count * bs,
+			BS:     bs,
+			Skip:   skip,
+			Count:  count,
+		})
+	}
+	return spans
+}
+
+func parseDDArg(line []byte, name string) (uint64, bool) {
+	i := bytes.Index(line, []byte(name))
+	if i < 0 {
+		return 0, false
+	}
+	i += len(name)
+	for i < len(line) && (line[i] == '"' || line[i] == '\'' || line[i] == ' ') {
+		i++
+	}
+	start := i
+	var n uint64
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		n = n*10 + uint64(line[i]-'0')
+		i++
+	}
+	return n, i > start
+}
+
+// EmitDynRela scans non-executable PT_LOAD segments for absolute pointers and
+// generates R_X86_64_RELATIVE entries in .rela.dyn.
+func EmitDynRela(elfData []byte) []byte {
+	if len(elfData) < 64 || string(elfData[0:4]) != elfMagic {
+		return elfData
+	}
+
+	const (
+		dynTagNull  = 0
+		dynTagRela  = 7
+		dynTagRelaS = 8
+		dynTagRelaE = 9
+		dynEnt      = 16
+		relaEnt     = 24
+		ptNull      = 0
+		ptLoad      = 1
+		ptDynamic   = 2
+		pfX         = 1
+		pfR         = 4
+		pfRW        = 6
+		pageSize    = uint64(4096)
+	)
+
+	ePhoff := binary.LittleEndian.Uint64(elfData[32:40])
+	ePhnum := binary.LittleEndian.Uint16(elfData[56:58])
+	ePhentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+	virtmin := uint64(^uint64(0))
+	virtmax := uint64(0)
+
+	type segment struct {
+		vaddr, memsz, offset, filesz uint64
+		flags                        uint32
+	}
+	var segs []segment
+	for i := 0; i < int(ePhnum); i++ {
+		off := int(ePhoff) + i*ePhentsize
+		if binary.LittleEndian.Uint32(elfData[off:]) != ptLoad {
+			continue
+		}
+		pVaddr := binary.LittleEndian.Uint64(elfData[off+16:])
+		pMemsz := binary.LittleEndian.Uint64(elfData[off+40:])
+		pOffset := binary.LittleEndian.Uint64(elfData[off+8:])
+		pFilesz := binary.LittleEndian.Uint64(elfData[off+32:])
+		pFlags := binary.LittleEndian.Uint32(elfData[off+4:])
+		segs = append(segs, segment{pVaddr, pMemsz, pOffset, pFilesz, pFlags})
+		if pVaddr < virtmin {
+			virtmin = pVaddr
+		}
+		if pVaddr+pMemsz > virtmax {
+			virtmax = pVaddr + pMemsz
+		}
+	}
+	if virtmin >= virtmax {
+		return elfData
+	}
+
+	type relocEntry struct {
+		offset, addend uint64
+	}
+	var entries []relocEntry
+	for _, s := range segs {
+		if s.flags&pfR == 0 || s.flags&pfX != 0 {
+			continue
+		}
+		for j := uint64(0); j+8 <= s.filesz; j += 8 {
+			fileOff := int(s.offset) + int(j)
+			if fileOff+8 > len(elfData) {
+				continue
+			}
+			val := binary.LittleEndian.Uint64(elfData[fileOff:])
+			vaddr := s.vaddr + j
+			if val >= virtmin && val <= virtmax {
+				entries = append(entries, relocEntry{vaddr, val})
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return elfData
+	}
+
+	relaBuf := make([]byte, 0, len(entries)*relaEnt)
+	for _, e := range entries {
+		relaBuf = binary.LittleEndian.AppendUint64(relaBuf, e.offset)
+		relaBuf = binary.LittleEndian.AppendUint64(relaBuf, 8) // R_X86_64_RELATIVE
+		relaBuf = binary.LittleEndian.AppendUint64(relaBuf, e.addend)
+	}
+	relaLen := uint64(len(relaBuf))
+	dynEntTotal := uint64(4) * dynEnt
+	segSize := relaLen + dynEntTotal
+	segSizeAligned := (segSize + pageSize - 1) &^ (pageSize - 1)
+	segFileOffset := (uint64(len(elfData)) + pageSize - 1) &^ (pageSize - 1)
+	segVaddr := (virtmax + pageSize - 1) &^ (pageSize - 1)
+	relaVaddr := segVaddr
+	dynVaddr := segVaddr + relaLen
+
+	segTotal := segSizeAligned + (segFileOffset - uint64(len(elfData)))
+	newData := make([]byte, 0, int(segFileOffset)+int(segTotal))
+	newData = append(newData, elfData...)
+	for uint64(len(newData)) < segFileOffset {
+		newData = append(newData, 0)
+	}
+	newData = append(newData, relaBuf...)
+
+	writeDyn := func(tag, val uint64) {
+		newData = binary.LittleEndian.AppendUint64(newData, tag)
+		newData = binary.LittleEndian.AppendUint64(newData, val)
+	}
+	writeDyn(dynTagRela, relaVaddr)
+	writeDyn(dynTagRelaS, relaLen)
+	writeDyn(dynTagRelaE, relaEnt)
+	writeDyn(dynTagNull, 0)
+	for uint64(len(newData)) < segFileOffset+segSizeAligned {
+		newData = append(newData, 0)
+	}
+
+	for i := 0; i < int(ePhnum); i++ {
+		off := int(ePhoff) + i*ePhentsize
+		if binary.LittleEndian.Uint32(newData[off:]) == ptDynamic {
+			binary.LittleEndian.PutUint32(newData[off:], ptNull)
+			break
+		}
+	}
+
+	loadPhdr := make([]byte, 56)
+	binary.LittleEndian.PutUint32(loadPhdr[0:], ptLoad)
+	binary.LittleEndian.PutUint32(loadPhdr[4:], pfR)
+	binary.LittleEndian.PutUint64(loadPhdr[8:], segFileOffset)
+	binary.LittleEndian.PutUint64(loadPhdr[16:], segVaddr)
+	binary.LittleEndian.PutUint64(loadPhdr[32:], segSize)
+	binary.LittleEndian.PutUint64(loadPhdr[40:], segSize)
+
+	dynPhdr := make([]byte, 56)
+	binary.LittleEndian.PutUint32(dynPhdr[0:], ptDynamic)
+	binary.LittleEndian.PutUint32(dynPhdr[4:], pfRW)
+	binary.LittleEndian.PutUint64(dynPhdr[8:], segFileOffset+relaLen)
+	binary.LittleEndian.PutUint64(dynPhdr[16:], dynVaddr)
+	binary.LittleEndian.PutUint64(dynPhdr[32:], dynEntTotal)
+	binary.LittleEndian.PutUint64(dynPhdr[40:], dynEntTotal)
+
+	insertPos := int(ePhoff) + int(ePhnum)*ePhentsize
+	needed := insertPos + 2*ePhentsize
+	if needed > len(newData) {
+		newData = append(newData, make([]byte, needed-len(newData))...)
+	}
+	copy(newData[insertPos:], loadPhdr)
+	copy(newData[insertPos+ePhentsize:], dynPhdr)
+	binary.LittleEndian.PutUint16(newData[56:58], ePhnum+2)
+	return newData
+}
+
+func makeAPEHeader(payloads []payload, loaders DarwinLoaders) ([]byte, error) {
+	if err := validatePayloads(payloads); err != nil {
+		return nil, err
+	}
+	header := make([]byte, HeaderSize)
+	loaderCacheName := func(prefix string, data []byte) string {
+		if len(data) == 0 {
+			return ".ape-go"
+		}
+		sum := sha256.Sum256(data)
+		return fmt.Sprintf(".ape-go-%s-%x", prefix, sum[:8])
+	}
+
+	var machoHeader []byte
+	var machoOffset, machoSize int
+	if amd64Payload, ok := payloadForArch(payloads, sys.AMD64); ok {
+		elfEntry := binary.LittleEndian.Uint64(amd64Payload.ELF[24:32])
+		machoHeader = makeMachoHeader(amd64Payload.ELF, amd64Payload.Offset, elfEntry)
+		machoOffset = 0x1000
+		machoSize = len(machoHeader)
+	}
+
+	copy(header[0:8], []byte("MZqFpD='"))
+	header[8] = '\n'
+	for i := 9; i < 0x3C; i++ {
+		header[i] = ' '
+	}
+	binary.LittleEndian.PutUint32(header[0x3C:], 0x80)
+	for i := 0x40; i < 0x80; i++ {
+		header[i] = ' '
+	}
+	heredocStart := []byte("'\n: <<'__APE__'\n")
+	copy(header[0x40:], heredocStart)
+
+	var script bytes.Buffer
+	script.WriteString("__APE__\n")
+	for _, p := range payloads {
+		pageSize := uint64(pageSize4K)
+		if p.Arch == sys.ARM64 {
+			pageSize = pageSize16K
+		}
+		embeddedElf := makeEmbeddedElfHeader(p.ELF, p.Offset, pageSize, p.Arch)
+		script.WriteString("printf '")
+		for _, b := range embeddedElf {
+			fmt.Fprintf(&script, "\\%03o", b)
+		}
+		script.WriteString("' >/dev/null 2>&1\n")
+	}
+	script.WriteString(`o="$0"
+[ -x "$o" ] || o=$(command -v "$0" 2>/dev/null) || o="$0"
+case "$o" in /*) ;; *) o="$(cd "$(dirname "$o")" 2>/dev/null && echo "$(pwd)/$(basename "$o")")" || o="./$o" ;; esac
+case "$(uname -s)" in
+Linux*)
+  t="${TMPDIR:-/tmp}/.ape.$$.$(id -u)"
+  trap 'rm -f "$t"' EXIT
+`)
+	writeUnixExtract := func(p payload) {
+		fmt.Fprintf(&script, "  dd if=\"$o\" of=\"$t\" bs=1 skip=%d count=%d 2>/dev/null || exit\n", p.Offset, p.Size)
+		script.WriteString(`  chmod +x "$t"
+  exec "$t" "$@"
+`)
+	}
+	for _, p := range payloads {
+		script.WriteString(machineIf(p.Arch, "  "))
+		writeUnixExtract(p)
+		script.WriteString("  fi\n")
+	}
+	script.WriteString(`  echo "APE: this program lacks $(uname -m) support" >&2
+  exit 127
+  ;;
+Darwin*)
+  case "$(uname -m)" in
+  x86_64)
+`)
+	if len(loaders.AMD64) > 0 {
+		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName("x86_64", loaders.AMD64))
+		script.WriteString(`    if [ "x$1" = x--assimilate ]; then
+      dd if="$o" bs=1 skip=LOADER_AMD64_OFFSET count=`)
+		fmt.Fprintf(&script, "%d", len(loaders.AMD64))
+		script.WriteString(` 2>/dev/null | gzip -dc >"$t.$$" || exit
+      dd if="$t.$$" of="$o" bs=1 conv=notrunc 2>/dev/null || exit
+      rm -f "$t.$$"
+      exit
+    fi
+`)
+		script.WriteString(`    [ -x "$t" ] && exec "$t" "$o" "$@"
+`)
+		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_AMD64_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaders.AMD64))
+		script.WriteString(`    chmod 755 "$t.$$" || exit
+    mv -f "$t.$$" "$t" || exit
+    exec "$t" "$o" "$@"
+`)
+	} else if machoSize > 0 {
+		bs := 8
+		skip := machoOffset / bs
+		count := (machoSize + bs - 1) / bs
+		fmt.Fprintf(&script, "    dd if=\"$o\" of=\"$o\" bs=%d skip=%d count=%d conv=notrunc 2>/dev/null\n", bs, skip, count)
+		script.WriteString("    exec \"$o\" \"$@\"\n")
+	} else {
+		script.WriteString("    echo 'APE: macOS x86_64 requires amd64 binary' >&2; exit 1\n")
+	}
+	script.WriteString(`    ;;
+  arm64)
+`)
+	if len(loaders.ARM64) > 0 {
+		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName("arm64", loaders.ARM64))
+		script.WriteString(`    [ -x "$t" ] && exec "$t" "$o" "$@"
+`)
+		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_ARM64_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaders.ARM64))
+		script.WriteString(`    chmod 755 "$t.$$" || exit
+    mv -f "$t.$$" "$t" || exit
+    exec "$t" "$o" "$@"
+`)
+	} else {
+		script.WriteString(`    echo 'APE: Install APE loader: https://justine.lol/ape.html' >&2
+    exit 1
+`)
+	}
+	script.WriteString(`    ;;
+  esac
+  ;;
+FreeBSD*|OpenBSD*|NetBSD*)
+  t="${TMPDIR:-/tmp}/.ape.$$.$(id -u)"
+  trap 'rm -f "$t"' EXIT
+`)
+	for _, p := range payloads {
+		script.WriteString(machineIf(p.Arch, "  "))
+		writeUnixExtract(p)
+		script.WriteString("  fi\n")
+	}
+	script.WriteString(`  echo "APE: this program lacks $(uname -m) support" >&2
+  exit 127
+  ;;
+esac
+exit 1
+`)
+
+	scriptBytes := script.Bytes()
+	scriptOffset := 0x400
+	if len(scriptBytes) > HeaderSize-scriptOffset {
+		return nil, fmt.Errorf("APE shell script too large: %d bytes", len(scriptBytes))
+	}
+	copy(header[scriptOffset:], scriptBytes)
+
+	type loaderBlob struct {
+		placeholder string
+		data        []byte
+		offset      int
+	}
+	loaderBlobs := []loaderBlob{
+		{placeholder: "LOADER_AMD64_OFFSET", data: loaders.AMD64},
+		{placeholder: "LOADER_ARM64_OFFSET", data: loaders.ARM64},
+	}
+	nextLoaderOffset := scriptOffset + len(scriptBytes)
+	if machoSize > 0 && nextLoaderOffset < machoOffset+machoSize {
+		nextLoaderOffset = machoOffset + machoSize
+	}
+	for i := range loaderBlobs {
+		if len(loaderBlobs[i].data) == 0 {
+			continue
+		}
+		nextLoaderOffset = (nextLoaderOffset + 7) &^ 7
+		if nextLoaderOffset+len(loaderBlobs[i].data) > HeaderSize {
+			return nil, fmt.Errorf("APE loaders too large to fit in header")
+		}
+		loaderBlobs[i].offset = nextLoaderOffset
+		copy(header[nextLoaderOffset:], loaderBlobs[i].data)
+		nextLoaderOffset += len(loaderBlobs[i].data)
+	}
+
+	replacePlaceholder := func(name string, offset int) {
+		placeholder := []byte(name)
+		offsetStr := []byte(fmt.Sprintf("%d", offset))
+		for i := scriptOffset; i <= scriptOffset+len(scriptBytes)-len(placeholder); i++ {
+			if bytes.Equal(header[i:i+len(placeholder)], placeholder) {
+				copy(header[i:], offsetStr)
+				for j := len(offsetStr); j < len(placeholder); j++ {
+					header[i+j] = ' '
+				}
+			}
+		}
+	}
+	for _, blob := range loaderBlobs {
+		if len(blob.data) != 0 {
+			replacePlaceholder(blob.placeholder, blob.offset)
+		}
+	}
+
+	writePEHeader(header, payloads[0].Arch)
+	if machoSize > 0 && machoOffset+machoSize <= HeaderSize {
+		copy(header[machoOffset:], machoHeader)
+	}
+	if scriptOffset > 0 {
+		header[scriptOffset-1] = '\n'
+	}
+	scriptEnd := scriptOffset + len(scriptBytes)
+	padEnd := HeaderSize
+	for _, blob := range loaderBlobs {
+		if blob.offset > 0 && blob.offset < padEnd && blob.offset+len(blob.data) > scriptEnd {
+			padEnd = blob.offset
+		}
+	}
+	for i := scriptEnd; i < padEnd; i++ {
+		if machoSize > 0 && i >= machoOffset && i < machoOffset+machoSize {
+			continue
+		}
+		if header[i] == 0 {
+			header[i] = '\n'
+		}
+	}
+	if nextLoaderOffset > scriptEnd {
+		for i := nextLoaderOffset; i < HeaderSize; i++ {
+			if machoSize > 0 && i >= machoOffset && i < machoOffset+machoSize {
+				continue
+			}
+			if header[i] == 0 {
+				header[i] = '\n'
+			}
+		}
+	}
+	return header, nil
+}
+
+func makeEmbeddedElfHeader(origElf []byte, elfOffset uint64, pageSize uint64, arch sys.ArchFamily) []byte {
+	hdr := make([]byte, 64)
+	copy(hdr[0:4], elfMagic)
+	hdr[4] = elfClass64
+	hdr[5] = elfDataLSB
+	hdr[6] = 1
+	hdr[7] = elfOSABIFreeBSD
+	copy(hdr[16:18], origElf[16:18])
+	switch arch {
+	case sys.ARM64:
+		binary.LittleEndian.PutUint16(hdr[18:], elfMachineARM64)
+	default:
+		binary.LittleEndian.PutUint16(hdr[18:], elfMachineAMD64)
+	}
+	binary.LittleEndian.PutUint32(hdr[20:], 1)
+	copy(hdr[24:32], origElf[24:32])
+	phoff := binary.LittleEndian.Uint64(origElf[32:40])
+	binary.LittleEndian.PutUint64(hdr[32:], phoff+elfOffset)
+	binary.LittleEndian.PutUint64(hdr[40:], 0)
+	binary.LittleEndian.PutUint32(hdr[48:], 0)
+	binary.LittleEndian.PutUint16(hdr[52:], 64)
+	copy(hdr[54:56], origElf[54:56])
+	copy(hdr[56:58], origElf[56:58])
+	binary.LittleEndian.PutUint16(hdr[58:], 64)
+	binary.LittleEndian.PutUint16(hdr[60:], 0)
+	binary.LittleEndian.PutUint16(hdr[62:], 0)
+	return hdr
+}
+
+func makeMachoHeader(elfData []byte, elfOffset uint64, entry uint64) []byte {
+	var buf bytes.Buffer
+	type loadSegment struct {
+		name     string
+		vmaddr   uint64
+		vmsize   uint64
+		fileoff  uint64
+		filesize uint64
+		prot     uint32
+	}
+	var loads []loadSegment
+	if len(elfData) >= 64 {
+		elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
+		elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
+		phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+		segNames := []string{"__TEXT", "__RODATA", "__DATA"}
+		for i := 0; i < int(elfPhnum); i++ {
+			phoff := int(elfPhoff) + i*phentsize
+			if phoff+56 > len(elfData) {
+				break
+			}
+			if binary.LittleEndian.Uint32(elfData[phoff:phoff+4]) != 1 {
+				continue
+			}
+			pFlags := binary.LittleEndian.Uint32(elfData[phoff+4 : phoff+8])
+			pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
+			pVaddr := binary.LittleEndian.Uint64(elfData[phoff+16 : phoff+24])
+			pFilesz := binary.LittleEndian.Uint64(elfData[phoff+32 : phoff+40])
+			pMemsz := binary.LittleEndian.Uint64(elfData[phoff+40 : phoff+48])
+			prot := uint32(0)
+			if pFlags&4 != 0 {
+				prot |= machoProtRead
+			}
+			if pFlags&2 != 0 {
+				prot |= machoProtWrite
+			}
+			if pFlags&1 != 0 {
+				prot |= machoProtExec
+			}
+			name := "__LOAD"
+			if len(loads) < len(segNames) {
+				name = segNames[len(loads)]
+			}
+			loads = append(loads, loadSegment{name, pVaddr, pMemsz, pOffset + elfOffset, pFilesz, prot})
+		}
+	}
+	if len(loads) == 0 {
+		elfSize := uint64(len(elfData))
+		loads = append(loads, loadSegment{"__TEXT", 0x400000, elfSize, elfOffset, elfSize, machoProtRead | machoProtExec})
+	}
+	binary.Write(&buf, binary.LittleEndian, uint32(machoMagic64))
+	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUTypeX64))
+	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUSubtypeX64))
+	binary.Write(&buf, binary.LittleEndian, uint32(machoFileTypeExec))
+	binary.Write(&buf, binary.LittleEndian, uint32(len(loads)+3))
+	binary.Write(&buf, binary.LittleEndian, uint32((len(loads)+1)*72+24+184))
+	binary.Write(&buf, binary.LittleEndian, uint32(machoFlagNoUndefs|machoFlagSplitSegs))
+	binary.Write(&buf, binary.LittleEndian, uint32(0))
+	writeSegment64(&buf, "__PAGEZERO", 0, 0x200000, 0, 0, 0, 0)
+	for _, seg := range loads {
+		vmsize := seg.vmsize
+		if vmsize < seg.filesize {
+			vmsize = seg.filesize
+		}
+		writeSegment64(&buf, seg.name, seg.vmaddr, vmsize, seg.fileoff, seg.filesize, seg.prot, seg.prot)
+	}
+	binary.Write(&buf, binary.LittleEndian, uint32(machoLCUUID))
+	binary.Write(&buf, binary.LittleEndian, uint32(24))
+	binary.Write(&buf, binary.LittleEndian, uint64(0x4527148ba7a513ef))
+	binary.Write(&buf, binary.LittleEndian, uint64(0x56fa865940665e8f))
+	binary.Write(&buf, binary.LittleEndian, uint32(machoLCUnixThread))
+	binary.Write(&buf, binary.LittleEndian, uint32(184))
+	binary.Write(&buf, binary.LittleEndian, uint32(4))
+	binary.Write(&buf, binary.LittleEndian, uint32(42))
+	for i := 0; i < 16; i++ {
+		binary.Write(&buf, binary.LittleEndian, uint64(0))
+	}
+	binary.Write(&buf, binary.LittleEndian, entry)
+	binary.Write(&buf, binary.LittleEndian, uint64(0))
+	for i := 0; i < 4; i++ {
+		binary.Write(&buf, binary.LittleEndian, uint64(0))
+	}
+	return buf.Bytes()
+}
+
+func writeSegment64(buf *bytes.Buffer, name string, vmaddr, vmsize, fileoff, filesize uint64, maxprot, initprot uint32) {
+	binary.Write(buf, binary.LittleEndian, uint32(machoLCSegment64))
+	binary.Write(buf, binary.LittleEndian, uint32(72))
+	var segname [16]byte
+	copy(segname[:], name)
+	buf.Write(segname[:])
+	binary.Write(buf, binary.LittleEndian, vmaddr)
+	binary.Write(buf, binary.LittleEndian, vmsize)
+	binary.Write(buf, binary.LittleEndian, fileoff)
+	binary.Write(buf, binary.LittleEndian, filesize)
+	binary.Write(buf, binary.LittleEndian, maxprot)
+	binary.Write(buf, binary.LittleEndian, initprot)
+	binary.Write(buf, binary.LittleEndian, uint32(0))
+	binary.Write(buf, binary.LittleEndian, uint32(0))
+}
+
+func writePEHeader(header []byte, arch sys.ArchFamily) {
+	peStart := 0x80
+	copy(header[peStart:], []byte{'P', 'E', 0, 0})
+	coffStart := peStart + 4
+	machineType := uint16(0x8664)
+	if arch == sys.ARM64 {
+		machineType = 0xAA64
+	}
+	binary.LittleEndian.PutUint16(header[coffStart+0:], machineType)
+	binary.LittleEndian.PutUint16(header[coffStart+2:], 1)
+	binary.LittleEndian.PutUint16(header[coffStart+16:], 240)
+	binary.LittleEndian.PutUint16(header[coffStart+18:], 0x22)
+	optStart := coffStart + 20
+	binary.LittleEndian.PutUint16(header[optStart+0:], 0x20B)
+	header[optStart+2] = 1
+	binary.LittleEndian.PutUint32(header[optStart+4:], 0x200)
+	binary.LittleEndian.PutUint32(header[optStart+16:], 0x1000)
+	binary.LittleEndian.PutUint32(header[optStart+20:], 0x1000)
+	binary.LittleEndian.PutUint64(header[optStart+24:], 0x140000000)
+	binary.LittleEndian.PutUint32(header[optStart+32:], 0x1000)
+	binary.LittleEndian.PutUint32(header[optStart+36:], 0x200)
+	binary.LittleEndian.PutUint16(header[optStart+40:], 6)
+	binary.LittleEndian.PutUint16(header[optStart+48:], 6)
+	binary.LittleEndian.PutUint32(header[optStart+56:], 0x2000)
+	binary.LittleEndian.PutUint32(header[optStart+60:], 0x200)
+	binary.LittleEndian.PutUint16(header[optStart+68:], 3)
+	binary.LittleEndian.PutUint16(header[optStart+70:], 0x8160)
+	binary.LittleEndian.PutUint64(header[optStart+72:], 0x100000)
+	binary.LittleEndian.PutUint64(header[optStart+80:], 0x1000)
+	binary.LittleEndian.PutUint64(header[optStart+88:], 0x100000)
+	binary.LittleEndian.PutUint64(header[optStart+96:], 0x1000)
+	binary.LittleEndian.PutUint32(header[optStart+108:], 16)
+	sectStart := optStart + 240
+	copy(header[sectStart:], []byte(".text\x00\x00\x00"))
+	binary.LittleEndian.PutUint32(header[sectStart+8:], 0x1000)
+	binary.LittleEndian.PutUint32(header[sectStart+12:], 0x1000)
+	binary.LittleEndian.PutUint32(header[sectStart+16:], 0x200)
+	binary.LittleEndian.PutUint32(header[sectStart+20:], 0x200)
+	binary.LittleEndian.PutUint32(header[sectStart+36:], 0x60000020)
+}

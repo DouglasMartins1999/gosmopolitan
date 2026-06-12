@@ -1,0 +1,90 @@
+// Copyright 2024 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"cmd/internal/cosmoape"
+	"cmd/internal/sys"
+	"encoding/binary"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+)
+
+func usage() {
+	fmt.Fprintf(os.Stderr, "usage: go tool cosmoape -o output.com [flags] input.elf [input2.elf...]\n")
+	flag.PrintDefaults()
+	os.Exit(2)
+}
+
+func main() {
+	log.SetFlags(0)
+	log.SetPrefix("cosmoape: ")
+
+	var out string
+	var loaderAMD64 string
+	var loaderARM64 string
+	flag.StringVar(&out, "o", "", "output APE path")
+	flag.StringVar(&loaderAMD64, "loader-amd64", "", "gzip-compressed Darwin amd64 APE loader")
+	flag.StringVar(&loaderARM64, "loader-arm64", "", "gzip-compressed Darwin arm64 APE loader")
+	flag.Usage = usage
+	flag.Parse()
+	if out == "" || flag.NArg() == 0 {
+		usage()
+	}
+
+	var inputs []cosmoape.Input
+	for _, arg := range flag.Args() {
+		elfData, err := os.ReadFile(arg)
+		if err != nil {
+			log.Fatal(err)
+		}
+		inputs = append(inputs, cosmoape.Input{
+			ELF:  elfData,
+			Arch: archFromELF(elfData),
+		})
+	}
+	loaders := cosmoape.DarwinLoaders{
+		AMD64: readOptional(loaderAMD64),
+		ARM64: readOptional(loaderARM64),
+	}
+	ape, err := cosmoape.Build(cosmoape.BuildConfig{
+		Inputs:  inputs,
+		Loaders: loaders,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(out, ape, 0755); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func readOptional(path string) []byte {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return data
+}
+
+func archFromELF(elf []byte) sys.ArchFamily {
+	if len(elf) < 20 {
+		log.Fatalf("input is too small to be an ELF64 executable")
+	}
+	switch binary.LittleEndian.Uint16(elf[18:20]) {
+	case 0xB7:
+		return sys.ARM64
+	case 0x3E:
+		return sys.AMD64
+	default:
+		log.Fatalf("unsupported ELF machine 0x%x", binary.LittleEndian.Uint16(elf[18:20]))
+	}
+	panic("unreachable")
+}

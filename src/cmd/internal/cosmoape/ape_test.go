@@ -1,0 +1,170 @@
+// Copyright 2024 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package cosmoape
+
+import (
+	"bytes"
+	"cmd/internal/sys"
+	"encoding/binary"
+	"testing"
+)
+
+func TestBuildSingleAPEHeaderInvariants(t *testing.T) {
+	elf := minimalELF(t, elfMachineAMD64)
+	ape, err := BuildSingle(SingleInput{
+		ELF:  elf,
+		Arch: sys.AMD64,
+		Loaders: DarwinLoaders{
+			AMD64: []byte("amd64-loader-gz"),
+			ARM64: []byte("arm64-loader-gz"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(ape, []byte("MZqFpD='\n")) {
+		t.Fatalf("bad APE magic: %q", ape[:8])
+	}
+	if off := bytes.Index(ape[:8192], []byte("printf '")); off < 0 {
+		t.Fatalf("missing printf ELF header in first 8192 bytes")
+	}
+	for _, want := range [][]byte{
+		[]byte(".ape-go-x86_64-"),
+		[]byte(".ape-go-arm64-"),
+		[]byte("Darwin*)"),
+	} {
+		if !bytes.Contains(ape[:HeaderSize], want) {
+			t.Fatalf("header missing %q", want)
+		}
+	}
+	if bytes.Contains(ape[:HeaderSize], []byte("LOADER_AMD64_OFFSET")) ||
+		bytes.Contains(ape[:HeaderSize], []byte("LOADER_ARM64_OFFSET")) {
+		t.Fatalf("loader offset placeholder was not patched")
+	}
+	if got := string(ape[HeaderSize : HeaderSize+4]); got != elfMagic {
+		t.Fatalf("ELF payload not written at header boundary: %q", got)
+	}
+}
+
+func TestBuildFatAPEHasMultipleELFHeadersAndPayloads(t *testing.T) {
+	amd64ELF := minimalELF(t, elfMachineAMD64)
+	arm64ELF := minimalELF(t, elfMachineARM64)
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{
+			{ELF: amd64ELF, Arch: sys.AMD64},
+			{ELF: arm64ELF, Arch: sys.ARM64},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bytes.Count(ape[:8192], []byte("printf '")); got != 2 {
+		t.Fatalf("printf ELF headers = %d, want 2", got)
+	}
+	if !bytes.Contains(ape[:8192], []byte("\\076\\000")) {
+		t.Fatalf("missing amd64 e_machine encoding")
+	}
+	if !bytes.Contains(ape[:8192], []byte("\\267\\000")) {
+		t.Fatalf("missing arm64 e_machine encoding")
+	}
+	if got := bytes.Count(ape, []byte(elfMagic)); got < 2 {
+		t.Fatalf("ELF payload magic count = %d, want at least 2", got)
+	}
+}
+
+func TestPrintfELFHeadersAreAssimilateCompatible(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{
+			{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64},
+			{ELF: minimalELF(t, elfMachineARM64), Arch: sys.ARM64},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := FindPrintfELFHeaders(ape)
+	if len(headers) != 2 {
+		t.Fatalf("decoded printf ELF headers = %d, want 2", len(headers))
+	}
+	wantMachines := map[uint16]bool{
+		elfMachineAMD64: true,
+		elfMachineARM64: true,
+	}
+	for _, h := range headers {
+		if !wantMachines[h.Machine] {
+			t.Fatalf("unexpected e_machine 0x%x", h.Machine)
+		}
+		if h.Offset >= 8192 {
+			t.Fatalf("printf header at %d, want first 8192 bytes", h.Offset)
+		}
+		if h.Phoff < HeaderSize {
+			t.Fatalf("e_phoff = %d, want file-absolute payload offset", h.Phoff)
+		}
+		if h.Phnum == 0 {
+			t.Fatalf("e_phnum is zero for machine 0x%x", h.Machine)
+		}
+		delete(wantMachines, h.Machine)
+	}
+	if len(wantMachines) != 0 {
+		t.Fatalf("missing printf ELF headers for machines %#v", wantMachines)
+	}
+}
+
+func TestFatAPEUnixExtractionUsesExactPayloadRanges(t *testing.T) {
+	amd64ELF := minimalELF(t, elfMachineAMD64)
+	arm64ELF := minimalELF(t, elfMachineARM64)
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{
+			{ELF: amd64ELF, Arch: sys.AMD64},
+			{ELF: arm64ELF, Arch: sys.ARM64},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(ape[:HeaderSize], []byte("tail -c")) {
+		t.Fatalf("fat APE must not extract payloads with tail-to-EOF")
+	}
+	spans := ParseDDSpans(ape[:HeaderSize])
+	want := map[uint64]uint64{
+		HeaderSize:                         uint64(len(amd64ELF)),
+		HeaderSize + uint64(len(amd64ELF)): uint64(len(arm64ELF)),
+	}
+	for _, span := range spans {
+		if size, ok := want[span.Offset]; ok && span.Size == size {
+			delete(want, span.Offset)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing exact payload dd spans: %#v; got %#v", want, spans)
+	}
+}
+
+func minimalELF(t *testing.T, machine uint16) []byte {
+	t.Helper()
+	const phoff = 64
+	elf := make([]byte, 4096)
+	copy(elf[0:4], elfMagic)
+	elf[4] = elfClass64
+	elf[5] = elfDataLSB
+	elf[6] = 1
+	binary.LittleEndian.PutUint16(elf[16:], 2)
+	binary.LittleEndian.PutUint16(elf[18:], machine)
+	binary.LittleEndian.PutUint32(elf[20:], 1)
+	binary.LittleEndian.PutUint64(elf[24:], 0x400000)
+	binary.LittleEndian.PutUint64(elf[32:], phoff)
+	binary.LittleEndian.PutUint16(elf[52:], 64)
+	binary.LittleEndian.PutUint16(elf[54:], 56)
+	binary.LittleEndian.PutUint16(elf[56:], 1)
+
+	binary.LittleEndian.PutUint32(elf[phoff:], 1)   // PT_LOAD
+	binary.LittleEndian.PutUint32(elf[phoff+4:], 5) // PF_R|PF_X
+	binary.LittleEndian.PutUint64(elf[phoff+8:], 0)
+	binary.LittleEndian.PutUint64(elf[phoff+16:], 0x400000)
+	binary.LittleEndian.PutUint64(elf[phoff+32:], 4096)
+	binary.LittleEndian.PutUint64(elf[phoff+40:], 4096)
+	binary.LittleEndian.PutUint64(elf[phoff+48:], 4096)
+	return elf
+}
