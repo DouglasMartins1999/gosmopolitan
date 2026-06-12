@@ -73,6 +73,11 @@ the boundary between completed infrastructure and remaining compatibility work.
   `.com` APE files, extracts and normalizes payload ELF offsets from existing
   APEs, embeds default Darwin loaders from `GOROOT/pkg/tool`, and exposes
   payload architecture information through `inspect`.
+- `make.bash` now installs the required Darwin loaders deterministically after
+  bootstrap. It always provisions both `pkg/tool/darwin_arm64/ape-m1.gz` and
+  `pkg/tool/darwin_amd64/ape-x86_64.gz`, builds them with `gzip -n` when a
+  usable Darwin compiler is available, and otherwise falls back to the
+  committed `ape/*.gz` loader blobs without rewriting those fallback inputs.
 
 ## APE Prologue Gaps
 

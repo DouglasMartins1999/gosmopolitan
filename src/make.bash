@@ -219,112 +219,109 @@ fi
 ./cmd/dist/dist bootstrap -a $vflag $GO_DISTFLAGS "$@"
 rm -f ./cmd/dist/dist
 
-# Build APE loaders for Darwin (embedded in GOOS=cosmo binaries).
-# Must run after bootstrap because bootstrap recreates pkg/tool/.
-# On Darwin, compiles loaders natively or cross-compiles for the other arch.
-# On non-Darwin, copies pre-compiled fallbacks to pkg/tool for the linker.
+# Build and install APE loaders embedded in GOOS=cosmo binaries.
+# This must run after bootstrap because bootstrap recreates pkg/tool/.
+# Darwin hosts try to build both Darwin loaders deterministically with gzip -n.
+# Other hosts, or Darwin hosts without a usable cross-compiler, install the
+# checked-in fallbacks from $GOROOT/ape. The fallback files are inputs, not
+# local build outputs, so make.bash does not rewrite them.
 
-build_ape_loader() {
-	local src_file="$1" arch="$2" out_name="$3" extra_flags="$4"
-	local ape_tool_dir="$GOROOT/pkg/tool/darwin_${arch}"
-	mkdir -p "$ape_tool_dir"
-	if command -v clang >/dev/null 2>&1; then
-		echo "Building APE loader (${out_name}.gz) for darwin/${arch}..."
-		local clang_flags="-O2"
-		if [[ "$arch" == "amd64" ]] && [[ "$(uname -m)" == "arm64" ]]; then
-			clang_flags="$clang_flags -arch x86_64"
-		elif [[ "$arch" == "arm64" ]] && [[ "$(uname -m)" == "x86_64" ]]; then
-			clang_flags="$clang_flags -arch arm64"
+host_uname="$(uname)"
+host_machine="$(uname -m)"
+
+ape_clang_arch_flag() {
+	local arch="$1"
+	case "$arch" in
+	amd64)
+		if [[ "$host_machine" == "arm64" ]]; then
+			printf '%s\n' "-arch x86_64"
 		fi
+		;;
+	arm64)
+		if [[ "$host_machine" == "x86_64" ]]; then
+			printf '%s\n' "-arch arm64"
+		fi
+		;;
+	esac
+}
+
+build_ape_loader_m1() {
+	local out="$1" arch_flag
+	arch_flag="$(ape_clang_arch_flag arm64)"
+	[[ "$host_uname" == "Darwin" ]] || return 1
+	[[ -f "$GOROOT/ape/ape-m1.c" ]] || return 1
+	command -v clang >/dev/null 2>&1 || return 1
+	if [[ "$arch_flag" != "" ]]; then
 		# shellcheck disable=SC2086
-		clang $clang_flags -I"$GOROOT" -I"$GOROOT/ape" -Wl,-e,_XnuEntrypoint \
-			-o "$ape_tool_dir/$out_name" \
-			"$GOROOT/ape/start.S" "$src_file" "$GOROOT/ape/launch.S" "$GOROOT/ape/systemcall.S" \
-			$extra_flags 2>/dev/null \
-		|| echo "WARNING: failed to compile APE loader for darwin/${arch}" >&2
-		if [[ -f "$ape_tool_dir/$out_name" ]]; then
-			gzip -n -c "$ape_tool_dir/$out_name" > "$ape_tool_dir/${out_name}.gz"
-			cp "$ape_tool_dir/${out_name}.gz" "$GOROOT/ape/${out_name}.gz"
-			rm -f "$ape_tool_dir/$out_name"
-			echo "APE loader (${out_name}.gz): $ape_tool_dir/${out_name}.gz"
-		fi
+		clang -O2 $arch_flag -o "$out" "$GOROOT/ape/ape-m1.c" \
+			-framework CoreFoundation -framework Security 2>/dev/null && return 0
+		# shellcheck disable=SC2086
+		clang -O2 $arch_flag -o "$out" "$GOROOT/ape/ape-m1.c" 2>/dev/null && return 0
 	else
-		echo "WARNING: clang not found, skipping APE loader build for darwin/${arch}" >&2
+		clang -O2 -o "$out" "$GOROOT/ape/ape-m1.c" \
+			-framework CoreFoundation -framework Security 2>/dev/null && return 0
+		clang -O2 -o "$out" "$GOROOT/ape/ape-m1.c" 2>/dev/null && return 0
 	fi
-	copy_ape_fallback "$out_name" "$arch"
+	return 1
 }
 
-copy_ape_fallback() {
-	local name="$1" arch="$2"
+build_ape_loader_x86_64() {
+	local out="$1" arch_flag
+	arch_flag="$(ape_clang_arch_flag amd64)"
+	[[ "$host_uname" == "Darwin" ]] || return 1
+	[[ -f "$GOROOT/ape/loader.c" ]] || return 1
+	[[ -f "$GOROOT/ape/start.S" ]] || return 1
+	[[ -f "$GOROOT/ape/launch.S" ]] || return 1
+	[[ -f "$GOROOT/ape/systemcall.S" ]] || return 1
+	command -v clang >/dev/null 2>&1 || return 1
+	if [[ "$arch_flag" != "" ]]; then
+		# shellcheck disable=SC2086
+		clang -O2 $arch_flag -I"$GOROOT" -I"$GOROOT/ape" -Wl,-e,_XnuEntrypoint \
+			-o "$out" \
+			"$GOROOT/ape/start.S" "$GOROOT/ape/loader.c" "$GOROOT/ape/launch.S" "$GOROOT/ape/systemcall.S" \
+			2>/dev/null && return 0
+	else
+		clang -O2 -I"$GOROOT" -I"$GOROOT/ape" -Wl,-e,_XnuEntrypoint \
+			-o "$out" \
+			"$GOROOT/ape/start.S" "$GOROOT/ape/loader.c" "$GOROOT/ape/launch.S" "$GOROOT/ape/systemcall.S" \
+			2>/dev/null && return 0
+	fi
+	return 1
+}
+
+install_ape_loader() {
+	local name="$1" arch="$2" build_func="$3"
 	local ape_tool_dir="$GOROOT/pkg/tool/darwin_${arch}"
-	if [[ ! -f "$ape_tool_dir/${name}.gz" && -f "$GOROOT/ape/${name}.gz" ]]; then
-		mkdir -p "$ape_tool_dir"
-		cp "$GOROOT/ape/${name}.gz" "$ape_tool_dir/${name}.gz"
-		echo "APE loader fallback (${name}.gz): $ape_tool_dir/${name}.gz"
+	local fallback="$GOROOT/ape/${name}.gz"
+	local out="$ape_tool_dir/$name"
+	local tmp_gz="$ape_tool_dir/${name}.gz.tmp"
+	local installed_from=""
+
+	mkdir -p "$ape_tool_dir"
+	rm -f "$out" "$tmp_gz"
+
+	echo "Building APE loader (${name}.gz) for darwin/${arch}..."
+	if "$build_func" "$out"; then
+		gzip -n -c "$out" > "$tmp_gz"
+		mv "$tmp_gz" "$ape_tool_dir/${name}.gz"
+		installed_from="built"
+	else
+		if [[ ! -f "$fallback" ]]; then
+			echo "ERROR: failed to build APE loader for darwin/${arch}, and fallback is missing: $fallback" >&2
+			exit 1
+		fi
+		cp "$fallback" "$tmp_gz"
+		mv "$tmp_gz" "$ape_tool_dir/${name}.gz"
+		installed_from="fallback"
 	fi
+
+	rm -f "$out" "$tmp_gz"
+	echo "APE loader (${name}.gz, ${installed_from}): $ape_tool_dir/${name}.gz"
 }
 
-case "$(uname)-$(uname -m)" in
-Darwin-arm64)
-	# arm64: compile ape-m1.c (has its own main, no start.S needed)
-	if [[ -f ../ape/ape-m1.c ]]; then
-		ape_tool_dir="$GOROOT/pkg/tool/darwin_arm64"
-		mkdir -p "$ape_tool_dir"
-		if command -v clang >/dev/null 2>&1; then
-			echo "Building APE loader (ape-m1.gz) for darwin/arm64..."
-			clang -O2 -o "$ape_tool_dir/ape-m1" ../ape/ape-m1.c \
-				-framework CoreFoundation -framework Security 2>/dev/null \
-			|| clang -O2 -o "$ape_tool_dir/ape-m1" ../ape/ape-m1.c 2>/dev/null \
-			|| echo "WARNING: failed to compile APE loader for darwin/arm64" >&2
-			if [[ -f "$ape_tool_dir/ape-m1" ]]; then
-				gzip -n -c "$ape_tool_dir/ape-m1" > "$ape_tool_dir/ape-m1.gz"
-				cp "$ape_tool_dir/ape-m1.gz" "$GOROOT/ape/ape-m1.gz"
-				rm -f "$ape_tool_dir/ape-m1"
-				echo "APE loader (ape-m1.gz): $ape_tool_dir/ape-m1.gz"
-			fi
-		else
-			echo "WARNING: clang not found, skipping APE loader build for darwin/arm64" >&2
-		fi
-		copy_ape_fallback "ape-m1" "arm64"
-	fi
-	# amd64: cross-compile loader.c (needs start.S, launch.S, systemcall.S)
-	if [[ -f ../ape/loader.c ]]; then
-		build_ape_loader "../ape/loader.c" "amd64" "ape-x86_64"
-	fi
-	;;
-Darwin-x86_64)
-	# amd64: compile loader.c (needs start.S, launch.S, systemcall.S)
-	if [[ -f ../ape/loader.c ]]; then
-		build_ape_loader "../ape/loader.c" "amd64" "ape-x86_64"
-	fi
-	# arm64: cross-compile ape-m1.c (has its own main, standalone)
-	if [[ -f ../ape/ape-m1.c ]]; then
-		ape_tool_dir="$GOROOT/pkg/tool/darwin_arm64"
-		mkdir -p "$ape_tool_dir"
-		if command -v clang >/dev/null 2>&1; then
-			echo "Building APE loader (ape-m1.gz) for darwin/arm64..."
-			clang -O2 -arch arm64 -o "$ape_tool_dir/ape-m1" ../ape/ape-m1.c \
-				-framework CoreFoundation -framework Security 2>/dev/null \
-			|| echo "WARNING: failed to compile APE loader for darwin/arm64" >&2
-			if [[ -f "$ape_tool_dir/ape-m1" ]]; then
-				gzip -n -c "$ape_tool_dir/ape-m1" > "$ape_tool_dir/ape-m1.gz"
-				cp "$ape_tool_dir/ape-m1.gz" "$GOROOT/ape/ape-m1.gz"
-				rm -f "$ape_tool_dir/ape-m1"
-				echo "APE loader (ape-m1.gz): $ape_tool_dir/ape-m1.gz"
-			fi
-		else
-			echo "WARNING: clang not found, skipping APE loader build for darwin/arm64" >&2
-		fi
-		copy_ape_fallback "ape-m1" "arm64"
-	fi
-	;;
-*)
-	# Non-Darwin: copy pre-compiled fallbacks to pkg/tool for the linker.
-	copy_ape_fallback "ape-m1" "arm64"
-	copy_ape_fallback "ape-x86_64" "amd64"
-	;;
-esac
+install_ape_loader "ape-m1" "arm64" build_ape_loader_m1
+install_ape_loader "ape-x86_64" "amd64" build_ape_loader_x86_64
 
-# APE loader build (above) is the last step of make.bash.
-# If additional host-specific post-bootstrap steps are needed,
-# add them in the case block above, not after this comment.
+# APE loader installation (above) is the last step of make.bash.
+# If additional host-specific post-bootstrap steps are needed, add them before
+# this comment so GOOS=cosmo outputs keep deterministic loader availability.
