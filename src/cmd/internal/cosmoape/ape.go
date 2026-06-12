@@ -130,10 +130,12 @@ type Input struct {
 
 // BuildConfig configures APE generation.
 type BuildConfig struct {
-	Inputs   []Input
-	Loaders  DarwinLoaders
-	Support  SupportVector
-	Strategy Strategy
+	Inputs      []Input
+	Loaders     DarwinLoaders
+	Support     SupportVector
+	Strategy    Strategy
+	DebugMagic  bool
+	CustomShell string
 }
 
 // Build wraps one or more linker-produced ELFs as an APE file.
@@ -165,7 +167,7 @@ func Build(cfg BuildConfig) ([]byte, error) {
 		return nil, fmt.Errorf("unknown APE strategy %d", int(strategy))
 	}
 
-	header, err := makeAPEHeader(payloads, cfg.Loaders, cfg.Support)
+	header, err := makeAPEHeader(payloads, cfg.Loaders, cfg.Support, cfg.DebugMagic, cfg.CustomShell)
 	if err != nil {
 		return nil, err
 	}
@@ -335,10 +337,10 @@ func payloadForArch(payloads []payload, arch sys.ArchFamily) (payload, bool) {
 func machineIf(arch sys.ArchFamily, indent string) string {
 	switch arch {
 	case sys.ARM64:
-		return indent + `if [ "$(uname -m)" = aarch64 ] || [ "$(uname -m)" = arm64 ] || [ "$(uname -m)" = evbarm ]; then
+		return indent + `if [ "$m" = aarch64 ] || [ "$m" = arm64 ] || [ "$m" = evbarm ]; then
 `
 	default:
-		return indent + `if [ "$(uname -m)" = x86_64 ] || [ "$(uname -m)" = amd64 ]; then
+		return indent + `if [ "$m" = x86_64 ] || [ "$m" = amd64 ]; then
 `
 	}
 }
@@ -427,6 +429,51 @@ type DDSpan struct {
 	BS     uint64
 	Skip   uint64
 	Count  uint64
+}
+
+// PrologueInfo summarizes the APE shell prologue and embedded support data.
+type PrologueInfo struct {
+	Magic              string
+	ShellOffset        int
+	PrintfELFHeaders   []PrintfELFHeader
+	DDSpans            []DDSpan
+	LoaderCacheVersion string
+	HasCustomShell     bool
+}
+
+// Inspect returns structured information about an APE-like image.
+func Inspect(image []byte) (PrologueInfo, error) {
+	var info PrologueInfo
+	if len(image) >= 8 {
+		info.Magic = string(image[:8])
+	}
+	if off, ok := FindShellScriptOffset(image); ok {
+		info.ShellOffset = off
+	} else {
+		return info, fmt.Errorf("missing APE shell script")
+	}
+	limit := len(image)
+	if limit > HeaderSize {
+		limit = HeaderSize
+	}
+	info.PrintfELFHeaders = FindPrintfELFHeaders(image)
+	info.DDSpans = ParseDDSpans(image[:limit])
+	info.LoaderCacheVersion = apeCacheVersion
+	info.HasCustomShell = bytes.Contains(image[info.ShellOffset:limit], []byte("# custom shell code\n"))
+	return info, nil
+}
+
+// DumpPrologue returns the textual shell prologue region for debugging tools.
+func DumpPrologue(image []byte) ([]byte, error) {
+	off, ok := FindShellScriptOffset(image)
+	if !ok {
+		return nil, fmt.Errorf("missing APE shell script")
+	}
+	limit := len(image)
+	if limit > HeaderSize {
+		limit = HeaderSize
+	}
+	return bytes.TrimRight(image[off:limit], "\n\x00"), nil
 }
 
 // ParseDDSpans finds dd commands whose bs/skip/count arguments use the modern
@@ -642,12 +689,12 @@ func EmitDynRela(elfData []byte) []byte {
 	return newData
 }
 
-func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVector) ([]byte, error) {
+func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVector, debugMagic bool, customShell string) ([]byte, error) {
 	if err := validatePayloads(payloads); err != nil {
 		return nil, err
 	}
 	header := make([]byte, HeaderSize)
-	heredoc := apeHeredoc(payloads, loaders, support)
+	heredoc := apeHeredoc(payloads, loaders, support, debugMagic, customShell)
 
 	var machoHeader []byte
 	var machoOffset, machoSize int
@@ -657,8 +704,8 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 		machoSize = len(machoHeader)
 	}
 
-	scriptOffset := writeAPEPrefix(header, support, heredoc)
-	scriptBytes := makeAPEShellScript(payloads, loaders, support, heredoc, machoOffset, machoSize)
+	scriptOffset := writeAPEPrefix(header, support, heredoc, debugMagic)
+	scriptBytes := makeAPEShellScript(payloads, loaders, support, heredoc, customShell, machoOffset, machoSize)
 	if len(scriptBytes) > HeaderSize-scriptOffset {
 		return nil, fmt.Errorf("APE shell script too large: %d bytes", len(scriptBytes))
 	}
@@ -765,10 +812,11 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	return header, nil
 }
 
-func makeAPEShellScript(payloads []payload, loaders DarwinLoaders, support SupportVector, heredoc string, machoOffset, machoSize int) []byte {
+func makeAPEShellScript(payloads []payload, loaders DarwinLoaders, support SupportVector, heredoc, customShell string, machoOffset, machoSize int) []byte {
 	var script bytes.Buffer
 	writeShellMarker(&script, heredoc)
-	writeDiscoveryPrintfELFHeaders(&script, payloads)
+	writeCustomShell(&script, customShell)
+	writePrintfELFHeaderVariables(&script, payloads)
 	writeShellPreamble(&script, loaders)
 	if support&SupportUnix != 0 {
 		writeUnixPayloadDispatch(&script, payloads, "Linux*")
@@ -791,21 +839,40 @@ func writeShellMarker(script *bytes.Buffer, heredoc string) {
 	script.WriteString("#'\"\n\n")
 }
 
-func writeDiscoveryPrintfELFHeaders(script *bytes.Buffer, payloads []payload) {
+func writeCustomShell(script *bytes.Buffer, customShell string) {
+	if customShell == "" {
+		return
+	}
+	script.WriteString("# custom shell code\n")
+	script.WriteString(customShell)
+	if customShell[len(customShell)-1] != '\n' {
+		script.WriteByte('\n')
+	}
+}
+
+func writePrintfELFHeaderVariables(script *bytes.Buffer, payloads []payload) {
 	for _, p := range payloads {
-		writePrintfELFHeader(script, p, "", " >/dev/null 2>&1")
+		fmt.Fprintf(script, "e_%s='", archName(p.Arch))
+		writePrintfELFHeaderOctal(script, p)
+		script.WriteString("'\n")
+		script.WriteString("printf '")
+		writePrintfELFHeaderOctal(script, p)
+		script.WriteString("' >/dev/null 2>&1\n")
 	}
 }
 
 func writeShellPreamble(script *bytes.Buffer, loaders DarwinLoaders) {
-	script.WriteString("o=$(command -v \"$0\")\n")
-	script.WriteString("[ -n \"$o\" ] || o=\"$0\"\n")
-	script.WriteString("case \"$o\" in /*) ;; *) o=\"$(cd \"$(dirname \"$o\")\" 2>/dev/null && echo \"$(pwd)/$(basename \"$o\")\")\" || o=\"./$o\" ;; esac\n")
+	script.WriteString("o=${0:-$PWD/a.out}\n")
+	script.WriteString("case \"$o\" in */*) ;; *) q=$(command -v \"$o\" 2>/dev/null) && o=$q ;; esac\n")
+	script.WriteString("case \"$o\" in /*) ;; *) d=${o%/*}; b=${o##*/}; [ \"$d\" = \"$o\" ] && d=.; q=$(cd \"$d\" 2>/dev/null && pwd -P) && o=$q/$b ;; esac\n")
 	if hasDarwinLoader(loaders) {
 		script.WriteString("[ x\"$1\" != x--assimilate ] && type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\"\n")
 	}
 	script.WriteString("m=$(uname -m 2>/dev/null) || m=x86_64\n")
 	script.WriteString("k=$(uname -s 2>/dev/null) || k=unknown\n")
+	if hasDarwinLoader(loaders) {
+		script.WriteString("t=\"${TMPDIR:-${HOME:-.}}/.ape-" + apeCacheVersion + "\"\n")
+	}
 }
 
 func writeUnixPayloadDispatch(script *bytes.Buffer, payloads []payload, pattern string) {
@@ -878,7 +945,7 @@ func writeDarwinAMD64(script *bytes.Buffer, loader []byte, machoOffset, machoSiz
 
 func writeDarwinARM64(script *bytes.Buffer, loader []byte) {
 	if len(loader) > 0 {
-		writeDarwinLoader(script, "arm64", loader, "LOADER_ARM64_OFFSET", false)
+		writeDarwinLoader(script, "arm64", loader, "LOADER_ARM64_OFFSET", true)
 		return
 	}
 	script.WriteString("    echo 'APE: Install APE loader: https://justine.lol/ape.html' >&2\n")
@@ -886,7 +953,7 @@ func writeDarwinARM64(script *bytes.Buffer, loader []byte) {
 }
 
 func writeDarwinLoader(script *bytes.Buffer, archName string, loader []byte, placeholder string, assimilate bool) {
-	fmt.Fprintf(script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName(archName, loader))
+	fmt.Fprintf(script, "    t=\"$t%s\"\n", loaderCacheSuffix(archName, loader))
 	script.WriteString("    mkdir -p \"${t%/*}\" || exit\n")
 	if assimilate {
 		script.WriteString("    if [ x\"$1\" = x--assimilate ]; then\n")
@@ -909,19 +976,14 @@ func writeShellFailure(script *bytes.Buffer) {
 }
 
 func writeAssimilationPrintfELFHeader(script *bytes.Buffer, p payload) {
-	writePrintfELFHeader(script, p, "      ", " >&7")
+	fmt.Fprintf(script, "      printf \"$e_%s\" >&7\n", archName(p.Arch))
 }
 
-func writePrintfELFHeader(script *bytes.Buffer, p payload, indent, redir string) {
+func writePrintfELFHeaderOctal(script *bytes.Buffer, p payload) {
 	embeddedElf := makeEmbeddedElfHeader(p.ELF, p.Offset, pageSizeForArch(p.Arch), p.Arch)
-	script.WriteString(indent)
-	script.WriteString("printf '")
 	for _, b := range embeddedElf {
 		fmt.Fprintf(script, "\\%03o", b)
 	}
-	script.WriteString("'")
-	script.WriteString(redir)
-	script.WriteByte('\n')
 }
 
 func writeMachineIf(script *bytes.Buffer, arch sys.ArchFamily, indent string) {
@@ -936,8 +998,15 @@ func loaderCacheName(prefix string, data []byte) string {
 	if len(data) == 0 {
 		return ".ape-go"
 	}
+	return ".ape-" + apeCacheVersion + loaderCacheSuffix(prefix, data)
+}
+
+func loaderCacheSuffix(prefix string, data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
 	sum := sha256.Sum256(data)
-	return fmt.Sprintf(".ape-%s-%s-%x", apeCacheVersion, prefix, sum[:8])
+	return fmt.Sprintf("-%s-%x", prefix, sum[:8])
 }
 
 func pageSizeForArch(arch sys.ArchFamily) uint64 {
@@ -947,11 +1016,17 @@ func pageSizeForArch(arch sys.ArchFamily) uint64 {
 	return pageSize4K
 }
 
-func apeHeredoc(payloads []payload, loaders DarwinLoaders, support SupportVector) string {
+func apeHeredoc(payloads []payload, loaders DarwinLoaders, support SupportVector, debugMagic bool, customShell string) string {
 	h := sha256.New()
 	var buf [16]byte
 	binary.LittleEndian.PutUint32(buf[:4], uint32(support))
 	h.Write(buf[:4])
+	if debugMagic {
+		h.Write([]byte{1})
+	} else {
+		h.Write([]byte{0})
+	}
+	h.Write([]byte(customShell))
 	for _, p := range payloads {
 		binary.LittleEndian.PutUint16(buf[:2], archMachine(p.Arch))
 		h.Write(buf[:2])
@@ -974,7 +1049,19 @@ func apeHeredoc(payloads []payload, loaders DarwinLoaders, support SupportVector
 	return string(name)
 }
 
-func writeAPEPrefix(header []byte, support SupportVector, heredoc string) int {
+func writeAPEPrefix(header []byte, support SupportVector, heredoc string, debugMagic bool) int {
+	if debugMagic {
+		copy(header, []byte("APEDBG='\n\n"))
+		if support&(SupportWindows|SupportXNU) != 0 {
+			finishGeneratingDosHeader(header, len("APEDBG='\n\n"), heredoc, dosPEHeaderOffset)
+			for i := dosELfanewOffset + 4; i < dosPEHeaderOffset; i++ {
+				header[i] = ' '
+			}
+			return apeWindowsScriptOffset
+		}
+		copy(header[len("APEDBG='\n\n"):], []byte("'\n: <<'"+heredoc+"'\n"))
+		return apeUnixScriptOffset
+	}
 	if support&SupportWindows != 0 {
 		copy(header, []byte("MZqFpD='\n\n"))
 		finishGeneratingDosHeader(header, len("MZqFpD='\n\n"), heredoc, dosPEHeaderOffset)

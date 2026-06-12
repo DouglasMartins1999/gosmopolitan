@@ -29,6 +29,13 @@ the boundary between completed infrastructure and remaining compatibility work.
   and the prologue creates the cache parent directory before extraction.
 - Discovery `printf` ELF headers and assimilation `printf ... >&7` headers are
   emitted separately and covered for fat binaries.
+- `APEDBG='`, custom shell prologue injection, and `go tool cosmoape`
+  `inspect`/`dump-prologue` are implemented for APE debugging workflows.
+- Assimilation `printf` paths now reuse per-architecture shell variables so the
+  parser-visible literal `printf '...'` headers remain one-per-payload.
+- The shell path fallback and machine dispatch are closer to `apelink.c`, using
+  one resolved `$m`/`$k` pair and a versioned `.ape-gosmo1` loader cache base
+  with arch/hash suffixes.
 - The synthetic Mach-O patch area is allocated after the generated shell script
   while preserving the first 4 KiB text-only Unix safety region, avoiding hidden
   overlap between a growing prologue and binary header bytes.
@@ -73,6 +80,9 @@ the boundary between completed infrastructure and remaining compatibility work.
 - `go tool cosmoape` does not yet expose a complete `--assimilate` mode.
 - Fat real-world `amd64+arm64` outputs still need validation on Apple Silicon
   and Darwin Intel.
+- Darwin arm64 `--assimilate` is emitted when an arm64 loader is embedded, but
+  native validation is blocked by the current `GOOS=cosmo GOARCH=arm64` linker
+  failure on `R_ADDRARM64` relocations to SRODATA symbols.
 - Linux, BSD, and Windows validation remains future work. Windows can start
   with static PE parser validation until a native host is available.
 

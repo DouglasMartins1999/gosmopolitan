@@ -31,7 +31,8 @@ func TestBuildSingleAPEHeaderInvariants(t *testing.T) {
 		t.Fatalf("missing printf ELF header in first 8192 bytes")
 	}
 	for _, want := range [][]byte{
-		[]byte(".ape-gosmo1-x86_64-"),
+		[]byte(".ape-gosmo1"),
+		[]byte("-x86_64-"),
 		[]byte("Darwin*)"),
 		[]byte("#'\"\n"),
 	} {
@@ -93,8 +94,8 @@ func TestShellScriptMarkerIsAssimilateCompatible(t *testing.T) {
 	if marker < 0 {
 		t.Fatalf("shell script marker is not followed by blank line")
 	}
-	if !bytes.HasPrefix(ape[off:], []byte("printf '")) {
-		t.Fatalf("shell script does not start at printf after marker: %q", ape[off:off+16])
+	if bytes.Index(ape[off:8192], []byte("printf '")) < 0 {
+		t.Fatalf("shell script does not contain a printf ELF header after marker")
 	}
 }
 
@@ -196,7 +197,7 @@ func TestAPEShellPreambleFollowsCosmopolitanOrdering(t *testing.T) {
 	script := apeShellScript(t, ape)
 	wantOrder := [][]byte{
 		[]byte("printf '"),
-		[]byte("o=$(command -v \"$0\")"),
+		[]byte("o=${0:-$PWD/a.out}"),
 		[]byte("type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\""),
 		[]byte("m=$(uname -m 2>/dev/null) || m=x86_64"),
 		[]byte("k=$(uname -s 2>/dev/null) || k=unknown"),
@@ -257,7 +258,7 @@ func TestAPEShellHasExplicitAssimilateGuards(t *testing.T) {
 		[]byte("[ x\"$1\" != x--assimilate ] && type ape >/dev/null 2>&1"),
 		[]byte("if [ x\"$1\" = x--assimilate ]; then\n      exec 7<> \"$o\" || exit 121"),
 		[]byte("printf '"),
-		[]byte("' >&7\n"),
+		[]byte("printf \"$e_amd64\" >&7\n"),
 		[]byte("if [ x\"$1\" = x--assimilate ]; then\n      dd if=\"$o\" bs=1 skip="),
 		[]byte("conv=notrunc 2>/dev/null || exit"),
 	} {
@@ -279,7 +280,8 @@ func TestAPEShellLoaderCacheIsVersionedAndSafe(t *testing.T) {
 	}
 	script := apeShellScript(t, ape)
 	for _, want := range [][]byte{
-		[]byte(".ape-gosmo1-x86_64-"),
+		[]byte("t=\"${TMPDIR:-${HOME:-.}}/.ape-gosmo1\""),
+		[]byte("t=\"$t-x86_64-"),
 		[]byte("mkdir -p \"${t%/*}\" || exit"),
 		[]byte("[ -x \"$t\" ] && exec \"$t\" \"$o\" \"$@\""),
 		[]byte("gzip -dc >\"$t.$$\" || exit"),
@@ -307,12 +309,88 @@ func TestAPEPrintfHeadersTrackDiscoveryAndAssimilation(t *testing.T) {
 	if got := bytes.Count(script, []byte("' >/dev/null 2>&1\n")); got != 2 {
 		t.Fatalf("discovery printf headers = %d, want 2", got)
 	}
-	if got := bytes.Count(script, []byte("' >&7\n")); got != 4 {
-		t.Fatalf("assimilation printf headers = %d, want 4", got)
+	if got := bytes.Count(script, []byte("printf '")); got != 2 {
+		t.Fatalf("literal printf ELF headers = %d, want 2", got)
+	}
+	if got := bytes.Count(script, []byte("\" >&7\n")); got != 4 {
+		t.Fatalf("assimilation variable printf headers = %d, want 4", got)
 	}
 	headers := FindPrintfELFHeaders(ape)
-	if len(headers) != 6 {
-		t.Fatalf("printf ELF headers = %d, want 6", len(headers))
+	if len(headers) != 2 {
+		t.Fatalf("printf ELF headers = %d, want 2", len(headers))
+	}
+}
+
+func TestAPEDBGMagicAndCustomShell(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs:      []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		DebugMagic:  true,
+		CustomShell: "GOSMO_CUSTOM=1\nexport GOSMO_CUSTOM",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(ape, []byte("APEDBG='\n")) {
+		t.Fatalf("bad debug magic: %q", ape[:8])
+	}
+	script := apeShellScript(t, ape)
+	custom := []byte("# custom shell code\nGOSMO_CUSTOM=1\nexport GOSMO_CUSTOM\n")
+	if !bytes.Contains(script, custom) {
+		t.Fatalf("script missing custom shell block")
+	}
+	if bytes.Index(script, custom) > bytes.Index(script, []byte("o=${0:-$PWD/a.out}")) {
+		t.Fatalf("custom shell block should run before path discovery")
+	}
+}
+
+func TestInspectAndDumpPrologue(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs:      []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		CustomShell: "GOSMO_CUSTOM=1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := Inspect(ape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ShellOffset == 0 || len(info.PrintfELFHeaders) != 1 || !info.HasCustomShell {
+		t.Fatalf("bad inspect info: %#v", info)
+	}
+	prologue, err := DumpPrologue(ape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(prologue, []byte("GOSMO_CUSTOM=1")) ||
+		!bytes.Contains(prologue, []byte("printf '")) {
+		t.Fatalf("dumped prologue missing expected content")
+	}
+}
+
+func TestDarwinARM64AssimilateUsesEmbeddedLoader(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: minimalELF(t, elfMachineARM64), Arch: sys.ARM64}},
+		Loaders: DarwinLoaders{
+			ARM64: []byte("arm64-loader-gz"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := apeShellScript(t, ape)
+	for _, want := range [][]byte{
+		[]byte("if [ x\"$1\" = x--assimilate ]; then\n      dd if=\"$o\" bs=1 skip="),
+		[]byte("dd if=\"$t.$$\" of=\"$o\" bs=1 conv=notrunc"),
+		[]byte("t=\"${TMPDIR:-${HOME:-.}}/.ape-gosmo1\""),
+		[]byte("t=\"$t-arm64-"),
+	} {
+		if !bytes.Contains(script, want) {
+			t.Fatalf("script missing Darwin arm64 assimilate fragment %q", want)
+		}
+	}
+	if bytes.Contains(script, []byte("LOADER_ARM64_OFFSET")) {
+		t.Fatalf("arm64 loader offset placeholder was not patched")
 	}
 }
 
