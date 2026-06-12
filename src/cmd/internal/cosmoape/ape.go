@@ -468,12 +468,19 @@ func FindShellScriptOffset(image []byte) (int, bool) {
 		limit = 4096
 	}
 	if i := bytes.Index(image[:limit], []byte("'\n#'\"\n")); i >= 0 {
-		return i + len("'\n#'\"\n"), true
+		return skipShellBlankLines(image, i+len("'\n#'\"\n")), true
 	}
 	if i := bytes.Index(image[:limit], []byte("#'\"\n")); i >= 0 {
-		return i + len("#'\"\n"), true
+		return skipShellBlankLines(image, i+len("#'\"\n")), true
 	}
 	return 0, false
+}
+
+func skipShellBlankLines(image []byte, off int) int {
+	for off < len(image) && image[off] == '\n' {
+		off++
+	}
+	return off
 }
 
 // EmitDynRela scans non-executable PT_LOAD segments for absolute pointers and
@@ -631,6 +638,7 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 		return nil, err
 	}
 	header := make([]byte, HeaderSize)
+	heredoc := apeHeredoc(payloads, loaders, support)
 	loaderCacheName := func(prefix string, data []byte) string {
 		if len(data) == 0 {
 			return ".ape-go"
@@ -648,32 +656,14 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 		machoSize = len(machoHeader)
 	}
 
-	scriptOffset := 0x400
-	if support&SupportWindows != 0 {
-		copy(header[0:8], []byte("MZqFpD='"))
-		header[8] = '\n'
-		closeQuote := []byte("' <<'__APE__'\n")
-		closeQuoteOffset := 0x3C - len(closeQuote)
-		for i := 9; i < closeQuoteOffset; i++ {
-			header[i] = ' '
-		}
-		copy(header[closeQuoteOffset:], closeQuote)
-		binary.LittleEndian.PutUint32(header[0x3C:], 0x80)
-		for i := 0x40; i < 0x80; i++ {
-			header[i] = ' '
-		}
-	} else {
-		copy(header[0:8], []byte("jartsr='"))
-		header[8] = '\n'
-		copy(header[9:], []byte("'\n: <<'__APE__'\n"))
-		scriptOffset = 0x80
-	}
+	scriptOffset := writeAPEPrefix(header, support, heredoc)
 
 	var script bytes.Buffer
-	script.WriteString("__APE__\n")
+	script.WriteString(heredoc)
+	script.WriteByte('\n')
 	// Historical APE tools, including Cosmopolitan assimilate, scan for this
 	// marker to find where the shell script starts after the DOS/MZ prologue.
-	script.WriteString("#'\"\n")
+	script.WriteString("#'\"\n\n")
 	for _, p := range payloads {
 		pageSize := uint64(pageSize4K)
 		if p.Arch == sys.ARM64 {
@@ -867,6 +857,54 @@ exit 1
 		}
 	}
 	return header, nil
+}
+
+func apeHeredoc(payloads []payload, loaders DarwinLoaders, support SupportVector) string {
+	h := sha256.New()
+	var buf [16]byte
+	binary.LittleEndian.PutUint32(buf[:4], uint32(support))
+	h.Write(buf[:4])
+	for _, p := range payloads {
+		binary.LittleEndian.PutUint16(buf[:2], archMachine(p.Arch))
+		h.Write(buf[:2])
+		binary.LittleEndian.PutUint64(buf[:8], p.Offset)
+		h.Write(buf[:8])
+		binary.LittleEndian.PutUint64(buf[:8], p.Size)
+		h.Write(buf[:8])
+		h.Write(p.ELF)
+	}
+	h.Write(loaders.AMD64)
+	h.Write(loaders.ARM64)
+	sum := h.Sum(nil)
+	const digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+	x := binary.LittleEndian.Uint64(sum[:8])
+	name := []byte("justine000000")
+	for i := len(name) - 1; i >= len("justine"); i-- {
+		name[i] = digits[x%36]
+		x /= 36
+	}
+	return string(name)
+}
+
+func writeAPEPrefix(header []byte, support SupportVector, heredoc string) int {
+	if support&SupportWindows != 0 {
+		copy(header[0:9], []byte("MZqFpD='\n"))
+		closeQuote := []byte("' <<'" + heredoc + "'\n")
+		closeQuoteOffset := 0x3C - len(closeQuote)
+		for i := 9; i < closeQuoteOffset; i++ {
+			header[i] = ' '
+		}
+		copy(header[closeQuoteOffset:], closeQuote)
+		binary.LittleEndian.PutUint32(header[0x3C:], 0x80)
+		for i := 0x40; i < 0x80; i++ {
+			header[i] = ' '
+		}
+		return 0x400
+	}
+	copy(header[0:8], []byte("jartsr='"))
+	header[8] = '\n'
+	copy(header[9:], []byte("'\n: <<'"+heredoc+"'\n"))
+	return 0x80
 }
 
 func makeEmbeddedElfHeader(origElf []byte, elfOffset uint64, pageSize uint64, arch sys.ArchFamily) []byte {

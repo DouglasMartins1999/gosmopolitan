@@ -90,8 +90,63 @@ func TestShellScriptMarkerIsAssimilateCompatible(t *testing.T) {
 	if off >= 4096 {
 		t.Fatalf("shell script marker offset = %d, want first 4096 bytes", off)
 	}
+	marker := bytes.Index(ape[:4096], []byte("#'\"\n\n"))
+	if marker < 0 {
+		t.Fatalf("shell script marker is not followed by blank line")
+	}
 	if !bytes.HasPrefix(ape[off:], []byte("printf '")) {
 		t.Fatalf("shell script does not start at printf after marker: %q", ape[off:off+16])
+	}
+}
+
+func TestAPEHeredocIsDeterministicAndContentNamed(t *testing.T) {
+	cfg := BuildConfig{
+		Inputs: []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Loaders: DarwinLoaders{
+			AMD64: []byte("amd64-loader-gz"),
+			ARM64: []byte("arm64-loader-gz"),
+		},
+	}
+	a, err := Build(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Build(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(a[:HeaderSize], b[:HeaderSize]) {
+		t.Fatalf("APE header is not deterministic")
+	}
+	start := bytes.Index(a[:0x80], []byte("justine"))
+	if start < 0 {
+		t.Fatalf("missing deterministic justine heredoc in DOS prefix")
+	}
+	name := a[start : start+13]
+	if bytes.Count(a[:HeaderSize], name) < 2 {
+		t.Fatalf("heredoc name %q not repeated in prefix and body", name)
+	}
+
+	cfg.Loaders.AMD64 = []byte("different-loader-gz")
+	c, err := Build(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(c[:0x80], name) {
+		t.Fatalf("heredoc name did not change after content changed")
+	}
+}
+
+func TestUnixOnlyAPEUsesDeterministicHeredoc(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs:  []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Support: SupportUnix | SupportXNU,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(ape[:0x80], []byte(": <<'justine")) {
+		t.Fatalf("Unix-only prologue missing deterministic heredoc: %q", ape[:0x80])
 	}
 }
 
