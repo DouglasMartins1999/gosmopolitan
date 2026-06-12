@@ -56,6 +56,12 @@ the boundary between completed infrastructure and remaining compatibility work.
   the linked PE header, applies Cosmopolitan-style RVA/raw-offset skew for
   headers, sections, and import tables, and rejects explicit `kPe` output when
   `ape_pe` is missing instead of fabricating Windows compatibility.
+- Final payload layout now follows the core of Cosmopolitan's `ThirdPass`:
+  payloads are copied from the `PT_LOAD` file image range (`minload..maxload`),
+  placed with ELF page congruence, skewed through offset relocations, aligned
+  to 64 KiB when a real PE image is present, and reflected consistently in
+  printf ELF headers, PE `e_lfanew`/RVA fixups, and embedded Darwin amd64
+  Mach-O segment file offsets.
 
 ## APE Prologue Gaps
 
@@ -84,13 +90,18 @@ the boundary between completed infrastructure and remaining compatibility work.
   from their effective support vector rather than claiming fake compatibility.
 - Native `kMacho` output is still not enabled as a standalone strategy; current
   work covers the embedded Darwin amd64 morph header used by APE assimilation.
-- Full `ThirdPass` behavior is still pending: minload/maxload planning, ELF
-  congruence, PE 64 KiB image-base constraints, Mach-O restrictions, and offset
-  relocations.
+- `ThirdPass`-style load-image copying, ELF congruence, PE 64 KiB skew
+  alignment, Mach-O file-offset skewing, and payload offset relocations are
+  implemented in `cmd/internal/cosmoape`. Remaining work in this area is mostly
+  platform validation and preserving non-load assets that intentionally live
+  outside `PT_LOAD`.
 
 ## Assets And Tooling Gaps
 
 - ZIP and `.symtab` assets are not yet preserved through final layout.
+- Because final layout now copies only `PT_LOAD` bytes, asset preservation needs
+  an explicit model for ZIP central-directory offsets and optional debug symbol
+  payloads instead of relying on accidental tail copying.
 - `go tool cosmoape` does not yet expose a complete `--assimilate` mode.
 - Fat real-world `amd64+arm64` outputs still need validation on Apple Silicon
   and Darwin Intel.

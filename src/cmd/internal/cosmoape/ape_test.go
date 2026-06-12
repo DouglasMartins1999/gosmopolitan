@@ -192,7 +192,7 @@ func TestAPEWindowsDosHeaderUsesRealApePE(t *testing.T) {
 			t.Fatalf("DOS word at %#x = %#x, want %#x", off, got, want)
 		}
 	}
-	wantPE := uint32(HeaderSize + testPEOffset)
+	wantPE := expectedTestPELfanew(t)
 	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != wantPE {
 		t.Fatalf("e_lfanew = %#x, want real ape_pe at %#x", got, wantPE)
 	}
@@ -234,8 +234,8 @@ func TestWindowsMZKeepsExpectedEarlyNULs(t *testing.T) {
 	if !bytes.Contains(ape[:dosPEHeaderOffset+4], []byte{0}) {
 		t.Fatalf("MZ/PE prologue unexpectedly lacks early NUL bytes")
 	}
-	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != HeaderSize+testPEOffset {
-		t.Fatalf("e_lfanew = %#x, want %#x", got, HeaderSize+testPEOffset)
+	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != expectedTestPELfanew(t) {
+		t.Fatalf("e_lfanew = %#x, want %#x", got, expectedTestPELfanew(t))
 	}
 }
 
@@ -618,8 +618,8 @@ func TestPEStrategyUsesRealApePE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != HeaderSize+testPEOffset {
-		t.Fatalf("e_lfanew = %#x, want %#x", got, HeaderSize+testPEOffset)
+	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != expectedTestPELfanew(t) {
+		t.Fatalf("e_lfanew = %#x, want %#x", got, expectedTestPELfanew(t))
 	}
 }
 
@@ -639,7 +639,7 @@ func TestMachoStrategyIsExplicitlyUnsupported(t *testing.T) {
 func TestMachoHeaderMatchesGenerateMachoShape(t *testing.T) {
 	elf := minimalELFWithMachoShape(t)
 	payloadOffset := uint64(HeaderSize)
-	macho := makeMachoHeader(elf, payloadOffset, 0x400000)
+	macho := makeMachoHeader(elf, payloadOffset, 0, 0x400000)
 	info := parseMachoInfo(t, macho)
 	if info.magic != machoMagic64 {
 		t.Fatalf("macho magic = %#x, want %#x", info.magic, machoMagic64)
@@ -671,15 +671,28 @@ func TestMachoHeaderMatchesGenerateMachoShape(t *testing.T) {
 	if info.uuid == ([16]byte{}) {
 		t.Fatalf("macho UUID was not populated")
 	}
-	macho2 := makeMachoHeader(elf, payloadOffset, 0x400000)
+	macho2 := makeMachoHeader(elf, payloadOffset, 0, 0x400000)
 	if !bytes.Equal(macho, macho2) {
 		t.Fatalf("macho header is not deterministic")
 	}
 }
 
+func TestMachoHeaderUsesThirdPassFileSkew(t *testing.T) {
+	elf := minimalELFWithNonZeroLoad(t)
+	p := mustPlanSinglePayload(t, elf, sys.AMD64)
+	macho := makeMachoHeader(elf, p.Offset, p.MinLoad, 0x401000)
+	info := parseMachoInfo(t, macho)
+	if len(info.segments) != 2 {
+		t.Fatalf("segments = %#v, want PAGEZERO + 1 PT_LOAD segment", info.segments)
+	}
+	if got, want := info.segments[1].fileoff, p.Offset; got != want {
+		t.Fatalf("macho PT_LOAD fileoff = %#x, want relocated payload offset %#x", got, want)
+	}
+}
+
 func TestMachoHeaderFallsBackToELFEntry(t *testing.T) {
 	elf := minimalELF(t, elfMachineAMD64)
-	macho := makeMachoHeader(elf, HeaderSize, 0x400000)
+	macho := makeMachoHeader(elf, HeaderSize, 0, 0x400000)
 	info := parseMachoInfo(t, macho)
 	if info.rip != 0x400000 {
 		t.Fatalf("macho entry rip = %#x, want ELF entry fallback", info.rip)
@@ -742,11 +755,16 @@ func TestFatAPEUnixExtractionUsesExactPayloadRanges(t *testing.T) {
 		t.Fatalf("fat APE must not extract payloads with tail-to-EOF")
 	}
 	spans := ParseDDSpans(ape[:HeaderSize])
-	amd64Offset := uint64(HeaderSize)
-	arm64Offset := alignELFOffset(amd64Offset+uint64(len(amd64ELF)), sys.ARM64)
+	layout, err := planLayout([]Input{
+		{ELF: amd64ELF, Arch: sys.AMD64},
+		{ELF: arm64ELF, Arch: sys.ARM64},
+	}, HeaderSize)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := map[uint64]uint64{
-		amd64Offset: uint64(len(amd64ELF)),
-		arm64Offset: uint64(len(arm64ELF)),
+		layout.Payloads[0].Offset: layout.Payloads[0].Size,
+		layout.Payloads[1].Offset: layout.Payloads[1].Size,
 	}
 	for _, span := range spans {
 		if size, ok := want[span.Offset]; ok && span.Size == size {
@@ -903,6 +921,70 @@ func TestPlanLayoutAlignsEachPayloadForArchitecture(t *testing.T) {
 	}
 }
 
+func TestThirdPassLayoutCopiesLoadImageAndRelocatesOffsets(t *testing.T) {
+	elf := minimalELFWithNonZeroLoad(t)
+	layout, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := layout.Payloads[0]
+	if p.MinLoad != 0x1000 || p.MaxLoad != 0x3000 {
+		t.Fatalf("load range = %#x..%#x, want 0x1000..0x3000", p.MinLoad, p.MaxLoad)
+	}
+	if p.Size != 0x2000 || len(p.Image) != 0x2000 {
+		t.Fatalf("payload image size = %d/%d, want 0x2000", p.Size, len(p.Image))
+	}
+	if p.Offset&(pageSize4K-1) != p.MinLoad&(pageSize4K-1) {
+		t.Fatalf("ELF congruence broken: offset=%#x minload=%#x", p.Offset, p.MinLoad)
+	}
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: elf, Arch: sys.AMD64}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(ape, []byte("BEFORE_LOAD")) {
+		t.Fatalf("non-load prefix was copied into final payload")
+	}
+	if !bytes.Contains(ape[p.Offset:p.Offset+p.Size], []byte("LOAD_IMAGE")) {
+		t.Fatalf("load image bytes were not copied")
+	}
+	phoffInImage := uint64(0x1040) - p.MinLoad
+	if got := binary.LittleEndian.Uint64(ape[p.Offset+phoffInImage+8:]); got != p.Offset {
+		t.Fatalf("PT_LOAD p_offset = %#x, want final offset %#x", got, p.Offset)
+	}
+	headers := FindPrintfELFHeaders(ape)
+	if len(headers) == 0 {
+		t.Fatalf("missing printf ELF header")
+	}
+	if got, want := headers[0].Phoff, p.Offset+0x1040-p.MinLoad; got != want {
+		t.Fatalf("printf e_phoff = %#x, want %#x", got, want)
+	}
+}
+
+func TestThirdPassPEPayloadUses64KAlignment(t *testing.T) {
+	layout, err := planLayout([]Input{{ELF: minimalELFWithPE(t), Arch: sys.AMD64}}, HeaderSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (layout.Payloads[0].Offset - layout.Payloads[0].MinLoad) & 0xffff; got != 0 {
+		t.Fatalf("PE file skew alignment = %#x, want 64 KiB aligned", got)
+	}
+}
+
+func TestThirdPassRejectsProgramHeadersOutsideLoadImage(t *testing.T) {
+	elf := minimalELFWithNonZeroLoad(t)
+	copy(elf[0x200:], elf[0x1040:0x1040+56])
+	binary.LittleEndian.PutUint64(elf[32:], 0x200)
+	_, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize)
+	if err == nil {
+		t.Fatalf("planLayout unexpectedly accepted PHDR outside PT_LOAD image")
+	}
+	if !bytes.Contains([]byte(err.Error()), []byte("program header table is outside PT_LOAD")) {
+		t.Fatalf("error = %v, want PHDR range error", err)
+	}
+}
+
 func minimalELF(t *testing.T, machine uint16) []byte {
 	t.Helper()
 	const phoff = 64
@@ -927,6 +1009,26 @@ func minimalELF(t *testing.T, machine uint16) []byte {
 	binary.LittleEndian.PutUint64(elf[phoff+32:], 4096)
 	binary.LittleEndian.PutUint64(elf[phoff+40:], 4096)
 	binary.LittleEndian.PutUint64(elf[phoff+48:], 4096)
+	return elf
+}
+
+func minimalELFWithNonZeroLoad(t *testing.T) []byte {
+	t.Helper()
+	elf := make([]byte, 0x4000)
+	copy(elf, minimalELF(t, elfMachineAMD64))
+	copy(elf[0x200:], []byte("BEFORE_LOAD"))
+	copy(elf[0x1800:], []byte("LOAD_IMAGE"))
+	const phoff = 0x1040
+	binary.LittleEndian.PutUint64(elf[32:], phoff)
+	binary.LittleEndian.PutUint16(elf[56:], 1)
+	copy(elf[phoff:], make([]byte, 56))
+	binary.LittleEndian.PutUint32(elf[phoff:], 1)   // PT_LOAD
+	binary.LittleEndian.PutUint32(elf[phoff+4:], 5) // PF_R|PF_X
+	binary.LittleEndian.PutUint64(elf[phoff+8:], 0x1000)
+	binary.LittleEndian.PutUint64(elf[phoff+16:], 0x401000)
+	binary.LittleEndian.PutUint64(elf[phoff+32:], 0x2000)
+	binary.LittleEndian.PutUint64(elf[phoff+40:], 0x2000)
+	binary.LittleEndian.PutUint64(elf[phoff+48:], 0x1000)
 	return elf
 }
 
@@ -973,6 +1075,8 @@ func minimalELFWithPE(t *testing.T) []byte {
 	binary.LittleEndian.PutUint64(elf[40:], shoff)
 	binary.LittleEndian.PutUint16(elf[58:], 64)
 	binary.LittleEndian.PutUint16(elf[60:], 4)
+	binary.LittleEndian.PutUint64(elf[64+32:], 0x3000)
+	binary.LittleEndian.PutUint64(elf[64+40:], 0x3000)
 	return elf
 }
 
@@ -1006,6 +1110,24 @@ func writeTestPE(pe []byte) {
 	binary.LittleEndian.PutUint32(sect[16:], 0x1000)
 	binary.LittleEndian.PutUint32(sect[20:], 0x1000)
 	binary.LittleEndian.PutUint32(sect[36:], peSectionCNTCode|peSectionCNTInitialized|0x60000000)
+}
+
+func expectedTestPELfanew(t *testing.T) uint32 {
+	t.Helper()
+	p := mustPlanSinglePayload(t, minimalELFWithPE(t), sys.AMD64)
+	return uint32(p.Offset - p.MinLoad + testPEOffset)
+}
+
+func mustPlanSinglePayload(t *testing.T, elf []byte, arch sys.ArchFamily) payload {
+	t.Helper()
+	layout, err := planLayout([]Input{{ELF: elf, Arch: arch}}, HeaderSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(layout.Payloads) != 1 {
+		t.Fatalf("payloads = %d, want 1", len(layout.Payloads))
+	}
+	return layout.Payloads[0]
 }
 
 func minimalELFWithMachoShape(t *testing.T) []byte {

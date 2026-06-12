@@ -206,9 +206,9 @@ func Build(cfg BuildConfig) ([]byte, error) {
 	out := make([]byte, int(layout.Size))
 	copy(out, header)
 	for _, p := range payloads {
-		elfData := append([]byte(nil), p.ELF...)
-		patchPayloadOffsets(elfData, p.Offset)
-		copy(out[p.Offset:], elfData)
+		image := append([]byte(nil), p.Image...)
+		patchPayloadOffsetRelocs(image, p.OffsetRelocs, p.Offset-p.MinLoad)
+		copy(out[p.Offset:], image)
 	}
 	return out, nil
 }
@@ -278,14 +278,26 @@ func planLayout(inputs []Input, headerSize uint64) (layoutPlan, error) {
 		if input.Arch == sys.AMD64 {
 			elfData = EmitDynRela(elfData)
 		}
-		layout.Size = alignELFOffset(layout.Size, input.Arch)
+		p, err := analyzePayload(elfData, input.Arch)
+		if err != nil {
+			return layoutPlan{}, err
+		}
+		layout.Size = alignThirdPassOffset(layout.Size, p)
+		p.Offset = layout.Size
+		p.Size = uint64(len(p.Image))
 		layout.Payloads = append(layout.Payloads, payload{
-			ELF:    elfData,
-			Arch:   input.Arch,
-			Offset: layout.Size,
-			Size:   uint64(len(elfData)),
+			ELF:          p.ELF,
+			Image:        p.Image,
+			Arch:         p.Arch,
+			Offset:       p.Offset,
+			Size:         p.Size,
+			MinLoad:      p.MinLoad,
+			MaxLoad:      p.MaxLoad,
+			OffsetRelocs: p.OffsetRelocs,
+			NeedsPEAlign: p.NeedsPEAlign,
+			NeedsMacho:   p.NeedsMacho,
 		})
-		layout.Size += uint64(len(elfData))
+		layout.Size += p.Size
 	}
 	if err := validatePayloads(layout.Payloads); err != nil {
 		return layoutPlan{}, err
@@ -303,11 +315,131 @@ func validateELFInput(elfData []byte, arch sys.ArchFamily) error {
 	return nil
 }
 
+func analyzePayload(elfData []byte, arch sys.ArchFamily) (payload, error) {
+	p := payload{
+		ELF:        elfData,
+		Arch:       arch,
+		NeedsMacho: arch == sys.AMD64,
+	}
+	loads, err := elfLoadSegments(elfData)
+	if err != nil {
+		return payload{}, err
+	}
+	if len(loads) == 0 {
+		return payload{}, fmt.Errorf("%s input has no PT_LOAD segments", archName(arch))
+	}
+	p.MinLoad = loads[0].offset
+	p.MaxLoad = loads[0].offset + loads[0].filesz
+	for _, load := range loads {
+		if load.offset < p.MinLoad {
+			p.MinLoad = load.offset
+		}
+		if load.offset+load.filesz > p.MaxLoad {
+			p.MaxLoad = load.offset + load.filesz
+		}
+	}
+	if p.MaxLoad < p.MinLoad || p.MaxLoad > uint64(len(elfData)) {
+		return payload{}, fmt.Errorf("%s PT_LOAD file range overflows input", archName(arch))
+	}
+	if err := validateProgramHeaderImageRange(elfData, p.MinLoad, p.MaxLoad); err != nil {
+		return payload{}, err
+	}
+	p.Image = append([]byte(nil), elfData[p.MinLoad:p.MaxLoad]...)
+	offsetRelocs, err := elfOffsetRelocs(elfData, p.MinLoad, p.MaxLoad)
+	if err != nil {
+		return payload{}, err
+	}
+	p.OffsetRelocs = offsetRelocs
+	if arch == sys.AMD64 {
+		if _, ok, err := findPortableExecutable(&p); err != nil {
+			return payload{}, err
+		} else if ok {
+			p.NeedsPEAlign = true
+		}
+	}
+	return p, nil
+}
+
+func validateProgramHeaderImageRange(elfData []byte, minLoad, maxLoad uint64) error {
+	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
+	elfPhnum := uint64(binary.LittleEndian.Uint16(elfData[56:58]))
+	phentsize := uint64(binary.LittleEndian.Uint16(elfData[54:56]))
+	phsize := elfPhnum * phentsize
+	if phentsize != 0 && phsize/phentsize != elfPhnum {
+		return fmt.Errorf("ELF program header table size overflows")
+	}
+	if elfPhoff > elfPhoff+phsize {
+		return fmt.Errorf("ELF program header table overflows input")
+	}
+	if elfPhoff < minLoad || elfPhoff+phsize > maxLoad {
+		return fmt.Errorf("ELF program header table is outside PT_LOAD file image")
+	}
+	return nil
+}
+
+type elfLoadSegment struct {
+	offset uint64
+	filesz uint64
+}
+
+func elfLoadSegments(elfData []byte) ([]elfLoadSegment, error) {
+	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
+	elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
+	phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+	var loads []elfLoadSegment
+	for i := 0; i < int(elfPhnum); i++ {
+		phoff := int(elfPhoff) + i*phentsize
+		if phoff+56 > len(elfData) {
+			return nil, fmt.Errorf("ELF program header table overflows input")
+		}
+		if binary.LittleEndian.Uint32(elfData[phoff:phoff+4]) != 1 { // PT_LOAD
+			continue
+		}
+		pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
+		pFilesz := binary.LittleEndian.Uint64(elfData[phoff+32 : phoff+40])
+		loads = append(loads, elfLoadSegment{offset: pOffset, filesz: pFilesz})
+	}
+	return loads, nil
+}
+
+func elfOffsetRelocs(elfData []byte, minLoad, maxLoad uint64) ([]offsetReloc, error) {
+	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
+	elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
+	phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+	var relocs []offsetReloc
+	for i := 0; i < int(elfPhnum); i++ {
+		phoff := int(elfPhoff) + i*phentsize
+		if phoff+56 > len(elfData) {
+			return nil, fmt.Errorf("ELF program header table overflows input")
+		}
+		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
+		if pType != 1 && pType != 2 { // PT_LOAD or PT_DYNAMIC
+			continue
+		}
+		field := uint64(phoff + 8)
+		if field < minLoad || field+8 > maxLoad {
+			continue
+		}
+		relocs = append(relocs, offsetReloc{Off: field - minLoad})
+	}
+	return relocs, nil
+}
+
 type payload struct {
-	ELF    []byte
-	Arch   sys.ArchFamily
-	Offset uint64
-	Size   uint64
+	ELF          []byte
+	Image        []byte
+	Arch         sys.ArchFamily
+	Offset       uint64
+	Size         uint64
+	MinLoad      uint64
+	MaxLoad      uint64
+	OffsetRelocs []offsetReloc
+	NeedsPEAlign bool
+	NeedsMacho   bool
+}
+
+type offsetReloc struct {
+	Off uint64
 }
 
 type peImageSet struct {
@@ -339,24 +471,39 @@ func (b *shellBuilder) linef(format string, args ...any) {
 	b.WriteByte('\n')
 }
 
-func patchPayloadOffsets(elfData []byte, payloadOffset uint64) {
-	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
-	elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
-	phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
-	for i := 0; i < int(elfPhnum); i++ {
-		phoff := int(elfPhoff) + i*phentsize
-		pType := binary.LittleEndian.Uint32(elfData[phoff : phoff+4])
-		if pType != 1 && pType != 2 { // PT_LOAD or PT_DYNAMIC
+func patchPayloadOffsetRelocs(image []byte, relocs []offsetReloc, skew uint64) {
+	for _, reloc := range relocs {
+		if reloc.Off+8 > uint64(len(image)) {
 			continue
 		}
-		offField := phoff + 8
-		old := binary.LittleEndian.Uint64(elfData[offField : offField+8])
-		binary.LittleEndian.PutUint64(elfData[offField:offField+8], old+payloadOffset)
+		old := binary.LittleEndian.Uint64(image[reloc.Off : reloc.Off+8])
+		binary.LittleEndian.PutUint64(image[reloc.Off:reloc.Off+8], old+skew)
 	}
 }
 
 func align(x uint64, a uint64) uint64 {
 	return (x + a - 1) &^ (a - 1)
+}
+
+func alignThirdPassOffset(offset uint64, p payload) uint64 {
+	imageAlign := pageSizeForArch(p.Arch)
+	if p.NeedsPEAlign {
+		imageAlign = max(imageAlign, 65536)
+	}
+	if p.NeedsMacho {
+		imageAlign = max(imageAlign, pageSizeForArch(p.Arch))
+	}
+	for offset&(imageAlign-1) != p.MinLoad&(imageAlign-1) {
+		offset++
+	}
+	return offset
+}
+
+func max(a, b uint64) uint64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func alignELFOffset(offset uint64, arch sys.ArchFamily) uint64 {
@@ -436,12 +583,13 @@ func preparePortableExecutables(payloads []payload, support SupportVector, stric
 		if !ok {
 			continue
 		}
-		if err := fixupPortableExecutable(payloads[i].ELF, pe, payloads[i].Offset); err != nil {
+		if err := fixupPortableExecutable(payloads[i].ELF, pe, payloads[i].Offset-payloads[i].MinLoad); err != nil {
 			return peImageSet{}, support, err
 		}
+		payloads[i].Image = append(payloads[i].Image[:0], payloads[i].ELF[payloads[i].MinLoad:payloads[i].MaxLoad]...)
 		effectiveSupport |= SupportWindows
 		if peImages.eLfanew == 0 {
-			peImages.eLfanew = uint32(payloads[i].Offset) + uint32(pe.offset)
+			peImages.eLfanew = uint32(payloads[i].Offset-payloads[i].MinLoad) + uint32(pe.offset)
 		}
 	}
 	if effectiveSupport&SupportWindows == 0 {
@@ -629,19 +777,19 @@ func validatePortableExecutable(image []byte, off uint64, arch sys.ArchFamily) (
 	return info, nil
 }
 
-func fixupPortableExecutable(image []byte, pe portableExecutable, payloadOffset uint64) error {
-	if payloadOffset > uint64(^uint32(0)) {
-		return fmt.Errorf("PE payload offset %#x is too large for e_lfanew", payloadOffset)
+func fixupPortableExecutable(image []byte, pe portableExecutable, fileSkew uint64) error {
+	if fileSkew > uint64(^uint32(0)) {
+		return fmt.Errorf("PE payload offset %#x is too large for e_lfanew", fileSkew)
 	}
-	if payloadOffset%65536 != 0 {
-		return fmt.Errorf("PE payload offset %#x must be 64 KiB aligned", payloadOffset)
+	if fileSkew%65536 != 0 {
+		return fmt.Errorf("PE payload offset %#x must be 64 KiB aligned", fileSkew)
 	}
 	opt := image[pe.offset+24:]
 	imageBase := binary.LittleEndian.Uint64(opt[24:])
-	if imageBase < payloadOffset {
+	if imageBase < fileSkew {
 		return fmt.Errorf("skewing PE ImageBase VA underflowed")
 	}
-	binary.LittleEndian.PutUint64(opt[24:], imageBase-payloadOffset)
+	binary.LittleEndian.PutUint64(opt[24:], imageBase-fileSkew)
 	add32 := func(off uint64, v uint64, what string) error {
 		old := binary.LittleEndian.Uint32(image[off:])
 		if uint64(old)+v > uint64(^uint32(0)) {
@@ -650,24 +798,24 @@ func fixupPortableExecutable(image []byte, pe portableExecutable, payloadOffset 
 		binary.LittleEndian.PutUint32(image[off:], old+uint32(v))
 		return nil
 	}
-	if err := add32(pe.offset+24+16, payloadOffset, "AddressOfEntryPoint RVA"); err != nil {
+	if err := add32(pe.offset+24+16, fileSkew, "AddressOfEntryPoint RVA"); err != nil {
 		return err
 	}
-	if err := add32(pe.offset+24+56, payloadOffset, "SizeOfImage VSZ"); err != nil {
+	if err := add32(pe.offset+24+56, fileSkew, "SizeOfImage VSZ"); err != nil {
 		return err
 	}
-	if err := add32(pe.offset+24+60, payloadOffset, "SizeOfHeaders FSZ"); err != nil {
+	if err := add32(pe.offset+24+60, fileSkew, "SizeOfHeaders FSZ"); err != nil {
 		return err
 	}
-	if err := fixupPEImports(image, pe, payloadOffset); err != nil {
+	if err := fixupPEImports(image, pe, fileSkew); err != nil {
 		return err
 	}
 	for i := 0; i < int(pe.numberOfSections); i++ {
 		sect := pe.sectionsOffset + uint64(i)*40
-		if err := add32(sect+12, payloadOffset, "section VirtualAddress"); err != nil {
+		if err := add32(sect+12, fileSkew, "section VirtualAddress"); err != nil {
 			return err
 		}
-		if err := add32(sect+20, payloadOffset, "section PointerToRawData"); err != nil {
+		if err := add32(sect+20, fileSkew, "section PointerToRawData"); err != nil {
 			return err
 		}
 	}
@@ -1192,7 +1340,7 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	var machoOffset, machoSize int
 	if amd64Payload, ok := payloadForArch(payloads, sys.AMD64); ok {
 		elfEntry := binary.LittleEndian.Uint64(amd64Payload.ELF[24:32])
-		machoHeader = makeMachoHeader(amd64Payload.ELF, amd64Payload.Offset, elfEntry)
+		machoHeader = makeMachoHeader(amd64Payload.ELF, amd64Payload.Offset, amd64Payload.MinLoad, elfEntry)
 		machoSize = len(machoHeader)
 	}
 
@@ -1485,7 +1633,7 @@ func writeAssimilationPrintfELFHeader(script *shellBuilder, p payload) {
 }
 
 func writePrintfELFHeaderOctal(script io.Writer, p payload) {
-	embeddedElf := makeEmbeddedElfHeader(p.ELF, p.Offset, pageSizeForArch(p.Arch), p.Arch)
+	embeddedElf := makeEmbeddedElfHeader(p.ELF, p.Offset, p.MinLoad, pageSizeForArch(p.Arch), p.Arch)
 	for _, b := range embeddedElf {
 		fmt.Fprintf(script, "\\%03o", b)
 	}
@@ -1539,7 +1687,7 @@ func apeHeredoc(payloads []payload, loaders DarwinLoaders, support SupportVector
 		h.Write(buf[:8])
 		binary.LittleEndian.PutUint64(buf[:8], p.Size)
 		h.Write(buf[:8])
-		h.Write(p.ELF)
+		h.Write(p.Image)
 	}
 	h.Write(loaders.AMD64)
 	h.Write(loaders.ARM64)
@@ -1622,7 +1770,7 @@ func finishGeneratingDosHeader(header []byte, off int, heredoc string, peHeaderO
 	binary.LittleEndian.PutUint32(header[dosELfanewOffset:], peHeaderOffset)
 }
 
-func makeEmbeddedElfHeader(origElf []byte, elfOffset uint64, pageSize uint64, arch sys.ArchFamily) []byte {
+func makeEmbeddedElfHeader(origElf []byte, elfOffset, minLoad uint64, pageSize uint64, arch sys.ArchFamily) []byte {
 	hdr := make([]byte, 64)
 	copy(hdr[0:4], elfMagic)
 	hdr[4] = elfClass64
@@ -1639,7 +1787,7 @@ func makeEmbeddedElfHeader(origElf []byte, elfOffset uint64, pageSize uint64, ar
 	binary.LittleEndian.PutUint32(hdr[20:], 1)
 	copy(hdr[24:32], origElf[24:32])
 	phoff := binary.LittleEndian.Uint64(origElf[32:40])
-	binary.LittleEndian.PutUint64(hdr[32:], phoff+elfOffset)
+	binary.LittleEndian.PutUint64(hdr[32:], phoff-minLoad+elfOffset)
 	binary.LittleEndian.PutUint64(hdr[40:], 0)
 	binary.LittleEndian.PutUint32(hdr[48:], 0)
 	binary.LittleEndian.PutUint16(hdr[52:], 64)
@@ -1651,9 +1799,9 @@ func makeEmbeddedElfHeader(origElf []byte, elfOffset uint64, pageSize uint64, ar
 	return hdr
 }
 
-func makeMachoHeader(elfData []byte, elfOffset uint64, entry uint64) []byte {
+func makeMachoHeader(elfData []byte, elfOffset, minLoad uint64, entry uint64) []byte {
 	var buf bytes.Buffer
-	loads := machoLoadSegments(elfData, elfOffset)
+	loads := machoLoadSegments(elfData, elfOffset, minLoad)
 	if len(loads) == 0 {
 		elfSize := uint64(len(elfData))
 		loads = append(loads, machoLoadSegment{name: "__APE0", vmaddr: 0x400000, vmsize: elfSize, fileoff: elfOffset, filesize: elfSize, initprot: machoProtRead | machoProtExec})
@@ -1707,7 +1855,7 @@ type machoLoadSegment struct {
 	initprot uint32
 }
 
-func machoLoadSegments(elfData []byte, elfOffset uint64) []machoLoadSegment {
+func machoLoadSegments(elfData []byte, elfOffset, minLoad uint64) []machoLoadSegment {
 	if len(elfData) < 64 {
 		return nil
 	}
@@ -1736,7 +1884,7 @@ func machoLoadSegments(elfData []byte, elfOffset uint64) []machoLoadSegment {
 			name:     fmt.Sprintf("__APE%d", len(loads)),
 			vmaddr:   pVaddr,
 			vmsize:   pMemsz,
-			fileoff:  pOffset + elfOffset,
+			fileoff:  pOffset - minLoad + elfOffset,
 			filesize: pFilesz,
 			initprot: initprot,
 		})
