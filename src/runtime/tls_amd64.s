@@ -16,8 +16,8 @@
 //
 //go:nosplit
 TEXT runtime·load_g(SB),NOSPLIT,$0
-	MOVL	runtime·libc___hostos(SB), AX
-	CMPL	AX, $_HOSTXNU
+	MOVL	runtime·libc___hostos(SB), R11
+	CMPL	R11, $_HOSTXNU
 	JEQ	load_g_darwin
 
 	// Non-Darwin host: use standard TLS access
@@ -34,8 +34,8 @@ load_g_darwin:
 //
 //go:nosplit
 TEXT runtime·save_g(SB),NOSPLIT,$0
-	MOVL	runtime·libc___hostos(SB), AX
-	CMPL	AX, $_HOSTXNU
+	MOVL	runtime·libc___hostos(SB), R11
+	CMPL	R11, $_HOSTXNU
 	JEQ	save_g_darwin
 
 	// Non-Darwin host: use standard TLS access

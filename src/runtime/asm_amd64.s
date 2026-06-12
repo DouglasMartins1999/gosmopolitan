@@ -498,11 +498,7 @@ nosecret:
 	JNE	goodm
 	JMP	runtime·badmcall(SB)
 goodm:
-	// Use m.curg as the canonical user G when crossing onto g0. On
-	// cosmo/darwin amd64 the live g register can become stale after host
-	// interop even when m.curg is still correct, and park_m/gosched_m
-	// need the current user G rather than the transient register value.
-	MOVQ	m_curg(BX), AX	// AX (and arg 0) = g
+	MOVQ	R14, AX		// AX (and arg 0) = g
 	MOVQ	SI, R14		// g = g.m.g0
 	CALL	runtime·save_g(SB)	// Set G in TLS
 	MOVQ	(g_sched+gobuf_sp)(R14), SP	// sp = g0.sched.sp
