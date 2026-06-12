@@ -19,18 +19,24 @@ the boundary between completed infrastructure and remaining compatibility work.
 - The Windows/MZ path now has a Go equivalent of Cosmopolitan's
   `FinishGeneratingDosHeader` for the DOS words, deterministic heredoc
   terminator, and `e_lfanew` pointing at the current PE header.
+- The shell script is split into explicit generation helpers and now follows a
+  more Cosmopolitan-like order: `command -v "$0"`, optional system `ape`,
+  cached extracted loader, `uname -m`, `uname -s`, Unix/XNU/BSD dispatch, and
+  explicit `--assimilate` guards.
+- Darwin amd64 `--assimilate` has been validated on Big Sur using a copy of
+  `hello.com`; it morphs the file into a native Mach-O x86_64 executable that
+  runs directly.
 
 ## APE Prologue Gaps
 
 - The DOS/MZ prefix is closer to Cosmopolitan, but still uses a fixed
   `e_lfanew=0x80`, fixed script reservation, and the current synthetic PE
   header. It still needs to become pass/layout driven.
-- The shell script is still Gosmopolitan-specific in structure. It should move
-  closer to Cosmopolitan's ordering: command lookup, optional system `ape`,
-  machine detection, guarded `--assimilate`, and precise loader extraction.
-- Classic ELF assimilation via `exec 7<> "$o"` and `printf ... >&7` is not the
-  primary path yet. Current ELF headers are emitted for parser/loader discovery
-  rather than self-modifying assimilation.
+- The shell script is still not byte-for-byte equivalent to Cosmopolitan and
+  still lacks several loader/kernel combinations handled by `apelink.c`.
+- Classic ELF assimilation via `exec 7<> "$o"` and `printf ... >&7` is now
+  emitted, but still needs native Linux/BSD validation before it can be called
+  complete.
 - The script still relies on fixed regions (`0x400` and `0x80`) for safety. A
   pass-based prologue size and relocation model should replace those constants.
 - Parser tests cover modern printf headers and `dd` spans, but should expand to

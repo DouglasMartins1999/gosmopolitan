@@ -32,7 +32,6 @@ func TestBuildSingleAPEHeaderInvariants(t *testing.T) {
 	}
 	for _, want := range [][]byte{
 		[]byte(".ape-go-x86_64-"),
-		[]byte(".ape-go-arm64-"),
 		[]byte("Darwin*)"),
 		[]byte("#'\"\n"),
 	} {
@@ -61,8 +60,8 @@ func TestBuildFatAPEHasMultipleELFHeadersAndPayloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := bytes.Count(ape[:8192], []byte("printf '")); got != 2 {
-		t.Fatalf("printf ELF headers = %d, want 2", got)
+	if got := bytes.Count(ape[:8192], []byte("printf '")); got < 2 {
+		t.Fatalf("printf ELF headers = %d, want at least 2", got)
 	}
 	if !bytes.Contains(ape[:8192], []byte("\\076\\000")) {
 		t.Fatalf("missing amd64 e_machine encoding")
@@ -181,6 +180,66 @@ func TestAPEWindowsDosHeaderMatchesCosmopolitanShape(t *testing.T) {
 	}
 	if off, ok := FindShellScriptOffset(ape); !ok || off < apeWindowsScriptOffset {
 		t.Fatalf("script offset = %d, %v, want at or after %d", off, ok, apeWindowsScriptOffset)
+	}
+}
+
+func TestAPEShellPreambleFollowsCosmopolitanOrdering(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Loaders: DarwinLoaders{
+			AMD64: []byte("amd64-loader-gz"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := apeShellScript(t, ape)
+	wantOrder := [][]byte{
+		[]byte("printf '"),
+		[]byte("o=$(command -v \"$0\")"),
+		[]byte("type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\""),
+		[]byte("t=\"${TMPDIR:-${HOME:-.}}/.ape-go-$(uname -m 2>/dev/null || echo unknown)\""),
+		[]byte("m=$(uname -m 2>/dev/null) || m=x86_64"),
+		[]byte("k=$(uname -s 2>/dev/null) || k=unknown"),
+		[]byte("case \"$k\" in\nLinux*)"),
+		[]byte("case \"$k\" in\nDarwin*)"),
+		[]byte("case \"$k\" in\nFreeBSD*|OpenBSD*|NetBSD*)"),
+	}
+	last := -1
+	for _, want := range wantOrder {
+		off := bytes.Index(script, want)
+		if off < 0 {
+			t.Fatalf("script missing %q", want)
+		}
+		if off <= last {
+			t.Fatalf("script order for %q = %d, want after %d", want, off, last)
+		}
+		last = off
+	}
+}
+
+func TestAPEShellHasExplicitAssimilateGuards(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Loaders: DarwinLoaders{
+			AMD64: []byte("amd64-loader-gz"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := apeShellScript(t, ape)
+	for _, want := range [][]byte{
+		[]byte("[ x\"$1\" != x--assimilate ] && type ape >/dev/null 2>&1"),
+		[]byte("if [ x\"$1\" = x--assimilate ]; then\n      exec 7<> \"$o\" || exit 121"),
+		[]byte("printf '"),
+		[]byte("' >&7\n"),
+		[]byte("if [ x\"$1\" = x--assimilate ]; then\n      dd if=\"$o\" bs=1 skip="),
+		[]byte("conv=notrunc 2>/dev/null || exit"),
+	} {
+		if !bytes.Contains(script, want) {
+			t.Fatalf("script missing assimilate fragment %q", want)
+		}
 	}
 }
 
@@ -342,15 +401,15 @@ func TestPrintfELFHeadersAreAssimilateCompatible(t *testing.T) {
 		t.Fatal(err)
 	}
 	headers := FindPrintfELFHeaders(ape)
-	if len(headers) != 2 {
-		t.Fatalf("decoded printf ELF headers = %d, want 2", len(headers))
+	if len(headers) < 2 {
+		t.Fatalf("decoded printf ELF headers = %d, want at least 2", len(headers))
 	}
 	wantMachines := map[uint16]bool{
-		elfMachineAMD64: true,
-		elfMachineARM64: true,
+		elfMachineAMD64: false,
+		elfMachineARM64: false,
 	}
 	for _, h := range headers {
-		if !wantMachines[h.Machine] {
+		if _, ok := wantMachines[h.Machine]; !ok {
 			t.Fatalf("unexpected e_machine 0x%x", h.Machine)
 		}
 		if h.Offset >= 8192 {
@@ -362,10 +421,12 @@ func TestPrintfELFHeadersAreAssimilateCompatible(t *testing.T) {
 		if h.Phnum == 0 {
 			t.Fatalf("e_phnum is zero for machine 0x%x", h.Machine)
 		}
-		delete(wantMachines, h.Machine)
+		wantMachines[h.Machine] = true
 	}
-	if len(wantMachines) != 0 {
-		t.Fatalf("missing printf ELF headers for machines %#v", wantMachines)
+	for machine, found := range wantMachines {
+		if !found {
+			t.Fatalf("missing printf ELF header for machine 0x%x", machine)
+		}
 	}
 }
 
@@ -448,4 +509,13 @@ func minimalELF(t *testing.T, machine uint16) []byte {
 	binary.LittleEndian.PutUint64(elf[phoff+40:], 4096)
 	binary.LittleEndian.PutUint64(elf[phoff+48:], 4096)
 	return elf
+}
+
+func apeShellScript(t *testing.T, ape []byte) []byte {
+	t.Helper()
+	off, ok := FindShellScriptOffset(ape)
+	if !ok {
+		t.Fatalf("missing APE shell script")
+	}
+	return ape[off:HeaderSize]
 }

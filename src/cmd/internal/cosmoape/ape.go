@@ -644,13 +644,6 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	}
 	header := make([]byte, HeaderSize)
 	heredoc := apeHeredoc(payloads, loaders, support)
-	loaderCacheName := func(prefix string, data []byte) string {
-		if len(data) == 0 {
-			return ".ape-go"
-		}
-		sum := sha256.Sum256(data)
-		return fmt.Sprintf(".ape-go-%s-%x", prefix, sum[:8])
-	}
 
 	var machoHeader []byte
 	var machoOffset, machoSize int
@@ -662,115 +655,7 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	}
 
 	scriptOffset := writeAPEPrefix(header, support, heredoc)
-
-	var script bytes.Buffer
-	script.WriteString(heredoc)
-	script.WriteByte('\n')
-	// Historical APE tools, including Cosmopolitan assimilate, scan for this
-	// marker to find where the shell script starts after the DOS/MZ prologue.
-	script.WriteString("#'\"\n\n")
-	for _, p := range payloads {
-		pageSize := uint64(pageSize4K)
-		if p.Arch == sys.ARM64 {
-			pageSize = pageSize16K
-		}
-		embeddedElf := makeEmbeddedElfHeader(p.ELF, p.Offset, pageSize, p.Arch)
-		script.WriteString("printf '")
-		for _, b := range embeddedElf {
-			fmt.Fprintf(&script, "\\%03o", b)
-		}
-		script.WriteString("' >/dev/null 2>&1\n")
-	}
-	script.WriteString(`o="$0"
-[ -x "$o" ] || o=$(command -v "$0" 2>/dev/null) || o="$0"
-case "$o" in /*) ;; *) o="$(cd "$(dirname "$o")" 2>/dev/null && echo "$(pwd)/$(basename "$o")")" || o="./$o" ;; esac
-case "$(uname -s)" in
-Linux*)
-  t="${TMPDIR:-/tmp}/.ape.$$.$(id -u)"
-  trap 'rm -f "$t"' EXIT
-`)
-	writeUnixExtract := func(p payload) {
-		fmt.Fprintf(&script, "  dd if=\"$o\" of=\"$t\" bs=1 skip=%d count=%d 2>/dev/null || exit\n", p.Offset, p.Size)
-		script.WriteString(`  chmod +x "$t"
-  exec "$t" "$@"
-`)
-	}
-	for _, p := range payloads {
-		script.WriteString(machineIf(p.Arch, "  "))
-		writeUnixExtract(p)
-		script.WriteString("  fi\n")
-	}
-	script.WriteString(`  echo "APE: this program lacks $(uname -m) support" >&2
-  exit 127
-  ;;
-Darwin*)
-  case "$(uname -m)" in
-  x86_64)
-`)
-	if len(loaders.AMD64) > 0 {
-		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName("x86_64", loaders.AMD64))
-		script.WriteString(`    if [ "x$1" = x--assimilate ]; then
-      dd if="$o" bs=1 skip=LOADER_AMD64_OFFSET count=`)
-		fmt.Fprintf(&script, "%d", len(loaders.AMD64))
-		script.WriteString(` 2>/dev/null | gzip -dc >"$t.$$" || exit
-      dd if="$t.$$" of="$o" bs=1 conv=notrunc 2>/dev/null || exit
-      rm -f "$t.$$"
-      exit
-    fi
-`)
-		script.WriteString(`    [ -x "$t" ] && exec "$t" "$o" "$@"
-`)
-		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_AMD64_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaders.AMD64))
-		script.WriteString(`    chmod 755 "$t.$$" || exit
-    mv -f "$t.$$" "$t" || exit
-    exec "$t" "$o" "$@"
-`)
-	} else if machoSize > 0 {
-		bs := 8
-		skip := machoOffset / bs
-		count := (machoSize + bs - 1) / bs
-		fmt.Fprintf(&script, "    dd if=\"$o\" of=\"$o\" bs=%d skip=%d count=%d conv=notrunc 2>/dev/null\n", bs, skip, count)
-		script.WriteString("    exec \"$o\" \"$@\"\n")
-	} else {
-		script.WriteString("    echo 'APE: macOS x86_64 requires amd64 binary' >&2; exit 1\n")
-	}
-	script.WriteString(`    ;;
-  arm64)
-`)
-	if len(loaders.ARM64) > 0 {
-		fmt.Fprintf(&script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName("arm64", loaders.ARM64))
-		script.WriteString(`    [ -x "$t" ] && exec "$t" "$o" "$@"
-`)
-		fmt.Fprintf(&script, "    dd if=\"$o\" bs=1 skip=LOADER_ARM64_OFFSET count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", len(loaders.ARM64))
-		script.WriteString(`    chmod 755 "$t.$$" || exit
-    mv -f "$t.$$" "$t" || exit
-    exec "$t" "$o" "$@"
-`)
-	} else {
-		script.WriteString(`    echo 'APE: Install APE loader: https://justine.lol/ape.html' >&2
-    exit 1
-`)
-	}
-	script.WriteString(`    ;;
-  esac
-  ;;
-FreeBSD*|OpenBSD*|NetBSD*)
-  t="${TMPDIR:-/tmp}/.ape.$$.$(id -u)"
-  trap 'rm -f "$t"' EXIT
-`)
-	for _, p := range payloads {
-		script.WriteString(machineIf(p.Arch, "  "))
-		writeUnixExtract(p)
-		script.WriteString("  fi\n")
-	}
-	script.WriteString(`  echo "APE: this program lacks $(uname -m) support" >&2
-  exit 127
-  ;;
-esac
-exit 1
-`)
-
-	scriptBytes := script.Bytes()
+	scriptBytes := makeAPEShellScript(payloads, loaders, heredoc, machoOffset, machoSize)
 	if len(scriptBytes) > HeaderSize-scriptOffset {
 		return nil, fmt.Errorf("APE shell script too large: %d bytes", len(scriptBytes))
 	}
@@ -862,6 +747,186 @@ exit 1
 		}
 	}
 	return header, nil
+}
+
+func makeAPEShellScript(payloads []payload, loaders DarwinLoaders, heredoc string, machoOffset, machoSize int) []byte {
+	var script bytes.Buffer
+	writeShellMarker(&script, heredoc)
+	writePrintfELFHeaders(&script, payloads, " >/dev/null 2>&1")
+	writeShellPreamble(&script, loaders)
+	writeUnixPayloadDispatch(&script, payloads, "Linux*")
+	writeDarwinDispatch(&script, payloads, loaders, machoOffset, machoSize)
+	writeUnixPayloadDispatch(&script, payloads, "FreeBSD*|OpenBSD*|NetBSD*")
+	writeShellFailure(&script)
+	return script.Bytes()
+}
+
+func writeShellMarker(script *bytes.Buffer, heredoc string) {
+	script.WriteString(heredoc)
+	script.WriteByte('\n')
+	// Historical APE tools, including Cosmopolitan assimilate, scan for this
+	// marker to find where the shell script starts after the DOS/MZ prologue.
+	script.WriteString("#'\"\n\n")
+}
+
+func writePrintfELFHeaders(script *bytes.Buffer, payloads []payload, redir string) {
+	for _, p := range payloads {
+		embeddedElf := makeEmbeddedElfHeader(p.ELF, p.Offset, pageSizeForArch(p.Arch), p.Arch)
+		script.WriteString("printf '")
+		for _, b := range embeddedElf {
+			fmt.Fprintf(script, "\\%03o", b)
+		}
+		script.WriteString("'")
+		script.WriteString(redir)
+		script.WriteByte('\n')
+	}
+}
+
+func writeShellPreamble(script *bytes.Buffer, loaders DarwinLoaders) {
+	script.WriteString("o=$(command -v \"$0\")\n")
+	script.WriteString("[ -n \"$o\" ] || o=\"$0\"\n")
+	script.WriteString("case \"$o\" in /*) ;; *) o=\"$(cd \"$(dirname \"$o\")\" 2>/dev/null && echo \"$(pwd)/$(basename \"$o\")\")\" || o=\"./$o\" ;; esac\n")
+	if hasDarwinLoader(loaders) {
+		script.WriteString("[ x\"$1\" != x--assimilate ] && type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\"\n")
+		script.WriteString("t=\"${TMPDIR:-${HOME:-.}}/.ape-go-$(uname -m 2>/dev/null || echo unknown)\"\n")
+		script.WriteString("[ x\"$1\" != x--assimilate ] && [ -x \"$t\" ] && exec \"$t\" \"$o\" \"$@\"\n")
+	}
+	script.WriteString("m=$(uname -m 2>/dev/null) || m=x86_64\n")
+	script.WriteString("k=$(uname -s 2>/dev/null) || k=unknown\n")
+}
+
+func writeUnixPayloadDispatch(script *bytes.Buffer, payloads []payload, pattern string) {
+	fmt.Fprintf(script, "case \"$k\" in\n%s)\n", pattern)
+	script.WriteString("  t=\"${TMPDIR:-/tmp}/.ape.$$.$(id -u 2>/dev/null || echo 0)\"\n")
+	script.WriteString("  trap 'rm -f \"$t\"' EXIT\n")
+	for _, p := range payloads {
+		writeMachineIf(script, p.Arch, "  ")
+		writeUnixAssimilate(script, p)
+		writeUnixExtract(script, p)
+		script.WriteString("  fi\n")
+	}
+	script.WriteString("  echo \"$0: this ape program lacks $m support\" >&2\n")
+	script.WriteString("  exit 127\n")
+	script.WriteString("  ;;\n")
+	script.WriteString("esac\n")
+}
+
+func writeUnixAssimilate(script *bytes.Buffer, p payload) {
+	script.WriteString("    if [ x\"$1\" = x--assimilate ]; then\n")
+	script.WriteString("      exec 7<> \"$o\" || exit 121\n")
+	writePrintfELFHeader(script, p, " >&7")
+	script.WriteString("      exec 7<&-\n")
+	script.WriteString("      exit\n")
+	script.WriteString("    fi\n")
+}
+
+func writeUnixExtract(script *bytes.Buffer, p payload) {
+	fmt.Fprintf(script, "    dd if=\"$o\" of=\"$t\" bs=1 skip=%d count=%d 2>/dev/null || exit\n", p.Offset, p.Size)
+	script.WriteString("    chmod +x \"$t\"\n")
+	script.WriteString("    exec \"$t\" \"$@\"\n")
+}
+
+func writeDarwinDispatch(script *bytes.Buffer, payloads []payload, loaders DarwinLoaders, machoOffset, machoSize int) {
+	script.WriteString("case \"$k\" in\nDarwin*)\n")
+	for _, p := range payloads {
+		writeMachineIf(script, p.Arch, "  ")
+		switch p.Arch {
+		case sys.AMD64:
+			writeDarwinAMD64(script, loaders.AMD64, machoOffset, machoSize)
+		case sys.ARM64:
+			writeDarwinARM64(script, loaders.ARM64)
+		default:
+			script.WriteString("    echo \"$0: unsupported Darwin machine $m\" >&2\n")
+			script.WriteString("    exit 127\n")
+		}
+		script.WriteString("  fi\n")
+	}
+	script.WriteString("  echo \"$0: this ape program lacks $m support\" >&2\n")
+	script.WriteString("  exit 127\n")
+	script.WriteString("  ;;\n")
+	script.WriteString("esac\n")
+}
+
+func writeDarwinAMD64(script *bytes.Buffer, loader []byte, machoOffset, machoSize int) {
+	if len(loader) > 0 {
+		writeDarwinLoader(script, "x86_64", loader, "LOADER_AMD64_OFFSET", true)
+		return
+	}
+	if machoSize > 0 {
+		bs := 8
+		skip := machoOffset / bs
+		count := (machoSize + bs - 1) / bs
+		fmt.Fprintf(script, "    dd if=\"$o\" of=\"$o\" bs=%d skip=%d count=%d conv=notrunc 2>/dev/null\n", bs, skip, count)
+		script.WriteString("    exec \"$o\" \"$@\"\n")
+		return
+	}
+	script.WriteString("    echo 'APE: macOS x86_64 requires amd64 binary' >&2\n")
+	script.WriteString("    exit 1\n")
+}
+
+func writeDarwinARM64(script *bytes.Buffer, loader []byte) {
+	if len(loader) > 0 {
+		writeDarwinLoader(script, "arm64", loader, "LOADER_ARM64_OFFSET", false)
+		return
+	}
+	script.WriteString("    echo 'APE: Install APE loader: https://justine.lol/ape.html' >&2\n")
+	script.WriteString("    exit 1\n")
+}
+
+func writeDarwinLoader(script *bytes.Buffer, archName string, loader []byte, placeholder string, assimilate bool) {
+	fmt.Fprintf(script, "    t=\"${TMPDIR:-${HOME:-.}}/%s\"\n", loaderCacheName(archName, loader))
+	if assimilate {
+		script.WriteString("    if [ x\"$1\" = x--assimilate ]; then\n")
+		fmt.Fprintf(script, "      dd if=\"$o\" bs=1 skip=%s count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", placeholder, len(loader))
+		script.WriteString("      dd if=\"$t.$$\" of=\"$o\" bs=1 conv=notrunc 2>/dev/null || exit\n")
+		script.WriteString("      rm -f \"$t.$$\"\n")
+		script.WriteString("      exit\n")
+		script.WriteString("    fi\n")
+	}
+	script.WriteString("    [ -x \"$t\" ] && exec \"$t\" \"$o\" \"$@\"\n")
+	fmt.Fprintf(script, "    dd if=\"$o\" bs=1 skip=%s count=%d 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", placeholder, len(loader))
+	script.WriteString("    chmod 755 \"$t.$$\" || exit\n")
+	script.WriteString("    mv -f \"$t.$$\" \"$t\" || exit\n")
+	script.WriteString("    exec \"$t\" \"$o\" \"$@\"\n")
+}
+
+func writeShellFailure(script *bytes.Buffer) {
+	script.WriteString("echo \"$0: this ape program lacks $m support\" >&2\n")
+	script.WriteString("exit 127\n")
+}
+
+func writePrintfELFHeader(script *bytes.Buffer, p payload, redir string) {
+	embeddedElf := makeEmbeddedElfHeader(p.ELF, p.Offset, pageSizeForArch(p.Arch), p.Arch)
+	script.WriteString("      printf '")
+	for _, b := range embeddedElf {
+		fmt.Fprintf(script, "\\%03o", b)
+	}
+	script.WriteString("'")
+	script.WriteString(redir)
+	script.WriteByte('\n')
+}
+
+func writeMachineIf(script *bytes.Buffer, arch sys.ArchFamily, indent string) {
+	script.WriteString(machineIf(arch, indent))
+}
+
+func hasDarwinLoader(loaders DarwinLoaders) bool {
+	return len(loaders.AMD64) > 0 || len(loaders.ARM64) > 0
+}
+
+func loaderCacheName(prefix string, data []byte) string {
+	if len(data) == 0 {
+		return ".ape-go"
+	}
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf(".ape-go-%s-%x", prefix, sum[:8])
+}
+
+func pageSizeForArch(arch sys.ArchFamily) uint64 {
+	if arch == sys.ARM64 {
+		return pageSize16K
+	}
+	return pageSize4K
 }
 
 func apeHeredoc(payloads []payload, loaders DarwinLoaders, support SupportVector) string {
