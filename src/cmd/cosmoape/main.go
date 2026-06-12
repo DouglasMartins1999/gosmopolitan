@@ -7,17 +7,19 @@ package main
 import (
 	"cmd/internal/cosmoape"
 	"cmd/internal/sys"
-	"encoding/binary"
 	"flag"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"runtime"
 )
 
 func usage() {
 	fmt.Fprintf(os.Stderr, "usage:\n")
-	fmt.Fprintf(os.Stderr, "  go tool cosmoape -o output.com [flags] input.elf [input2.elf...]\n")
-	fmt.Fprintf(os.Stderr, "  go tool cosmoape build -o output.com [flags] input.elf [input2.elf...]\n")
+	fmt.Fprintf(os.Stderr, "  go tool cosmoape -o output.com [flags] input.elf|input.com [input2...]\n")
+	fmt.Fprintf(os.Stderr, "  go tool cosmoape build -o output.com [flags] input.elf|input.com [input2...]\n")
+	fmt.Fprintf(os.Stderr, "  go tool cosmoape combine -o output.com [flags] app_amd64.com app_arm64.com\n")
 	fmt.Fprintf(os.Stderr, "  go tool cosmoape inspect input.com\n")
 	fmt.Fprintf(os.Stderr, "  go tool cosmoape dump-prologue input.com\n")
 	os.Exit(2)
@@ -29,6 +31,9 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "build":
+			runBuild(os.Args[2:])
+			return
+		case "combine":
 			runBuild(os.Args[2:])
 			return
 		case "inspect":
@@ -81,19 +86,28 @@ func runBuild(args []string) {
 	}
 
 	var inputs []cosmoape.Input
+	var assets []cosmoape.ZipAsset
 	for _, arg := range fs.Args() {
-		elfData, err := os.ReadFile(arg)
+		image, err := os.ReadFile(arg)
 		if err != nil {
 			log.Fatal(err)
 		}
-		inputs = append(inputs, cosmoape.Input{
-			ELF:  elfData,
-			Arch: archFromELF(elfData),
-		})
+		input, err := cosmoape.InputFromImage(image)
+		if err != nil {
+			log.Fatalf("%s: %v", arg, err)
+		}
+		inputs = append(inputs, input)
+		if len(image) < 4 || string(image[:4]) != "\x7fELF" {
+			more, err := cosmoape.ZipAssetsFromImage(image)
+			if err != nil {
+				log.Fatalf("%s: %v", arg, err)
+			}
+			assets = append(assets, more...)
+		}
 	}
 	loaders := cosmoape.DarwinLoaders{
-		AMD64: readOptional(loaderAMD64),
-		ARM64: readOptional(loaderARM64),
+		AMD64: readLoader(loaderAMD64, "darwin_amd64", "ape-x86_64.gz"),
+		ARM64: readLoader(loaderARM64, "darwin_arm64", "ape-m1.gz"),
 	}
 	support := cosmoape.DefaultSupport
 	if unixOnly {
@@ -106,6 +120,7 @@ func runBuild(args []string) {
 	ape, err := cosmoape.Build(cosmoape.BuildConfig{
 		Inputs:      inputs,
 		Loaders:     loaders,
+		Assets:      assets,
 		Support:     support,
 		Strategy:    strategy,
 		DebugMagic:  debugMagic,
@@ -140,7 +155,13 @@ func runInspect(args []string) {
 	fmt.Printf("shell_offset: %d\n", info.ShellOffset)
 	fmt.Printf("printf_elf_headers: %d\n", len(info.PrintfELFHeaders))
 	for i, h := range info.PrintfELFHeaders {
-		fmt.Printf("printf_elf_header[%d]: offset=%d machine=0x%x phoff=%d phnum=%d\n", i, h.Offset, h.Machine, h.Phoff, h.Phnum)
+		fmt.Printf("printf_elf_header[%d]: offset=%d machine=0x%x arch=%s phoff=%d phnum=%d\n", i, h.Offset, h.Machine, archName(h.Machine), h.Phoff, h.Phnum)
+	}
+	if inputs, err := cosmoape.InputsFromAPE(image); err == nil {
+		fmt.Printf("payloads: %d\n", len(inputs))
+		for i, input := range inputs {
+			fmt.Printf("payload[%d]: arch=%s size=%d\n", i, inputArchName(input.Arch), len(input.ELF))
+		}
 	}
 	fmt.Printf("dd_spans: %d\n", len(info.DDSpans))
 	fmt.Printf("loader_cache_version: %s\n", info.LoaderCacheVersion)
@@ -202,17 +223,45 @@ func readOptional(path string) []byte {
 	return data
 }
 
-func archFromELF(elf []byte) sys.ArchFamily {
-	if len(elf) < 20 {
-		log.Fatalf("input is too small to be an ELF64 executable")
+func readLoader(path, toolDir, name string) []byte {
+	if path != "" {
+		return readOptional(path)
 	}
-	switch binary.LittleEndian.Uint16(elf[18:20]) {
+	for _, candidate := range defaultLoaderPaths(toolDir, name) {
+		if data, err := os.ReadFile(candidate); err == nil {
+			return data
+		}
+	}
+	return nil
+}
+
+func defaultLoaderPaths(toolDir, name string) []string {
+	goroot := runtime.GOROOT()
+	return []string{
+		filepath.Join(goroot, "pkg", "tool", toolDir, name),
+		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", toolDir, name),
+		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", toolDir, name),
+	}
+}
+
+func archName(machine uint16) string {
+	switch machine {
 	case 0xB7:
-		return sys.ARM64
+		return "arm64"
 	case 0x3E:
-		return sys.AMD64
+		return "amd64"
 	default:
-		log.Fatalf("unsupported ELF machine 0x%x", binary.LittleEndian.Uint16(elf[18:20]))
+		return "unknown"
 	}
-	panic("unreachable")
+}
+
+func inputArchName(arch sys.ArchFamily) string {
+	switch arch {
+	case sys.ARM64:
+		return "arm64"
+	case sys.AMD64:
+		return "amd64"
+	default:
+		return fmt.Sprintf("arch(%d)", arch)
+	}
 }

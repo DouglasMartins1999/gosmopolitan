@@ -77,6 +77,74 @@ func TestBuildFatAPEHasMultipleELFHeadersAndPayloads(t *testing.T) {
 	}
 }
 
+func TestInputsFromAPEExtractsFatPayloads(t *testing.T) {
+	amd64ELF := minimalELF(t, elfMachineAMD64)
+	arm64ELF := minimalELF(t, elfMachineARM64)
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{
+			{ELF: amd64ELF, Arch: sys.AMD64},
+			{ELF: arm64ELF, Arch: sys.ARM64},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := InputsFromAPE(ape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs) != 2 {
+		t.Fatalf("inputs = %d, want 2", len(inputs))
+	}
+	if inputs[0].Arch != sys.AMD64 || inputs[1].Arch != sys.ARM64 {
+		t.Fatalf("input arches = %v, %v; want amd64, arm64", inputs[0].Arch, inputs[1].Arch)
+	}
+	if !bytes.HasPrefix(inputs[0].ELF, []byte(elfMagic)) || !bytes.HasPrefix(inputs[1].ELF, []byte(elfMagic)) {
+		t.Fatalf("extracted payloads are not ELF images")
+	}
+}
+
+func TestInputFromImageAcceptsRawELFAndSingleAPE(t *testing.T) {
+	elf := minimalELF(t, elfMachineAMD64)
+	raw, err := InputFromImage(elf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw.Arch != sys.AMD64 || !bytes.Equal(raw.ELF, elf) {
+		t.Fatalf("raw input = {%v %d bytes}, want amd64 original ELF", raw.Arch, len(raw.ELF))
+	}
+	ape, err := Build(BuildConfig{Inputs: []Input{{ELF: elf, Arch: sys.AMD64}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromAPE, err := InputFromImage(ape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromAPE.Arch != sys.AMD64 || !bytes.HasPrefix(fromAPE.ELF, []byte(elfMagic)) {
+		t.Fatalf("single APE input = {%v %d bytes}, want amd64 ELF", fromAPE.Arch, len(fromAPE.ELF))
+	}
+}
+
+func TestInputFromImageRejectsFatAPE(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{
+			{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64},
+			{ELF: minimalELF(t, elfMachineARM64), Arch: sys.ARM64},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = InputFromImage(ape)
+	if err == nil {
+		t.Fatalf("InputFromImage unexpectedly accepted a fat APE")
+	}
+	if !bytes.Contains([]byte(err.Error()), []byte("contains 2 ELF payloads")) {
+		t.Fatalf("error = %v, want fat APE rejection", err)
+	}
+}
+
 func TestShellScriptMarkerIsAssimilateCompatible(t *testing.T) {
 	ape, err := BuildSingle(SingleInput{
 		ELF:  minimalELF(t, elfMachineAMD64),
@@ -760,7 +828,7 @@ func TestFatAPEUnixExtractionUsesExactPayloadRanges(t *testing.T) {
 	layout, err := planLayout([]Input{
 		{ELF: amd64ELF, Arch: sys.AMD64},
 		{ELF: arm64ELF, Arch: sys.ARM64},
-	}, HeaderSize)
+	}, HeaderSize, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +955,7 @@ func TestMachineAliasesIncludeBSDAndCommonNames(t *testing.T) {
 
 func TestPrintfEscapingUsesOctalOnly(t *testing.T) {
 	var script shellBuilder
-	layout, err := planLayout([]Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}}, HeaderSize)
+	layout, err := planLayout([]Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}}, HeaderSize, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -905,7 +973,7 @@ func TestPlanLayoutAlignsEachPayloadForArchitecture(t *testing.T) {
 	layout, err := planLayout([]Input{
 		{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64},
 		{ELF: minimalELF(t, elfMachineARM64), Arch: sys.ARM64},
-	}, HeaderSize)
+	}, HeaderSize, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,7 +993,7 @@ func TestPlanLayoutAlignsEachPayloadForArchitecture(t *testing.T) {
 
 func TestThirdPassLayoutCopiesLoadImageAndRelocatesOffsets(t *testing.T) {
 	elf := minimalELFWithNonZeroLoad(t)
-	layout, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize)
+	layout, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -965,7 +1033,7 @@ func TestThirdPassLayoutCopiesLoadImageAndRelocatesOffsets(t *testing.T) {
 }
 
 func TestThirdPassPEPayloadUses64KAlignment(t *testing.T) {
-	layout, err := planLayout([]Input{{ELF: minimalELFWithPE(t), Arch: sys.AMD64}}, HeaderSize)
+	layout, err := planLayout([]Input{{ELF: minimalELFWithPE(t), Arch: sys.AMD64}}, HeaderSize, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -978,7 +1046,7 @@ func TestThirdPassRejectsProgramHeadersOutsideLoadImage(t *testing.T) {
 	elf := minimalELFWithNonZeroLoad(t)
 	copy(elf[0x200:], elf[0x1040:0x1040+56])
 	binary.LittleEndian.PutUint64(elf[32:], 0x200)
-	_, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize)
+	_, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize, nil)
 	if err == nil {
 		t.Fatalf("planLayout unexpectedly accepted PHDR outside PT_LOAD image")
 	}
@@ -992,7 +1060,7 @@ func TestZipAssetsArePreservedAfterLoadImage(t *testing.T) {
 		"assets/config.json": `{"ok":true}`,
 		".symtab":            "debug-symbols",
 	})
-	layout, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize)
+	layout, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1097,7 +1165,7 @@ func TestZipAssetsWriteMultipleCentralDirectoryOffsets(t *testing.T) {
 		"a.txt": "alpha",
 		"b.txt": "bravo",
 	})
-	layout, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize)
+	layout, err := planLayout([]Input{{ELF: elf, Arch: sys.AMD64}}, HeaderSize, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1363,7 +1431,7 @@ func expectedTestPELfanew(t *testing.T) uint32 {
 
 func mustPlanSinglePayload(t *testing.T, elf []byte, arch sys.ArchFamily) payload {
 	t.Helper()
-	layout, err := planLayout([]Input{{ELF: elf, Arch: arch}}, HeaderSize)
+	layout, err := planLayout([]Input{{ELF: elf, Arch: arch}}, HeaderSize, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

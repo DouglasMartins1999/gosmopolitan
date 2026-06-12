@@ -68,6 +68,11 @@ the boundary between completed infrastructure and remaining compatibility work.
   cross-architecture assets, drops the generic `.symtab`, copies local file
   records after the final payload image, rewrites central-directory local file
   offsets, and emits a fresh EOCD at the final APE EOF.
+- `go tool cosmoape combine` can now build a portable APE from multiple
+  architecture inputs. It accepts both raw linker ELFs and single-architecture
+  `.com` APE files, extracts and normalizes payload ELF offsets from existing
+  APEs, embeds default Darwin loaders from `GOROOT/pkg/tool`, and exposes
+  payload architecture information through `inspect`.
 
 ## APE Prologue Gaps
 
@@ -112,9 +117,10 @@ the boundary between completed infrastructure and remaining compatibility work.
   not generate those entries yet; implementing that requires matching
   Cosmopolitan's internal `SymbolTable` serialization rather than inventing a
   lookalike format.
-- `go tool cosmoape` does not yet expose a complete `--assimilate` mode.
+- `go tool cosmoape` does not yet expose a complete standalone
+  `--assimilate` mode.
 - Fat real-world `amd64+arm64` outputs still need validation on Apple Silicon
-  and Darwin Intel.
+  and Darwin Intel once the current arm64 linker relocation blocker is fixed.
 - Darwin arm64 `--assimilate` is emitted when an arm64 loader is embedded, but
   native validation is blocked by the current `GOOS=cosmo GOARCH=arm64` linker
   failure on `R_ADDRARM64` relocations to SRODATA symbols.

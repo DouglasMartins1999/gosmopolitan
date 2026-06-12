@@ -169,6 +169,7 @@ type Input struct {
 type BuildConfig struct {
 	Inputs      []Input
 	Loaders     DarwinLoaders
+	Assets      []ZipAsset
 	Support     SupportVector
 	Strategy    Strategy
 	DebugMagic  bool
@@ -190,7 +191,7 @@ func Build(cfg BuildConfig) ([]byte, error) {
 	if strategy == StrategyELF {
 		return buildELF(cfg.Inputs)
 	}
-	layout, err := planLayout(cfg.Inputs, HeaderSize)
+	layout, err := planLayout(cfg.Inputs, HeaderSize, cfg.Assets)
 	if err != nil {
 		return nil, err
 	}
@@ -271,11 +272,11 @@ func buildELF(inputs []Input) ([]byte, error) {
 type layoutPlan struct {
 	HeaderSize uint64
 	Payloads   []payload
-	Assets     []zipAsset
+	Assets     []ZipAsset
 	Size       uint64
 }
 
-func planLayout(inputs []Input, headerSize uint64) (layoutPlan, error) {
+func planLayout(inputs []Input, headerSize uint64, assets []ZipAsset) (layoutPlan, error) {
 	if headerSize == 0 {
 		return layoutPlan{}, fmt.Errorf("missing APE header size")
 	}
@@ -283,6 +284,11 @@ func planLayout(inputs []Input, headerSize uint64) (layoutPlan, error) {
 		HeaderSize: headerSize,
 		Payloads:   make([]payload, 0, len(inputs)),
 		Size:       headerSize,
+	}
+	for _, asset := range assets {
+		if err := appendZipAsset(&layout.Assets, asset); err != nil {
+			return layoutPlan{}, err
+		}
 	}
 	for _, input := range inputs {
 		elfData := append([]byte(nil), input.ELF...)
@@ -464,7 +470,9 @@ type offsetReloc struct {
 	Off uint64
 }
 
-type zipAsset struct {
+// ZipAsset is a local-file plus central-directory record preserved in the
+// final APE ZIP trailer.
+type ZipAsset struct {
 	Name           string
 	Local          []byte
 	Central        []byte
@@ -521,7 +529,7 @@ func payloadsEnd(payloads []payload) uint64 {
 	return end
 }
 
-func zipAssetsSize(assets []zipAsset) uint64 {
+func zipAssetsSize(assets []ZipAsset) uint64 {
 	if len(assets) == 0 {
 		return 0
 	}
@@ -533,7 +541,7 @@ func zipAssetsSize(assets []zipAsset) uint64 {
 	return n + zipEOCDMinSize
 }
 
-func writeZipAssets(out []byte, assets []zipAsset, offset uint64) {
+func writeZipAssets(out []byte, assets []ZipAsset, offset uint64) {
 	if len(assets) == 0 {
 		return
 	}
@@ -1113,35 +1121,53 @@ func findELFSectionByName(elfData []byte, name string) (elfSectionInfo, bool, er
 	return elfSectionInfo{}, false, nil
 }
 
-func collectZipAssetsFromELF(assets *[]zipAsset, elfData []byte) error {
+func collectZipAssetsFromELF(assets *[]ZipAsset, elfData []byte) error {
 	if _, ok, err := findELFSectionByName(elfData, ".zip"); err != nil {
 		return err
 	} else if !ok {
 		return nil
 	}
-	eocd, err := findZipEOCD(elfData)
+	return collectZipAssetsFromImage(assets, elfData)
+}
+
+// ZipAssetsFromImage returns ZIP assets appended to image, if any. It is used
+// by tooling that combines existing APE files and must not drop embedded
+// resources that live after the payload images.
+func ZipAssetsFromImage(image []byte) ([]ZipAsset, error) {
+	var assets []ZipAsset
+	if err := collectZipAssetsFromImage(&assets, image); err != nil {
+		if bytes.Contains([]byte(err.Error()), []byte("zip eocd not found")) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return assets, nil
+}
+
+func collectZipAssetsFromImage(assets *[]ZipAsset, image []byte) error {
+	eocd, err := findZipEOCD(image)
 	if err != nil {
 		return err
 	}
-	disk := binary.LittleEndian.Uint16(elfData[eocd+4 : eocd+6])
-	cdirDisk := binary.LittleEndian.Uint16(elfData[eocd+6 : eocd+8])
-	diskRecords := binary.LittleEndian.Uint16(elfData[eocd+8 : eocd+10])
-	records := binary.LittleEndian.Uint16(elfData[eocd+10 : eocd+12])
-	cdirSize := uint64(binary.LittleEndian.Uint32(elfData[eocd+12 : eocd+16]))
-	cdirOff := uint64(binary.LittleEndian.Uint32(elfData[eocd+16 : eocd+20]))
+	disk := binary.LittleEndian.Uint16(image[eocd+4 : eocd+6])
+	cdirDisk := binary.LittleEndian.Uint16(image[eocd+6 : eocd+8])
+	diskRecords := binary.LittleEndian.Uint16(image[eocd+8 : eocd+10])
+	records := binary.LittleEndian.Uint16(image[eocd+10 : eocd+12])
+	cdirSize := uint64(binary.LittleEndian.Uint32(image[eocd+12 : eocd+16]))
+	cdirOff := uint64(binary.LittleEndian.Uint32(image[eocd+16 : eocd+20]))
 	if records == 0xffff || cdirSize == 0xffffffff || cdirOff == 0xffffffff {
 		return fmt.Errorf("ZIP64 file format is not supported at link time")
 	}
 	if disk != 0 || cdirDisk != 0 || diskRecords != records {
 		return fmt.Errorf("split ZIP archives are not supported at link time")
 	}
-	if cdirOff > uint64(len(elfData)) || cdirSize > uint64(len(elfData))-cdirOff {
+	if cdirOff > uint64(len(image)) || cdirSize > uint64(len(image))-cdirOff {
 		return fmt.Errorf("zip central directory size overlaps image eof")
 	}
 	pos := cdirOff
 	stop := cdirOff + cdirSize
 	for i := 0; i < int(records); i++ {
-		asset, next, err := parseZipAsset(elfData, pos)
+		asset, next, err := parseZipAsset(image, pos)
 		if err != nil {
 			return err
 		}
@@ -1181,38 +1207,38 @@ func findZipEOCD(image []byte) (uint64, error) {
 	return 0, fmt.Errorf("zip eocd not found in last 64kb of elf even though a .zip section exists")
 }
 
-func parseZipAsset(image []byte, cdirOff uint64) (zipAsset, uint64, error) {
+func parseZipAsset(image []byte, cdirOff uint64) (ZipAsset, uint64, error) {
 	if cdirOff+zipCentralMinSize > uint64(len(image)) {
-		return zipAsset{}, 0, fmt.Errorf("zip central directory entry overlaps image eof")
+		return ZipAsset{}, 0, fmt.Errorf("zip central directory entry overlaps image eof")
 	}
 	cfile := image[cdirOff:]
 	if binary.LittleEndian.Uint32(cfile[0:4]) != zipCentralFileMagic {
-		return zipAsset{}, 0, fmt.Errorf("zip central directory entry magic corrupted")
+		return ZipAsset{}, 0, fmt.Errorf("zip central directory entry magic corrupted")
 	}
 	nameLen := uint64(binary.LittleEndian.Uint16(cfile[28:30]))
 	extraLen := uint64(binary.LittleEndian.Uint16(cfile[30:32]))
 	commentLen := uint64(binary.LittleEndian.Uint16(cfile[32:34]))
 	cfileSize := uint64(zipCentralMinSize) + nameLen + extraLen + commentLen
 	if cdirOff+cfileSize > uint64(len(image)) {
-		return zipAsset{}, 0, fmt.Errorf("zip central directory entry overlaps image eof")
+		return ZipAsset{}, 0, fmt.Errorf("zip central directory entry overlaps image eof")
 	}
 	localOff32 := binary.LittleEndian.Uint32(cfile[42:46])
 	if localOff32 == 0xffffffff ||
 		binary.LittleEndian.Uint32(cfile[20:24]) == 0xffffffff ||
 		binary.LittleEndian.Uint32(cfile[24:28]) == 0xffffffff {
-		return zipAsset{}, 0, fmt.Errorf("ZIP64 file format is not supported at link time")
+		return ZipAsset{}, 0, fmt.Errorf("ZIP64 file format is not supported at link time")
 	}
 	localOff := uint64(localOff32)
 	crc := binary.LittleEndian.Uint32(cfile[16:20])
 	compressedSize := binary.LittleEndian.Uint32(cfile[20:24])
 	localSize, err := zipLocalFileSize(image, localOff, compressedSize)
 	if err != nil {
-		return zipAsset{}, 0, err
+		return ZipAsset{}, 0, err
 	}
 	name := string(cfile[zipCentralMinSize : zipCentralMinSize+nameLen])
 	central := append([]byte(nil), image[cdirOff:cdirOff+cfileSize]...)
 	local := append([]byte(nil), image[localOff:localOff+localSize]...)
-	return zipAsset{Name: name, Local: local, Central: central, CRC32: crc, CompressedSize: compressedSize}, cdirOff + cfileSize, nil
+	return ZipAsset{Name: name, Local: local, Central: central, CRC32: crc, CompressedSize: compressedSize}, cdirOff + cfileSize, nil
 }
 
 func zipLocalFileSize(image []byte, localOff uint64, compressedSize uint32) (uint64, error) {
@@ -1258,7 +1284,7 @@ func zipDataDescriptorSize(image []byte, off uint64) (uint64, error) {
 	return 12, nil
 }
 
-func appendZipAsset(assets *[]zipAsset, asset zipAsset) error {
+func appendZipAsset(assets *[]ZipAsset, asset ZipAsset) error {
 	for _, existing := range *assets {
 		if existing.Name != asset.Name {
 			continue
@@ -1275,13 +1301,13 @@ func appendZipAsset(assets *[]zipAsset, asset zipAsset) error {
 	return nil
 }
 
-func zipAssetContentEqual(a, b zipAsset) bool {
+func zipAssetContentEqual(a, b ZipAsset) bool {
 	return a.CRC32 == b.CRC32 &&
 		a.CompressedSize == b.CompressedSize &&
 		bytes.Equal(zipLocalPayload(a), zipLocalPayload(b))
 }
 
-func zipLocalPayload(asset zipAsset) []byte {
+func zipLocalPayload(asset ZipAsset) []byte {
 	nameLen := int(binary.LittleEndian.Uint16(asset.Local[26:28]))
 	extraLen := int(binary.LittleEndian.Uint16(asset.Local[28:30]))
 	start := zipLocalMinSize + nameLen + extraLen
@@ -1301,6 +1327,145 @@ type PrintfELFHeader struct {
 	Phoff   uint64
 	Phnum   uint16
 	Raw     [64]byte
+}
+
+// InputFromImage returns an APE builder input from either a raw ELF image or a
+// single-architecture APE image produced by this package.
+func InputFromImage(image []byte) (Input, error) {
+	if len(image) >= 4 && string(image[:4]) == elfMagic {
+		arch, err := archFromELFMachine(binary.LittleEndian.Uint16(image[18:20]))
+		if err != nil {
+			return Input{}, err
+		}
+		return Input{ELF: append([]byte(nil), image...), Arch: arch}, nil
+	}
+	inputs, err := InputsFromAPE(image)
+	if err != nil {
+		return Input{}, err
+	}
+	if len(inputs) != 1 {
+		return Input{}, fmt.Errorf("APE image contains %d ELF payloads; expected exactly one", len(inputs))
+	}
+	return inputs[0], nil
+}
+
+// InputsFromAPE extracts linker payload ELFs from an APE image by following the
+// printf ELF headers in the prologue and their final program header offsets.
+func InputsFromAPE(image []byte) ([]Input, error) {
+	headers := FindPrintfELFHeaders(image)
+	if len(headers) == 0 {
+		return nil, fmt.Errorf("APE image has no printf ELF headers")
+	}
+	inputs := make([]Input, 0, len(headers))
+	seen := make(map[uint64]bool)
+	for _, h := range headers {
+		arch, err := archFromELFMachine(h.Machine)
+		if err != nil {
+			return nil, err
+		}
+		start, end, err := apePayloadRange(image, h)
+		if err != nil {
+			return nil, err
+		}
+		if seen[start] {
+			continue
+		}
+		seen[start] = true
+		elfData := append([]byte(nil), image[start:end]...)
+		normalizeExtractedELFOffsets(elfData, start)
+		inputs = append(inputs, Input{
+			ELF:  elfData,
+			Arch: arch,
+		})
+	}
+	return inputs, nil
+}
+
+func archFromELFMachine(machine uint16) (sys.ArchFamily, error) {
+	switch machine {
+	case elfMachineARM64:
+		return sys.ARM64, nil
+	case elfMachineAMD64:
+		return sys.AMD64, nil
+	default:
+		return sys.ArchFamily(0), fmt.Errorf("unsupported ELF machine 0x%x", machine)
+	}
+}
+
+func apePayloadRange(image []byte, h PrintfELFHeader) (uint64, uint64, error) {
+	if h.Phoff < 64 || h.Phoff > uint64(len(image)) {
+		return 0, 0, fmt.Errorf("APE printf ELF header has invalid e_phoff %#x", h.Phoff)
+	}
+	phentsize := uint64(binary.LittleEndian.Uint16(h.Raw[54:56]))
+	if phentsize == 0 {
+		return 0, 0, fmt.Errorf("APE printf ELF header has invalid e_phentsize")
+	}
+	phsize := uint64(h.Phnum) * phentsize
+	if phsize/phentsize != uint64(h.Phnum) || h.Phoff+phsize > uint64(len(image)) {
+		return 0, 0, fmt.Errorf("APE program header table overflows image")
+	}
+	var start uint64
+	var end uint64
+	foundLoad := false
+	for i := uint16(0); i < h.Phnum; i++ {
+		phoff := h.Phoff + uint64(i)*phentsize
+		if phoff+56 > uint64(len(image)) {
+			return 0, 0, fmt.Errorf("APE program header table overflows image")
+		}
+		phdr := image[phoff : phoff+56]
+		if binary.LittleEndian.Uint32(phdr[0:4]) != 1 {
+			continue
+		}
+		pOffset := binary.LittleEndian.Uint64(phdr[8:16])
+		pFilesz := binary.LittleEndian.Uint64(phdr[32:40])
+		if !foundLoad || pOffset < start {
+			start = pOffset
+		}
+		if pOffset+pFilesz > end {
+			end = pOffset + pFilesz
+		}
+		foundLoad = true
+	}
+	if !foundLoad {
+		return 0, 0, fmt.Errorf("APE payload has no PT_LOAD segments")
+	}
+	if start+64 > uint64(len(image)) || end > uint64(len(image)) {
+		return 0, 0, fmt.Errorf("APE payload load image overflows APE")
+	}
+	if start+64 > uint64(len(image)) || string(image[start:start+4]) != elfMagic {
+		return 0, 0, fmt.Errorf("APE payload at %#x is not an ELF image", start)
+	}
+	return start, end, nil
+}
+
+func normalizeExtractedELFOffsets(elfData []byte, skew uint64) {
+	if len(elfData) < 64 {
+		return
+	}
+	phoff := binary.LittleEndian.Uint64(elfData[32:40])
+	if phoff >= skew {
+		binary.LittleEndian.PutUint64(elfData[32:40], phoff-skew)
+	}
+	phoff = binary.LittleEndian.Uint64(elfData[32:40])
+	phnum := binary.LittleEndian.Uint16(elfData[56:58])
+	phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+	if phentsize == 0 {
+		return
+	}
+	for i := 0; i < int(phnum); i++ {
+		off := int(phoff) + i*phentsize
+		if off+56 > len(elfData) {
+			return
+		}
+		pType := binary.LittleEndian.Uint32(elfData[off : off+4])
+		if pType != 1 && pType != 2 { // PT_LOAD or PT_DYNAMIC
+			continue
+		}
+		pOffset := binary.LittleEndian.Uint64(elfData[off+8 : off+16])
+		if pOffset >= skew {
+			binary.LittleEndian.PutUint64(elfData[off+8:off+16], pOffset-skew)
+		}
+	}
 }
 
 // FindPrintfELFHeaders decodes all printf-embedded ELF headers in the first
