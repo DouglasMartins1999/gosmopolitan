@@ -55,9 +55,12 @@ const (
 	machoLCSegment64   = 0x19
 	machoLCUUID        = 0x1b
 	machoLCUnixThread  = 0x5
+	machoThreadAMD64   = 0x4
 	machoProtRead      = 0x1
 	machoProtWrite     = 0x2
 	machoProtExec      = 0x4
+
+	elfSectionSymtab = 2
 )
 
 // SupportVector describes the host families an APE image should target.
@@ -1196,61 +1199,24 @@ func makeEmbeddedElfHeader(origElf []byte, elfOffset uint64, pageSize uint64, ar
 
 func makeMachoHeader(elfData []byte, elfOffset uint64, entry uint64) []byte {
 	var buf bytes.Buffer
-	type loadSegment struct {
-		name     string
-		vmaddr   uint64
-		vmsize   uint64
-		fileoff  uint64
-		filesize uint64
-		prot     uint32
-	}
-	var loads []loadSegment
-	if len(elfData) >= 64 {
-		elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
-		elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
-		phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
-		segNames := []string{"__TEXT", "__RODATA", "__DATA"}
-		for i := 0; i < int(elfPhnum); i++ {
-			phoff := int(elfPhoff) + i*phentsize
-			if phoff+56 > len(elfData) {
-				break
-			}
-			if binary.LittleEndian.Uint32(elfData[phoff:phoff+4]) != 1 {
-				continue
-			}
-			pFlags := binary.LittleEndian.Uint32(elfData[phoff+4 : phoff+8])
-			pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
-			pVaddr := binary.LittleEndian.Uint64(elfData[phoff+16 : phoff+24])
-			pFilesz := binary.LittleEndian.Uint64(elfData[phoff+32 : phoff+40])
-			pMemsz := binary.LittleEndian.Uint64(elfData[phoff+40 : phoff+48])
-			prot := uint32(0)
-			if pFlags&4 != 0 {
-				prot |= machoProtRead
-			}
-			if pFlags&2 != 0 {
-				prot |= machoProtWrite
-			}
-			if pFlags&1 != 0 {
-				prot |= machoProtExec
-			}
-			name := "__LOAD"
-			if len(loads) < len(segNames) {
-				name = segNames[len(loads)]
-			}
-			loads = append(loads, loadSegment{name, pVaddr, pMemsz, pOffset + elfOffset, pFilesz, prot})
-		}
-	}
+	loads := machoLoadSegments(elfData, elfOffset)
 	if len(loads) == 0 {
 		elfSize := uint64(len(elfData))
-		loads = append(loads, loadSegment{"__TEXT", 0x400000, elfSize, elfOffset, elfSize, machoProtRead | machoProtExec})
+		loads = append(loads, machoLoadSegment{name: "__APE0", vmaddr: 0x400000, vmsize: elfSize, fileoff: elfOffset, filesize: elfSize, initprot: machoProtRead | machoProtExec})
 	}
+	if symEntry, ok := findELFSymbol(elfData, "_apple"); ok {
+		entry = symEntry
+	} else if symEntry, ok := findELFSymbol(elfData, "_start"); ok {
+		entry = symEntry
+	}
+	uuid := machoUUID(elfData, elfOffset)
 	binary.Write(&buf, binary.LittleEndian, uint32(machoMagic64))
 	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUTypeX64))
 	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUSubtypeX64))
 	binary.Write(&buf, binary.LittleEndian, uint32(machoFileTypeExec))
 	binary.Write(&buf, binary.LittleEndian, uint32(len(loads)+3))
 	binary.Write(&buf, binary.LittleEndian, uint32((len(loads)+1)*72+24+184))
-	binary.Write(&buf, binary.LittleEndian, uint32(machoFlagNoUndefs|machoFlagSplitSegs))
+	binary.Write(&buf, binary.LittleEndian, uint32(machoFlagNoUndefs))
 	binary.Write(&buf, binary.LittleEndian, uint32(0))
 	writeSegment64(&buf, "__PAGEZERO", 0, 0x200000, 0, 0, 0, 0)
 	for _, seg := range loads {
@@ -1258,15 +1224,14 @@ func makeMachoHeader(elfData []byte, elfOffset uint64, entry uint64) []byte {
 		if vmsize < seg.filesize {
 			vmsize = seg.filesize
 		}
-		writeSegment64(&buf, seg.name, seg.vmaddr, vmsize, seg.fileoff, seg.filesize, seg.prot, seg.prot)
+		writeSegment64(&buf, seg.name, seg.vmaddr, vmsize, seg.fileoff, seg.filesize, machoProtRead|machoProtWrite|machoProtExec, seg.initprot)
 	}
 	binary.Write(&buf, binary.LittleEndian, uint32(machoLCUUID))
 	binary.Write(&buf, binary.LittleEndian, uint32(24))
-	binary.Write(&buf, binary.LittleEndian, uint64(0x4527148ba7a513ef))
-	binary.Write(&buf, binary.LittleEndian, uint64(0x56fa865940665e8f))
+	buf.Write(uuid[:])
 	binary.Write(&buf, binary.LittleEndian, uint32(machoLCUnixThread))
 	binary.Write(&buf, binary.LittleEndian, uint32(184))
-	binary.Write(&buf, binary.LittleEndian, uint32(4))
+	binary.Write(&buf, binary.LittleEndian, uint32(machoThreadAMD64))
 	binary.Write(&buf, binary.LittleEndian, uint32(42))
 	for i := 0; i < 16; i++ {
 		binary.Write(&buf, binary.LittleEndian, uint64(0))
@@ -1277,6 +1242,133 @@ func makeMachoHeader(elfData []byte, elfOffset uint64, entry uint64) []byte {
 		binary.Write(&buf, binary.LittleEndian, uint64(0))
 	}
 	return buf.Bytes()
+}
+
+type machoLoadSegment struct {
+	name     string
+	vmaddr   uint64
+	vmsize   uint64
+	fileoff  uint64
+	filesize uint64
+	initprot uint32
+}
+
+func machoLoadSegments(elfData []byte, elfOffset uint64) []machoLoadSegment {
+	if len(elfData) < 64 {
+		return nil
+	}
+	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
+	elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
+	phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+	var loads []machoLoadSegment
+	for i := 0; i < int(elfPhnum); i++ {
+		phoff := int(elfPhoff) + i*phentsize
+		if phoff+56 > len(elfData) {
+			break
+		}
+		if binary.LittleEndian.Uint32(elfData[phoff:phoff+4]) != 1 {
+			continue
+		}
+		pFlags := binary.LittleEndian.Uint32(elfData[phoff+4 : phoff+8])
+		pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
+		pVaddr := binary.LittleEndian.Uint64(elfData[phoff+16 : phoff+24])
+		pFilesz := binary.LittleEndian.Uint64(elfData[phoff+32 : phoff+40])
+		pMemsz := binary.LittleEndian.Uint64(elfData[phoff+40 : phoff+48])
+		initprot := phdrFlagsToMachoProt(pFlags)
+		if initprot&machoProtExec != 0 {
+			initprot |= machoProtRead
+		}
+		loads = append(loads, machoLoadSegment{
+			name:     fmt.Sprintf("__APE%d", len(loads)),
+			vmaddr:   pVaddr,
+			vmsize:   pMemsz,
+			fileoff:  pOffset + elfOffset,
+			filesize: pFilesz,
+			initprot: initprot,
+		})
+	}
+	return loads
+}
+
+func phdrFlagsToMachoProt(flags uint32) uint32 {
+	var prot uint32
+	if flags&4 != 0 {
+		prot |= machoProtRead
+	}
+	if flags&2 != 0 {
+		prot |= machoProtWrite
+	}
+	if flags&1 != 0 {
+		prot |= machoProtExec
+	}
+	return prot
+}
+
+func machoUUID(elfData []byte, elfOffset uint64) [16]byte {
+	h := sha256.New()
+	var off [8]byte
+	binary.LittleEndian.PutUint64(off[:], elfOffset)
+	h.Write(off[:])
+	h.Write(elfData)
+	sum := h.Sum(nil)
+	var uuid [16]byte
+	copy(uuid[:], sum[:16])
+	return uuid
+}
+
+func findELFSymbol(elfData []byte, name string) (uint64, bool) {
+	if len(elfData) < 64 {
+		return 0, false
+	}
+	shoff := binary.LittleEndian.Uint64(elfData[40:48])
+	shentsize := int(binary.LittleEndian.Uint16(elfData[58:60]))
+	shnum := int(binary.LittleEndian.Uint16(elfData[60:62]))
+	if shoff == 0 || shentsize == 0 || shnum == 0 {
+		return 0, false
+	}
+	for i := 0; i < shnum; i++ {
+		off := int(shoff) + i*shentsize
+		if off+64 > len(elfData) {
+			return 0, false
+		}
+		if binary.LittleEndian.Uint32(elfData[off+4:off+8]) != elfSectionSymtab {
+			continue
+		}
+		link := int(binary.LittleEndian.Uint32(elfData[off+40 : off+44]))
+		if link < 0 || link >= shnum {
+			continue
+		}
+		strtabOff := int(shoff) + link*shentsize
+		if strtabOff+64 > len(elfData) {
+			continue
+		}
+		symOff := binary.LittleEndian.Uint64(elfData[off+24 : off+32])
+		symSize := binary.LittleEndian.Uint64(elfData[off+32 : off+40])
+		symEnt := binary.LittleEndian.Uint64(elfData[off+56 : off+64])
+		strOff := binary.LittleEndian.Uint64(elfData[strtabOff+24 : strtabOff+32])
+		strSize := binary.LittleEndian.Uint64(elfData[strtabOff+32 : strtabOff+40])
+		if symEnt == 0 || symOff+symSize > uint64(len(elfData)) || strOff+strSize > uint64(len(elfData)) {
+			continue
+		}
+		for pos := symOff; pos+24 <= symOff+symSize; pos += symEnt {
+			stName := binary.LittleEndian.Uint32(elfData[pos : pos+4])
+			if uint64(stName) >= strSize {
+				continue
+			}
+			symName := cstring(elfData[strOff+uint64(stName) : strOff+strSize])
+			if symName == name {
+				return binary.LittleEndian.Uint64(elfData[pos+8 : pos+16]), true
+			}
+		}
+	}
+	return 0, false
+}
+
+func cstring(b []byte) string {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		b = b[:i]
+	}
+	return string(b)
 }
 
 func writeSegment64(buf *bytes.Buffer, name string, vmaddr, vmsize, fileoff, filesize uint64, maxprot, initprot uint32) {

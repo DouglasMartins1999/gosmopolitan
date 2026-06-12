@@ -578,6 +578,56 @@ func TestNativeStrategiesAreExplicitlyUnsupported(t *testing.T) {
 	}
 }
 
+func TestMachoHeaderMatchesGenerateMachoShape(t *testing.T) {
+	elf := minimalELFWithMachoShape(t)
+	payloadOffset := uint64(HeaderSize)
+	macho := makeMachoHeader(elf, payloadOffset, 0x400000)
+	info := parseMachoInfo(t, macho)
+	if info.magic != machoMagic64 {
+		t.Fatalf("macho magic = %#x, want %#x", info.magic, machoMagic64)
+	}
+	if info.cpu != machoCPUTypeX64 || info.subcpu != machoCPUSubtypeX64 {
+		t.Fatalf("macho cpu = %#x/%#x", info.cpu, info.subcpu)
+	}
+	if info.flags != machoFlagNoUndefs {
+		t.Fatalf("macho flags = %#x, want %#x", info.flags, machoFlagNoUndefs)
+	}
+	if len(info.segments) != 3 {
+		t.Fatalf("segments = %#v, want PAGEZERO + 2 PT_LOAD segments", info.segments)
+	}
+	if info.segments[0].name != "__PAGEZERO" || info.segments[0].vmsize != 0x200000 {
+		t.Fatalf("bad PAGEZERO segment: %#v", info.segments[0])
+	}
+	if info.segments[1].name != "__APE0" || info.segments[1].fileoff != payloadOffset || info.segments[1].initprot != machoProtRead|machoProtExec {
+		t.Fatalf("bad first PT_LOAD segment: %#v", info.segments[1])
+	}
+	if info.segments[2].name != "__APE1" || info.segments[2].fileoff != payloadOffset+0x2000 || info.segments[2].initprot != machoProtRead|machoProtWrite {
+		t.Fatalf("bad second PT_LOAD segment: %#v", info.segments[2])
+	}
+	if info.threadFlavor != machoThreadAMD64 || info.threadCount != 42 {
+		t.Fatalf("bad unixthread flavor/count: %d/%d", info.threadFlavor, info.threadCount)
+	}
+	if info.rip != 0x401234 {
+		t.Fatalf("macho entry rip = %#x, want _apple", info.rip)
+	}
+	if info.uuid == ([16]byte{}) {
+		t.Fatalf("macho UUID was not populated")
+	}
+	macho2 := makeMachoHeader(elf, payloadOffset, 0x400000)
+	if !bytes.Equal(macho, macho2) {
+		t.Fatalf("macho header is not deterministic")
+	}
+}
+
+func TestMachoHeaderFallsBackToELFEntry(t *testing.T) {
+	elf := minimalELF(t, elfMachineAMD64)
+	macho := makeMachoHeader(elf, HeaderSize, 0x400000)
+	info := parseMachoInfo(t, macho)
+	if info.rip != 0x400000 {
+		t.Fatalf("macho entry rip = %#x, want ELF entry fallback", info.rip)
+	}
+}
+
 func TestPrintfELFHeadersAreAssimilateCompatible(t *testing.T) {
 	ape, err := Build(BuildConfig{
 		Inputs: []Input{
@@ -820,6 +870,129 @@ func minimalELF(t *testing.T, machine uint16) []byte {
 	binary.LittleEndian.PutUint64(elf[phoff+40:], 4096)
 	binary.LittleEndian.PutUint64(elf[phoff+48:], 4096)
 	return elf
+}
+
+func minimalELFWithMachoShape(t *testing.T) []byte {
+	t.Helper()
+	elf := make([]byte, 0x3800)
+	copy(elf, minimalELF(t, elfMachineAMD64))
+	const phoff = 64
+	binary.LittleEndian.PutUint16(elf[56:], 2)
+	second := phoff + 56
+	binary.LittleEndian.PutUint32(elf[second:], 1)   // PT_LOAD
+	binary.LittleEndian.PutUint32(elf[second+4:], 6) // PF_R|PF_W
+	binary.LittleEndian.PutUint64(elf[second+8:], 0x2000)
+	binary.LittleEndian.PutUint64(elf[second+16:], 0x402000)
+	binary.LittleEndian.PutUint64(elf[second+32:], 0x1000)
+	binary.LittleEndian.PutUint64(elf[second+40:], 0x2000)
+	binary.LittleEndian.PutUint64(elf[second+48:], 0x1000)
+
+	const (
+		symtabOff = 0x3000
+		strtabOff = 0x3100
+		shoff     = 0x3200
+	)
+	copy(elf[strtabOff:], []byte("\x00_apple\x00_start\x00"))
+	binary.LittleEndian.PutUint32(elf[symtabOff+24:], 1)          // st_name _apple
+	elf[symtabOff+24+4] = 0x12                                    // STB_GLOBAL|STT_FUNC
+	binary.LittleEndian.PutUint16(elf[symtabOff+24+6:], 1)        // st_shndx
+	binary.LittleEndian.PutUint64(elf[symtabOff+24+8:], 0x401234) // st_value
+	binary.LittleEndian.PutUint32(elf[symtabOff+48:], 8)          // st_name _start
+	elf[symtabOff+48+4] = 0x12
+	binary.LittleEndian.PutUint16(elf[symtabOff+48+6:], 1)
+	binary.LittleEndian.PutUint64(elf[symtabOff+48+8:], 0x405678)
+
+	// Section 1: dummy allocated text, Section 2: symtab, Section 3: strtab.
+	binary.LittleEndian.PutUint32(elf[shoff+64+8:], 6) // SHF_ALLOC|SHF_EXECINSTR
+	binary.LittleEndian.PutUint64(elf[shoff+64+16:], 0x400000)
+	binary.LittleEndian.PutUint64(elf[shoff+64+24:], 0)
+	binary.LittleEndian.PutUint64(elf[shoff+64+32:], 0x1000)
+
+	symSh := shoff + 2*64
+	binary.LittleEndian.PutUint32(elf[symSh+4:], elfSectionSymtab)
+	binary.LittleEndian.PutUint64(elf[symSh+24:], symtabOff)
+	binary.LittleEndian.PutUint64(elf[symSh+32:], 72)
+	binary.LittleEndian.PutUint32(elf[symSh+40:], 3) // sh_link -> strtab
+	binary.LittleEndian.PutUint32(elf[symSh+44:], 1) // sh_info
+	binary.LittleEndian.PutUint64(elf[symSh+56:], 24)
+
+	strSh := shoff + 3*64
+	binary.LittleEndian.PutUint32(elf[strSh+4:], 3) // SHT_STRTAB
+	binary.LittleEndian.PutUint64(elf[strSh+24:], strtabOff)
+	binary.LittleEndian.PutUint64(elf[strSh+32:], 16)
+
+	binary.LittleEndian.PutUint64(elf[40:], shoff)
+	binary.LittleEndian.PutUint16(elf[58:], 64)
+	binary.LittleEndian.PutUint16(elf[60:], 4)
+	return elf
+}
+
+type machoTestInfo struct {
+	magic        uint32
+	cpu          uint32
+	subcpu       uint32
+	flags        uint32
+	uuid         [16]byte
+	threadFlavor uint32
+	threadCount  uint32
+	rip          uint64
+	segments     []machoTestSegment
+}
+
+type machoTestSegment struct {
+	name     string
+	vmaddr   uint64
+	vmsize   uint64
+	fileoff  uint64
+	filesize uint64
+	maxprot  uint32
+	initprot uint32
+}
+
+func parseMachoInfo(t *testing.T, macho []byte) machoTestInfo {
+	t.Helper()
+	if len(macho) < 32 {
+		t.Fatalf("truncated macho")
+	}
+	info := machoTestInfo{
+		magic:  binary.LittleEndian.Uint32(macho[0:4]),
+		cpu:    binary.LittleEndian.Uint32(macho[4:8]),
+		subcpu: binary.LittleEndian.Uint32(macho[8:12]),
+		flags:  binary.LittleEndian.Uint32(macho[24:28]),
+	}
+	ncmds := int(binary.LittleEndian.Uint32(macho[16:20]))
+	off := 32
+	for i := 0; i < ncmds; i++ {
+		if off+8 > len(macho) {
+			t.Fatalf("truncated load command %d", i)
+		}
+		cmd := binary.LittleEndian.Uint32(macho[off : off+4])
+		size := int(binary.LittleEndian.Uint32(macho[off+4 : off+8]))
+		if size < 8 || off+size > len(macho) {
+			t.Fatalf("bad load command %d size %d", i, size)
+		}
+		switch cmd {
+		case machoLCSegment64:
+			seg := machoTestSegment{
+				name:     cstring(macho[off+8 : off+24]),
+				vmaddr:   binary.LittleEndian.Uint64(macho[off+24 : off+32]),
+				vmsize:   binary.LittleEndian.Uint64(macho[off+32 : off+40]),
+				fileoff:  binary.LittleEndian.Uint64(macho[off+40 : off+48]),
+				filesize: binary.LittleEndian.Uint64(macho[off+48 : off+56]),
+				maxprot:  binary.LittleEndian.Uint32(macho[off+56 : off+60]),
+				initprot: binary.LittleEndian.Uint32(macho[off+60 : off+64]),
+			}
+			info.segments = append(info.segments, seg)
+		case machoLCUUID:
+			copy(info.uuid[:], macho[off+8:off+24])
+		case machoLCUnixThread:
+			info.threadFlavor = binary.LittleEndian.Uint32(macho[off+8 : off+12])
+			info.threadCount = binary.LittleEndian.Uint32(macho[off+12 : off+16])
+			info.rip = binary.LittleEndian.Uint64(macho[off+16+16*8 : off+16+17*8])
+		}
+		off += size
+	}
+	return info
 }
 
 func apeShellScript(t *testing.T, ape []byte) []byte {

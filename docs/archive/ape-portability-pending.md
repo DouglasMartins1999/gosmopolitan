@@ -43,6 +43,10 @@ the boundary between completed infrastructure and remaining compatibility work.
 - The synthetic Mach-O patch area is allocated after the generated shell script
   while preserving the first 4 KiB text-only Unix safety region, avoiding hidden
   overlap between a growing prologue and binary header bytes.
+- The embedded Darwin amd64 Mach-O morph header now follows `GenerateMacho`
+  shape more closely: `__PAGEZERO`, PT_LOAD-derived `__APE*` segments,
+  deterministic `LC_UUID`, and `LC_UNIXTHREAD` selecting `_apple`, `_start`,
+  or the ELF entry fallback.
 - Darwin amd64 `--assimilate` has been validated on Big Sur using a copy of
   `hello.com`; it morphs the file into a native Mach-O x86_64 executable that
   runs directly.
@@ -71,9 +75,8 @@ the boundary between completed infrastructure and remaining compatibility work.
 - The current PE header is synthetic and should be replaced by real PE fixup:
   section table, RVAs, imports, `e_lfanew`, image alignment, and support-vector
   behavior.
-- The current Mach-O header is simplified and should be replaced by parity with
-  `GenerateMacho`: PT_LOAD-derived segments, `__PAGEZERO`, deterministic
-  `LC_UUID`, and correct `LC_UNIXTHREAD`.
+- Native `kMacho` output is still not enabled as a standalone strategy; current
+  work covers the embedded Darwin amd64 morph header used by APE assimilation.
 - Full `ThirdPass` behavior is still pending: minload/maxload planning, ELF
   congruence, PE 64 KiB image-base constraints, Mach-O restrictions, and offset
   relocations.
