@@ -23,6 +23,11 @@ const (
 	pageSize4K  = 4096
 	pageSize16K = 16384
 
+	dosPEHeaderOffset      = 0x80
+	dosELfanewOffset       = 0x3c
+	apeWindowsScriptOffset = 0x400
+	apeUnixScriptOffset    = 0x80
+
 	elfMagic        = "\x7fELF"
 	elfClass64      = 2
 	elfDataLSB      = 1
@@ -888,23 +893,44 @@ func apeHeredoc(payloads []payload, loaders DarwinLoaders, support SupportVector
 
 func writeAPEPrefix(header []byte, support SupportVector, heredoc string) int {
 	if support&SupportWindows != 0 {
-		copy(header[0:9], []byte("MZqFpD='\n"))
-		closeQuote := []byte("' <<'" + heredoc + "'\n")
-		closeQuoteOffset := 0x3C - len(closeQuote)
-		for i := 9; i < closeQuoteOffset; i++ {
+		copy(header, []byte("MZqFpD='\n\n"))
+		finishGeneratingDosHeader(header, len("MZqFpD='\n\n"), heredoc, dosPEHeaderOffset)
+		for i := dosELfanewOffset + 4; i < dosPEHeaderOffset; i++ {
 			header[i] = ' '
 		}
-		copy(header[closeQuoteOffset:], closeQuote)
-		binary.LittleEndian.PutUint32(header[0x3C:], 0x80)
-		for i := 0x40; i < 0x80; i++ {
-			header[i] = ' '
-		}
-		return 0x400
+		return apeWindowsScriptOffset
 	}
 	copy(header[0:8], []byte("jartsr='"))
 	header[8] = '\n'
 	copy(header[9:], []byte("'\n: <<'"+heredoc+"'\n"))
-	return 0x80
+	return apeUnixScriptOffset
+}
+
+func finishGeneratingDosHeader(header []byte, off int, heredoc string, peHeaderOffset uint32) {
+	write16 := func(v uint16) {
+		binary.LittleEndian.PutUint16(header[off:], v)
+		off += 2
+	}
+	write16(0x1000) // MZ: lowers upper bound load / 16.
+	write16(0xf800) // MZ: rolls greed on bss.
+	write16(0)      // MZ: lower bound on stack segment.
+	write16(0)      // MZ: initial stack pointer.
+	write16(0)      // MZ: checksum.
+	write16(0x0100) // MZ: initial instruction pointer.
+	write16(0x0800) // MZ: increases code segment load lower bound.
+	write16(0x0040) // MZ: relocation table offset.
+	write16(0)      // MZ: overlay number.
+	write16(0)      // MZ: overlay information.
+	write16(0)
+	write16(0)
+	write16(0)
+	write16(0)
+	write16(0)
+
+	terminator := []byte("' <<'" + heredoc + "'\n")
+	terminatorOffset := dosELfanewOffset - len(terminator)
+	copy(header[terminatorOffset:], terminator)
+	binary.LittleEndian.PutUint32(header[dosELfanewOffset:], peHeaderOffset)
 }
 
 func makeEmbeddedElfHeader(origElf []byte, elfOffset uint64, pageSize uint64, arch sys.ArchFamily) []byte {

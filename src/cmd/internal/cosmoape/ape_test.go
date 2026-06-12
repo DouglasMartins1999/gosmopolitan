@@ -137,6 +137,53 @@ func TestAPEHeredocIsDeterministicAndContentNamed(t *testing.T) {
 	}
 }
 
+func TestAPEWindowsDosHeaderMatchesCosmopolitanShape(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(ape, []byte("MZqFpD='\n\n")) {
+		t.Fatalf("bad DOS magic prefix: %q", ape[:10])
+	}
+	want16 := []uint16{
+		0x1000,
+		0xf800,
+		0,
+		0,
+		0,
+		0x0100,
+		0x0800,
+		0x0040,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+	}
+	for i, want := range want16 {
+		off := len("MZqFpD='\n\n") + i*2
+		if got := binary.LittleEndian.Uint16(ape[off:]); got != want {
+			t.Fatalf("DOS word at %#x = %#x, want %#x", off, got, want)
+		}
+	}
+	if got := binary.LittleEndian.Uint32(ape[dosELfanewOffset:]); got != dosPEHeaderOffset {
+		t.Fatalf("e_lfanew = %#x, want %#x", got, dosPEHeaderOffset)
+	}
+	if got := string(ape[dosPEHeaderOffset : dosPEHeaderOffset+4]); got != "PE\x00\x00" {
+		t.Fatalf("PE header at e_lfanew = %q", got)
+	}
+	if !bytes.Contains(ape[:dosELfanewOffset], []byte("' <<'justine")) {
+		t.Fatalf("DOS prefix missing deterministic heredoc terminator: %q", ape[:dosELfanewOffset])
+	}
+	if off, ok := FindShellScriptOffset(ape); !ok || off < apeWindowsScriptOffset {
+		t.Fatalf("script offset = %d, %v, want at or after %d", off, ok, apeWindowsScriptOffset)
+	}
+}
+
 func TestUnixOnlyAPEUsesDeterministicHeredoc(t *testing.T) {
 	ape, err := Build(BuildConfig{
 		Inputs:  []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
