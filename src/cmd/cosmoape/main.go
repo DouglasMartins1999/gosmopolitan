@@ -28,10 +28,12 @@ func main() {
 	var loaderAMD64 string
 	var loaderARM64 string
 	var unixOnly bool
+	var strategyFlag string
 	flag.StringVar(&out, "o", "", "output APE path")
 	flag.StringVar(&loaderAMD64, "loader-amd64", "", "gzip-compressed Darwin amd64 APE loader")
 	flag.StringVar(&loaderARM64, "loader-arm64", "", "gzip-compressed Darwin arm64 APE loader")
 	flag.BoolVar(&unixOnly, "unix-only", false, "use jartsr Unix-only APE magic and omit PE/Windows headers")
+	flag.StringVar(&strategyFlag, "strategy", "auto", "output strategy: auto, ape, elf, pe, macho")
 	flag.Usage = usage
 	flag.Parse()
 	if out == "" || flag.NArg() == 0 {
@@ -57,16 +59,38 @@ func main() {
 	if unixOnly {
 		support = cosmoape.SupportUnix | cosmoape.SupportXNU
 	}
+	strategy, err := parseStrategy(strategyFlag)
+	if err != nil {
+		log.Fatal(err)
+	}
 	ape, err := cosmoape.Build(cosmoape.BuildConfig{
-		Inputs:  inputs,
-		Loaders: loaders,
-		Support: support,
+		Inputs:   inputs,
+		Loaders:  loaders,
+		Support:  support,
+		Strategy: strategy,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
 	if err := os.WriteFile(out, ape, 0755); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func parseStrategy(s string) (cosmoape.Strategy, error) {
+	switch s {
+	case "", "auto":
+		return cosmoape.StrategyAuto, nil
+	case "ape":
+		return cosmoape.StrategyAPE, nil
+	case "elf":
+		return cosmoape.StrategyELF, nil
+	case "pe":
+		return cosmoape.StrategyPE, nil
+	case "macho":
+		return cosmoape.StrategyMacho, nil
+	default:
+		return cosmoape.StrategyAuto, fmt.Errorf("unknown strategy %q", s)
 	}
 }
 

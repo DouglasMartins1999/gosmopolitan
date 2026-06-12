@@ -117,6 +117,34 @@ func TestUnixOnlyAPEUsesJartsrAndAvoidsEarlyNUL(t *testing.T) {
 	}
 }
 
+func TestAutoStrategyPreservesAPEContainer(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs:   []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Strategy: StrategyAuto,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(ape, []byte("MZqFpD='\n")) {
+		t.Fatalf("auto strategy did not produce APE magic: %q", ape[:8])
+	}
+}
+
+func TestNativeStrategiesAreExplicitlyUnsupported(t *testing.T) {
+	for _, strategy := range []Strategy{StrategyELF, StrategyPE, StrategyMacho} {
+		_, err := Build(BuildConfig{
+			Inputs:   []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+			Strategy: strategy,
+		})
+		if err == nil {
+			t.Fatalf("%s strategy unexpectedly succeeded", strategy)
+		}
+		if !bytes.Contains([]byte(err.Error()), []byte("not implemented")) {
+			t.Fatalf("%s strategy error = %v, want not implemented", strategy, err)
+		}
+	}
+}
+
 func TestPrintfELFHeadersAreAssimilateCompatible(t *testing.T) {
 	ape, err := Build(BuildConfig{
 		Inputs: []Input{
@@ -171,9 +199,11 @@ func TestFatAPEUnixExtractionUsesExactPayloadRanges(t *testing.T) {
 		t.Fatalf("fat APE must not extract payloads with tail-to-EOF")
 	}
 	spans := ParseDDSpans(ape[:HeaderSize])
+	amd64Offset := uint64(HeaderSize)
+	arm64Offset := alignELFOffset(amd64Offset+uint64(len(amd64ELF)), sys.ARM64)
 	want := map[uint64]uint64{
-		HeaderSize:                         uint64(len(amd64ELF)),
-		HeaderSize + uint64(len(amd64ELF)): uint64(len(arm64ELF)),
+		amd64Offset: uint64(len(amd64ELF)),
+		arm64Offset: uint64(len(arm64ELF)),
 	}
 	for _, span := range spans {
 		if size, ok := want[span.Offset]; ok && span.Size == size {
@@ -182,6 +212,28 @@ func TestFatAPEUnixExtractionUsesExactPayloadRanges(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("missing exact payload dd spans: %#v; got %#v", want, spans)
+	}
+}
+
+func TestPlanLayoutAlignsEachPayloadForArchitecture(t *testing.T) {
+	layout, err := planLayout([]Input{
+		{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64},
+		{ELF: minimalELF(t, elfMachineARM64), Arch: sys.ARM64},
+	}, HeaderSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(layout.Payloads) != 2 {
+		t.Fatalf("payloads = %d, want 2", len(layout.Payloads))
+	}
+	if got := layout.Payloads[0].Offset % pageSize4K; got != 0 {
+		t.Fatalf("amd64 payload offset alignment = %d, want 0", got)
+	}
+	if got := layout.Payloads[1].Offset % pageSize16K; got != 0 {
+		t.Fatalf("arm64 payload offset alignment = %d, want 0", got)
+	}
+	if layout.Payloads[1].Offset < layout.Payloads[0].Offset+layout.Payloads[0].Size {
+		t.Fatalf("payloads overlap: %#v", layout.Payloads)
 	}
 }
 

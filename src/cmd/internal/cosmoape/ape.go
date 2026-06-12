@@ -55,6 +55,36 @@ const (
 
 const DefaultSupport = SupportUnix | SupportXNU | SupportWindows
 
+// Strategy is the outer executable container selected by the builder. It
+// mirrors Cosmopolitan apelink's high-level strategies, while keeping APE as
+// the default portable GOOS=cosmo output.
+type Strategy int
+
+const (
+	StrategyAuto Strategy = iota
+	StrategyAPE
+	StrategyELF
+	StrategyPE
+	StrategyMacho
+)
+
+func (s Strategy) String() string {
+	switch s {
+	case StrategyAuto:
+		return "auto"
+	case StrategyAPE:
+		return "ape"
+	case StrategyELF:
+		return "elf"
+	case StrategyPE:
+		return "pe"
+	case StrategyMacho:
+		return "macho"
+	default:
+		return fmt.Sprintf("Strategy(%d)", int(s))
+	}
+}
+
 // DarwinLoaders are gzip-compressed APE loaders embedded in the shell prologue.
 type DarwinLoaders struct {
 	ARM64 []byte
@@ -88,9 +118,10 @@ type Input struct {
 
 // BuildConfig configures APE generation.
 type BuildConfig struct {
-	Inputs  []Input
-	Loaders DarwinLoaders
-	Support SupportVector
+	Inputs   []Input
+	Loaders  DarwinLoaders
+	Support  SupportVector
+	Strategy Strategy
 }
 
 // Build wraps one or more linker-produced ELFs as an APE file.
@@ -101,24 +132,18 @@ func Build(cfg BuildConfig) ([]byte, error) {
 	if cfg.Support == 0 {
 		cfg.Support = DefaultSupport
 	}
-	payloads := make([]payload, 0, len(cfg.Inputs))
-	nextPayloadOffset := uint64(HeaderSize)
-	for _, input := range cfg.Inputs {
-		elfData := append([]byte(nil), input.ELF...)
-		if len(elfData) < 64 || string(elfData[0:4]) != elfMagic {
-			return nil, fmt.Errorf("input file is not a valid ELF binary")
-		}
-		if input.Arch == sys.AMD64 {
-			elfData = EmitDynRela(elfData)
-		}
-		nextPayloadOffset = align(nextPayloadOffset, pageSize4K)
-		payloads = append(payloads, payload{
-			ELF:    elfData,
-			Arch:   input.Arch,
-			Offset: nextPayloadOffset,
-			Size:   uint64(len(elfData)),
-		})
-		nextPayloadOffset += uint64(len(elfData))
+	strategy, err := chooseStrategy(cfg)
+	if err != nil {
+		return nil, err
+	}
+	layout, err := planLayout(cfg.Inputs, HeaderSize)
+	if err != nil {
+		return nil, err
+	}
+	payloads := layout.Payloads
+
+	if strategy != StrategyAPE {
+		return nil, fmt.Errorf("%s strategy is not implemented yet", strategy)
 	}
 
 	header, err := makeAPEHeader(payloads, cfg.Loaders, cfg.Support)
@@ -126,7 +151,7 @@ func Build(cfg BuildConfig) ([]byte, error) {
 		return nil, err
 	}
 
-	out := make([]byte, int(nextPayloadOffset))
+	out := make([]byte, int(layout.Size))
 	copy(out, header)
 	for _, p := range payloads {
 		elfData := append([]byte(nil), p.ELF...)
@@ -134,6 +159,59 @@ func Build(cfg BuildConfig) ([]byte, error) {
 		copy(out[p.Offset:], elfData)
 	}
 	return out, nil
+}
+
+func chooseStrategy(cfg BuildConfig) (Strategy, error) {
+	if cfg.Strategy != StrategyAuto {
+		switch cfg.Strategy {
+		case StrategyAPE, StrategyELF, StrategyPE, StrategyMacho:
+			return cfg.Strategy, nil
+		default:
+			return StrategyAuto, fmt.Errorf("unknown APE strategy %d", int(cfg.Strategy))
+		}
+	}
+	// Preserve GOOS=cosmo's portable semantics. Even when a support vector only
+	// names one family, auto still means "portable APE container" rather than an
+	// assimilated native executable.
+	return StrategyAPE, nil
+}
+
+type layoutPlan struct {
+	HeaderSize uint64
+	Payloads   []payload
+	Size       uint64
+}
+
+func planLayout(inputs []Input, headerSize uint64) (layoutPlan, error) {
+	if headerSize == 0 {
+		return layoutPlan{}, fmt.Errorf("missing APE header size")
+	}
+	layout := layoutPlan{
+		HeaderSize: headerSize,
+		Payloads:   make([]payload, 0, len(inputs)),
+		Size:       headerSize,
+	}
+	for _, input := range inputs {
+		elfData := append([]byte(nil), input.ELF...)
+		if len(elfData) < 64 || string(elfData[0:4]) != elfMagic {
+			return layoutPlan{}, fmt.Errorf("input file is not a valid ELF binary")
+		}
+		if input.Arch == sys.AMD64 {
+			elfData = EmitDynRela(elfData)
+		}
+		layout.Size = alignELFOffset(layout.Size, input.Arch)
+		layout.Payloads = append(layout.Payloads, payload{
+			ELF:    elfData,
+			Arch:   input.Arch,
+			Offset: layout.Size,
+			Size:   uint64(len(elfData)),
+		})
+		layout.Size += uint64(len(elfData))
+	}
+	if err := validatePayloads(layout.Payloads); err != nil {
+		return layoutPlan{}, err
+	}
+	return layout, nil
 }
 
 type payload struct {
@@ -161,6 +239,14 @@ func patchPayloadOffsets(elfData []byte, payloadOffset uint64) {
 
 func align(x uint64, a uint64) uint64 {
 	return (x + a - 1) &^ (a - 1)
+}
+
+func alignELFOffset(offset uint64, arch sys.ArchFamily) uint64 {
+	pageSize := uint64(pageSize4K)
+	if arch == sys.ARM64 {
+		pageSize = pageSize16K
+	}
+	return align(offset, pageSize)
 }
 
 func archName(arch sys.ArchFamily) string {
