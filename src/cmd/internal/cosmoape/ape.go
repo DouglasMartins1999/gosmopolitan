@@ -44,6 +44,17 @@ const (
 	machoProtExec      = 0x4
 )
 
+// SupportVector describes the host families an APE image should target.
+type SupportVector uint32
+
+const (
+	SupportUnix SupportVector = 1 << iota
+	SupportXNU
+	SupportWindows
+)
+
+const DefaultSupport = SupportUnix | SupportXNU | SupportWindows
+
 // DarwinLoaders are gzip-compressed APE loaders embedded in the shell prologue.
 type DarwinLoaders struct {
 	ARM64 []byte
@@ -79,12 +90,16 @@ type Input struct {
 type BuildConfig struct {
 	Inputs  []Input
 	Loaders DarwinLoaders
+	Support SupportVector
 }
 
 // Build wraps one or more linker-produced ELFs as an APE file.
 func Build(cfg BuildConfig) ([]byte, error) {
 	if len(cfg.Inputs) == 0 {
 		return nil, fmt.Errorf("missing ELF input")
+	}
+	if cfg.Support == 0 {
+		cfg.Support = DefaultSupport
 	}
 	payloads := make([]payload, 0, len(cfg.Inputs))
 	nextPayloadOffset := uint64(HeaderSize)
@@ -106,7 +121,7 @@ func Build(cfg BuildConfig) ([]byte, error) {
 		nextPayloadOffset += uint64(len(elfData))
 	}
 
-	header, err := makeAPEHeader(payloads, cfg.Loaders)
+	header, err := makeAPEHeader(payloads, cfg.Loaders, cfg.Support)
 	if err != nil {
 		return nil, err
 	}
@@ -312,6 +327,22 @@ func parseDDArg(line []byte, name string) (uint64, bool) {
 	return n, i > start
 }
 
+// FindShellScriptOffset returns the offset immediately after the historical
+// APE shell marker used by assimilate to skip the MZ/DOS prologue.
+func FindShellScriptOffset(image []byte) (int, bool) {
+	limit := len(image)
+	if limit > 4096 {
+		limit = 4096
+	}
+	if i := bytes.Index(image[:limit], []byte("'\n#'\"\n")); i >= 0 {
+		return i + len("'\n#'\"\n"), true
+	}
+	if i := bytes.Index(image[:limit], []byte("#'\"\n")); i >= 0 {
+		return i + len("#'\"\n"), true
+	}
+	return 0, false
+}
+
 // EmitDynRela scans non-executable PT_LOAD segments for absolute pointers and
 // generates R_X86_64_RELATIVE entries in .rela.dyn.
 func EmitDynRela(elfData []byte) []byte {
@@ -462,7 +493,7 @@ func EmitDynRela(elfData []byte) []byte {
 	return newData
 }
 
-func makeAPEHeader(payloads []payload, loaders DarwinLoaders) ([]byte, error) {
+func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVector) ([]byte, error) {
 	if err := validatePayloads(payloads); err != nil {
 		return nil, err
 	}
@@ -484,20 +515,32 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders) ([]byte, error) {
 		machoSize = len(machoHeader)
 	}
 
-	copy(header[0:8], []byte("MZqFpD='"))
-	header[8] = '\n'
-	for i := 9; i < 0x3C; i++ {
-		header[i] = ' '
+	scriptOffset := 0x400
+	if support&SupportWindows != 0 {
+		copy(header[0:8], []byte("MZqFpD='"))
+		header[8] = '\n'
+		closeQuote := []byte("' <<'__APE__'\n")
+		closeQuoteOffset := 0x3C - len(closeQuote)
+		for i := 9; i < closeQuoteOffset; i++ {
+			header[i] = ' '
+		}
+		copy(header[closeQuoteOffset:], closeQuote)
+		binary.LittleEndian.PutUint32(header[0x3C:], 0x80)
+		for i := 0x40; i < 0x80; i++ {
+			header[i] = ' '
+		}
+	} else {
+		copy(header[0:8], []byte("jartsr='"))
+		header[8] = '\n'
+		copy(header[9:], []byte("'\n: <<'__APE__'\n"))
+		scriptOffset = 0x80
 	}
-	binary.LittleEndian.PutUint32(header[0x3C:], 0x80)
-	for i := 0x40; i < 0x80; i++ {
-		header[i] = ' '
-	}
-	heredocStart := []byte("'\n: <<'__APE__'\n")
-	copy(header[0x40:], heredocStart)
 
 	var script bytes.Buffer
 	script.WriteString("__APE__\n")
+	// Historical APE tools, including Cosmopolitan assimilate, scan for this
+	// marker to find where the shell script starts after the DOS/MZ prologue.
+	script.WriteString("#'\"\n")
 	for _, p := range payloads {
 		pageSize := uint64(pageSize4K)
 		if p.Arch == sys.ARM64 {
@@ -600,9 +643,15 @@ exit 1
 `)
 
 	scriptBytes := script.Bytes()
-	scriptOffset := 0x400
 	if len(scriptBytes) > HeaderSize-scriptOffset {
 		return nil, fmt.Errorf("APE shell script too large: %d bytes", len(scriptBytes))
+	}
+	if support&SupportWindows == 0 {
+		for i := 0; i < scriptOffset; i++ {
+			if header[i] == 0 {
+				header[i] = '\n'
+			}
+		}
 	}
 	copy(header[scriptOffset:], scriptBytes)
 
@@ -650,7 +699,9 @@ exit 1
 		}
 	}
 
-	writePEHeader(header, payloads[0].Arch)
+	if support&SupportWindows != 0 {
+		writePEHeader(header, payloads[0].Arch)
+	}
 	if machoSize > 0 && machoOffset+machoSize <= HeaderSize {
 		copy(header[machoOffset:], machoHeader)
 	}

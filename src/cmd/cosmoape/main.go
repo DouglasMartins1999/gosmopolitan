@@ -27,9 +27,11 @@ func main() {
 	var out string
 	var loaderAMD64 string
 	var loaderARM64 string
+	var unixOnly bool
 	flag.StringVar(&out, "o", "", "output APE path")
 	flag.StringVar(&loaderAMD64, "loader-amd64", "", "gzip-compressed Darwin amd64 APE loader")
 	flag.StringVar(&loaderARM64, "loader-arm64", "", "gzip-compressed Darwin arm64 APE loader")
+	flag.BoolVar(&unixOnly, "unix-only", false, "use jartsr Unix-only APE magic and omit PE/Windows headers")
 	flag.Usage = usage
 	flag.Parse()
 	if out == "" || flag.NArg() == 0 {
@@ -51,9 +53,14 @@ func main() {
 		AMD64: readOptional(loaderAMD64),
 		ARM64: readOptional(loaderARM64),
 	}
+	support := cosmoape.DefaultSupport
+	if unixOnly {
+		support = cosmoape.SupportUnix | cosmoape.SupportXNU
+	}
 	ape, err := cosmoape.Build(cosmoape.BuildConfig{
 		Inputs:  inputs,
 		Loaders: loaders,
+		Support: support,
 	})
 	if err != nil {
 		log.Fatal(err)

@@ -34,6 +34,7 @@ func TestBuildSingleAPEHeaderInvariants(t *testing.T) {
 		[]byte(".ape-go-x86_64-"),
 		[]byte(".ape-go-arm64-"),
 		[]byte("Darwin*)"),
+		[]byte("#'\"\n"),
 	} {
 		if !bytes.Contains(ape[:HeaderSize], want) {
 			t.Fatalf("header missing %q", want)
@@ -71,6 +72,48 @@ func TestBuildFatAPEHasMultipleELFHeadersAndPayloads(t *testing.T) {
 	}
 	if got := bytes.Count(ape, []byte(elfMagic)); got < 2 {
 		t.Fatalf("ELF payload magic count = %d, want at least 2", got)
+	}
+}
+
+func TestShellScriptMarkerIsAssimilateCompatible(t *testing.T) {
+	ape, err := BuildSingle(SingleInput{
+		ELF:  minimalELF(t, elfMachineAMD64),
+		Arch: sys.AMD64,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, ok := FindShellScriptOffset(ape)
+	if !ok {
+		t.Fatalf("missing assimilate-compatible shell script marker")
+	}
+	if off >= 4096 {
+		t.Fatalf("shell script marker offset = %d, want first 4096 bytes", off)
+	}
+	if !bytes.HasPrefix(ape[off:], []byte("printf '")) {
+		t.Fatalf("shell script does not start at printf after marker: %q", ape[off:off+16])
+	}
+}
+
+func TestUnixOnlyAPEUsesJartsrAndAvoidsEarlyNUL(t *testing.T) {
+	ape, err := Build(BuildConfig{
+		Inputs:  []Input{{ELF: minimalELF(t, elfMachineAMD64), Arch: sys.AMD64}},
+		Support: SupportUnix | SupportXNU,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(ape, []byte("jartsr='\n")) {
+		t.Fatalf("bad Unix-only magic: %q", ape[:8])
+	}
+	if bytes.Contains(ape[:4096], []byte{0}) {
+		t.Fatalf("Unix-only prologue contains NUL in first 4096 bytes")
+	}
+	if bytes.Contains(ape[:4096], []byte("PE\x00\x00")) {
+		t.Fatalf("Unix-only prologue should not contain PE header")
+	}
+	if _, ok := FindShellScriptOffset(ape); !ok {
+		t.Fatalf("Unix-only prologue missing APE shell marker")
 	}
 }
 
