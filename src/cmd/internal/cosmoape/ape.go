@@ -1979,11 +1979,11 @@ func writeShellPreamble(script *shellBuilder, loaders DarwinLoaders) {
 	script.line("o=${0:-$PWD/a.out}")
 	script.line("case \"$o\" in */*) ;; *) q=$(command -v \"$o\" 2>/dev/null) && o=$q ;; esac")
 	script.line("case \"$o\" in /*) ;; *) d=${o%/*}; b=${o##*/}; [ \"$d\" = \"$o\" ] && d=.; q=$(cd \"$d\" 2>/dev/null && pwd -P) && o=$q/$b ;; esac")
-	if hasDarwinLoader(loaders) {
-		script.line("[ x\"$1\" != x--assimilate ] && type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\"")
-	}
 	script.line("m=$(uname -m 2>/dev/null) || m=x86_64")
 	script.line("k=$(uname -s 2>/dev/null) || k=unknown")
+	if hasDarwinLoader(loaders) {
+		script.line("[ x\"$1\" != x--assimilate ] && [ x\"$k\" != xDarwin ] && type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\"")
+	}
 	if hasDarwinLoader(loaders) {
 		script.line("t=\"${TMPDIR:-${HOME:-.}}/.ape-" + apeCacheVersion + "\"")
 	}

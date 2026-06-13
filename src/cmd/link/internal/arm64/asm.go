@@ -868,6 +868,9 @@ func archreloc(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, r loade
 			return val, nExtReloc, isOk
 
 		case objabi.R_ARM64_TLS_IE:
+			if target.IsCosmo() && target.IsElf() {
+				break
+			}
 			nExtReloc = 2 // need two ELF relocations. see elfreloc1
 			return val, nExtReloc, isOk
 
@@ -1128,10 +1131,22 @@ func extreloc(target *ld.Target, ldr *loader.Loader, r loader.Reloc, s loader.Sy
 		objabi.R_ARM64_PCREL_LDST64,
 		objabi.R_ADDRARM64:
 		rr := ld.ExtrelocViaOuterSym(ldr, r, s)
+		if target.IsElf() && rr.Xsym != 0 && ldr.SymLocalElfSym(rr.Xsym) == 0 && ldr.SymElfSym(rr.Xsym) == 0 {
+			sect := ldr.SymSect(rr.Xsym)
+			if sect == nil || sect.Sym == 0 {
+				return loader.ExtReloc{}, false
+			}
+			rr.Xadd += ldr.SymValue(rr.Xsym) - int64(sect.Vaddr)
+			rr.Xsym = sect.Sym
+		}
 		return rr, true
 	case objabi.R_CALLARM64,
-		objabi.R_ARM64_TLS_LE,
-		objabi.R_ARM64_TLS_IE:
+		objabi.R_ARM64_TLS_LE:
+		return ld.ExtrelocSimple(ldr, r), true
+	case objabi.R_ARM64_TLS_IE:
+		if target.IsCosmo() && target.IsElf() {
+			return loader.ExtReloc{}, false
+		}
 		return ld.ExtrelocSimple(ldr, r), true
 	}
 	return loader.ExtReloc{}, false

@@ -38,6 +38,12 @@ the boundary between completed infrastructure and remaining compatibility work.
 - The shell path fallback and machine dispatch are closer to `apelink.c`, using
   one resolved `$m`/`$k` pair and a versioned `.ape-gosmo1` loader cache base
   with arch/hash suffixes.
+- `GOOS=cosmo GOARCH=arm64` builds again after teaching the linker to keep
+  Cosmo/ELF arm64 section-relative and TLS IE relocations internal to the ELF
+  relocation stream. The Apple Silicon loader also accepts PIE-style
+  `PT_INTERP`/`PT_DYNAMIC`, maps `ET_DYN` payloads relative to `virtmin`, applies
+  `R_AARCH64_RELATIVE` entries from `PT_DYNAMIC`, and runs `hello.com` via both
+  `sh` and `zsh`.
 - The prologue generator now has documented region constants, a `shellBuilder`,
   testable placeholder patching and header padding helpers, uniform `|| exit`
   spelling, broader architecture aliases, and tests for Unix-only/MZ/jartsr
@@ -125,10 +131,10 @@ the boundary between completed infrastructure and remaining compatibility work.
 - `go tool cosmoape` does not yet expose a complete standalone
   `--assimilate` mode.
 - Fat real-world `amd64+arm64` outputs still need validation on Apple Silicon
-  and Darwin Intel once the current arm64 linker relocation blocker is fixed.
+  and Darwin Intel now that the arm64 linker/runtime smoke test is back.
 - Darwin arm64 `--assimilate` is emitted when an arm64 loader is embedded, but
-  native validation is blocked by the current `GOOS=cosmo GOARCH=arm64` linker
-  failure on `R_ADDRARM64` relocations to SRODATA symbols.
+  is not complete yet: native validation currently produces a Mach-O arm64
+  loader image that exits with the loader usage text instead of the app payload.
 - Linux, BSD, and Windows validation remains future work. Windows can start
   with static PE parser validation until a native host is available.
 

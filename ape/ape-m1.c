@@ -159,6 +159,11 @@ struct Syslib {
 #define PT_LOAD                     1
 #define PT_DYNAMIC                  2
 #define PT_INTERP                   3
+#define DT_NULL                     0
+#define DT_RELA                     7
+#define DT_RELASZ                   8
+#define DT_RELAENT                  9
+#define R_AARCH64_RELATIVE          1027
 #define EI_CLASS                    4
 #define EI_DATA                     5
 #define PF_X                        1
@@ -237,6 +242,17 @@ struct ElfPhdr {
   unsigned long p_filesz;
   unsigned long p_memsz;
   unsigned long p_align;
+};
+
+struct Elf64_Dyn {
+  long d_tag;
+  unsigned long d_val;
+};
+
+struct Elf64_Rela {
+  unsigned long r_offset;
+  unsigned long r_info;
+  long r_addend;
 };
 
 union ElfEhdrBuf {
@@ -689,6 +705,7 @@ __attribute__((__noreturn__)) static void Spawn(const char *exe, int fd,
   int flags;
   int found_entry;
   unsigned long dynbase;
+  unsigned long entry;
   unsigned long virtmin, virtmax;
   unsigned long a, b, c, d, i, j;
 
@@ -801,7 +818,7 @@ __attribute__((__noreturn__)) static void Spawn(const char *exe, int fd,
       if (wipe && (~prot1 & PROT_WRITE)) {
         prot1 = PROT_READ | PROT_WRITE;
       }
-      addr = (void *)(dynbase + (p[i].p_vaddr & -pagesz));
+      addr = (void *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
       size = (p[i].p_vaddr & (pagesz - 1)) + p[i].p_filesz;
       if (prot1 & PROT_EXEC) {
 #ifdef SIP_DISABLED
@@ -839,7 +856,7 @@ __attribute__((__noreturn__)) static void Spawn(const char *exe, int fd,
           Pexit(exe, rc, "prog mmap");
       }
       if (wipe)
-        memset((void *)(dynbase + a), 0, wipe);
+        memset((void *)(dynbase + (a - virtmin)), 0, wipe);
       if (prot2 != prot1) {
         rc = sys_mprotect(addr, size, prot2);
         if (rc < 0)
@@ -848,18 +865,87 @@ __attribute__((__noreturn__)) static void Spawn(const char *exe, int fd,
       /* allocate extra bss */
       if (c > b) {
         flags |= MAP_ANONYMOUS;
-        rc = sys_mmap((void *)(dynbase + b), c - b, prot, flags, -1, 0);
+        rc = sys_mmap((void *)(dynbase + (b - virtmin)), c - b, prot, flags, -1, 0);
         if (rc < 0)
           Pexit(exe, rc, "extra bss mmap");
       }
     } else {
       /* allocate pure bss */
-      addr = (void *)(dynbase + (p[i].p_vaddr & -pagesz));
+      addr = (void *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
       size = (p[i].p_vaddr & (pagesz - 1)) + p[i].p_memsz;
       flags |= MAP_ANONYMOUS;
       rc = sys_mmap(addr, size, prot, flags, -1, 0);
       if (rc < 0)
         Pexit(exe, rc, "bss mmap");
+    }
+  }
+
+  /* relocate absolute pointers for PIE payloads */
+  if (e->e_type == ET_DYN && dynbase != virtmin) {
+    for (i = 0; i < e->e_phnum; ++i) {
+      unsigned char *base;
+      unsigned long len;
+      if (p[i].p_type != PT_LOAD || !(p[i].p_flags & PF_R) ||
+          (p[i].p_flags & PF_X) || (p[i].p_flags & PF_W))
+        continue;
+      base = (unsigned char *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
+      len = (p[i].p_vaddr & (pagesz - 1)) + p[i].p_memsz;
+      rc = sys_mprotect(base, (len + pagesz - 1) & -pagesz,
+                        PROT_READ | PROT_WRITE);
+      if (rc < 0)
+        Pexit(exe, rc, "rela mprotect");
+    }
+    for (i = 0; i < e->e_phnum; ++i) {
+      struct Elf64_Dyn *dyn;
+      unsigned long j;
+      unsigned long rela_off = 0;
+      unsigned long rela_size = 0;
+      unsigned long rela_ent = sizeof(struct Elf64_Rela);
+      if (p[i].p_type != PT_DYNAMIC)
+        continue;
+      dyn = (struct Elf64_Dyn *)(dynbase + (p[i].p_vaddr - virtmin));
+      for (j = 0; dyn[j].d_tag != DT_NULL; ++j) {
+        switch (dyn[j].d_tag) {
+          case DT_RELA:
+            rela_off = dyn[j].d_val;
+            break;
+          case DT_RELASZ:
+            rela_size = dyn[j].d_val;
+            break;
+          case DT_RELAENT:
+            rela_ent = dyn[j].d_val;
+            break;
+        }
+      }
+      if (rela_off && rela_size && rela_ent) {
+        struct Elf64_Rela *rela;
+        unsigned long count;
+        unsigned long k;
+        rela = (struct Elf64_Rela *)(dynbase + (rela_off - virtmin));
+        count = rela_size / rela_ent;
+        for (k = 0; k < count; k++) {
+          if ((rela[k].r_info & 0xffffffff) == R_AARCH64_RELATIVE) {
+            unsigned long *slot;
+            slot = (unsigned long *)(dynbase + (rela[k].r_offset - virtmin));
+            *slot = dynbase + ((unsigned long)rela[k].r_addend - virtmin);
+          }
+        }
+      }
+      break;
+    }
+    for (i = 0; i < e->e_phnum; ++i) {
+      unsigned char *base;
+      unsigned long len;
+      int prot;
+      if (p[i].p_type != PT_LOAD || !(p[i].p_flags & PF_R) ||
+          (p[i].p_flags & PF_X) || (p[i].p_flags & PF_W))
+        continue;
+      prot = PROT_READ;
+      base = (unsigned char *)(dynbase + ((p[i].p_vaddr - virtmin) & -pagesz));
+      len = (p[i].p_vaddr & (pagesz - 1)) + p[i].p_memsz;
+      rc = sys_mprotect(base, (len + pagesz - 1) & -pagesz, prot);
+      if (rc < 0)
+        Pexit(exe, rc, "rela restore");
     }
   }
 
@@ -870,7 +956,8 @@ __attribute__((__noreturn__)) static void Spawn(const char *exe, int fd,
   register char *x2 __asm__("x2") = path;
   register int x3 __asm__("x3") = 8; /* _HOSTXNU */
   register struct Syslib *x15 __asm__("x15") = lib;
-  register long x16 __asm__("x16") = e->e_entry;
+  entry = e->e_type == ET_DYN ? dynbase + (e->e_entry - virtmin) : e->e_entry;
+  register long x16 __asm__("x16") = entry;
   __asm__ volatile("mov\tx1,#0\n\t"
                    "mov\tx4,#0\n\t"
                    "mov\tx5,#0\n\t"
@@ -946,18 +1033,9 @@ static const char *TryElf(struct ApeLoader *M, union ElfEhdrBuf *ebuf,
   if (rc != size)
     return "truncated read of ELF program headers";
 
-  /* bail on recoverable program header errors */
   p = &M->phdr.phdr;
 
-  /* bail on recoverable program header errors */
-  for (i = 0; i < e->e_phnum; ++i) {
-    if (p[i].p_type == PT_INTERP) {
-      return "ELF has PT_INTERP which isn't supported";
-    }
-    if (p[i].p_type == PT_DYNAMIC) {
-      return "ELF has PT_DYNAMIC which isn't supported";
-    }
-  }
+  /* PT_INTERP and PT_DYNAMIC are allowed for PIE builds. */
 
   /* remove empty program headers */
   for (i = 0; i < e->e_phnum;) {

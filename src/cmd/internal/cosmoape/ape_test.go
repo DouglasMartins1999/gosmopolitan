@@ -339,9 +339,9 @@ func TestAPEShellPreambleFollowsCosmopolitanOrdering(t *testing.T) {
 	wantOrder := [][]byte{
 		[]byte("printf '"),
 		[]byte("o=${0:-$PWD/a.out}"),
-		[]byte("type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\""),
 		[]byte("m=$(uname -m 2>/dev/null) || m=x86_64"),
 		[]byte("k=$(uname -s 2>/dev/null) || k=unknown"),
+		[]byte("[ x\"$1\" != x--assimilate ] && [ x\"$k\" != xDarwin ] && type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\""),
 		[]byte("case \"$k\" in\nLinux*)"),
 		[]byte("case \"$k\" in\nDarwin*)"),
 		[]byte("case \"$k\" in\nFreeBSD*|OpenBSD*|NetBSD*)"),
@@ -396,7 +396,7 @@ func TestAPEShellHasExplicitAssimilateGuards(t *testing.T) {
 	}
 	script := apeShellScript(t, ape)
 	for _, want := range [][]byte{
-		[]byte("[ x\"$1\" != x--assimilate ] && type ape >/dev/null 2>&1"),
+		[]byte("[ x\"$1\" != x--assimilate ] && [ x\"$k\" != xDarwin ] && type ape >/dev/null 2>&1"),
 		[]byte("if [ x\"$1\" = x--assimilate ]; then\n      exec 7<> \"$o\" || exit 121"),
 		[]byte("printf '"),
 		[]byte("printf \"$e_amd64\" >&7\n"),
