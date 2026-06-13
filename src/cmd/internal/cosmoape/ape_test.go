@@ -161,6 +161,21 @@ func TestNormalizeExtractedELFClearsUnavailableSectionMetadata(t *testing.T) {
 	}
 }
 
+func TestEmitDynRelaIsIdempotent(t *testing.T) {
+	elf := minimalELF(t, elfMachineAMD64)
+	binary.LittleEndian.PutUint32(elf[64+4:], 4) // PF_R, scanned by EmitDynRela.
+	binary.LittleEndian.PutUint64(elf[256:], 0x400000)
+
+	once := EmitDynRela(elf)
+	twice := EmitDynRela(once)
+	if got, want := binary.LittleEndian.Uint16(twice[56:58]), binary.LittleEndian.Uint16(once[56:58]); got != want {
+		t.Fatalf("program headers after second EmitDynRela = %d, want %d", got, want)
+	}
+	if len(twice) != len(once) {
+		t.Fatalf("size after second EmitDynRela = %d, want %d", len(twice), len(once))
+	}
+}
+
 func TestShellScriptMarkerIsAssimilateCompatible(t *testing.T) {
 	ape, err := BuildSingle(SingleInput{
 		ELF:  minimalELF(t, elfMachineAMD64),

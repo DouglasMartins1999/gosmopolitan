@@ -1750,6 +1750,9 @@ func EmitDynRela(elfData []byte) []byte {
 	ePhoff := binary.LittleEndian.Uint64(elfData[32:40])
 	ePhnum := binary.LittleEndian.Uint16(elfData[56:58])
 	ePhentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
+	if elfHasRelativeRelaDynamic(elfData, ePhoff, ePhnum, ePhentsize) {
+		return elfData
+	}
 	virtmin := uint64(^uint64(0))
 	virtmax := uint64(0)
 
@@ -1872,6 +1875,49 @@ func EmitDynRela(elfData []byte) []byte {
 	copy(newData[insertPos+ePhentsize:], dynPhdr)
 	binary.LittleEndian.PutUint16(newData[56:58], ePhnum+2)
 	return newData
+}
+
+func elfHasRelativeRelaDynamic(elfData []byte, ePhoff uint64, ePhnum uint16, ePhentsize int) bool {
+	const (
+		dynTagNull  = 0
+		dynTagRela  = 7
+		dynTagRelaS = 8
+		dynTagRelaE = 9
+		dynEnt      = 16
+		ptDynamic   = 2
+	)
+	if ePhentsize == 0 {
+		return false
+	}
+	for i := 0; i < int(ePhnum); i++ {
+		off := int(ePhoff) + i*ePhentsize
+		if off+56 > len(elfData) || binary.LittleEndian.Uint32(elfData[off:]) != ptDynamic {
+			continue
+		}
+		dynOff := binary.LittleEndian.Uint64(elfData[off+8:])
+		dynSize := binary.LittleEndian.Uint64(elfData[off+32:])
+		if dynOff > uint64(len(elfData)) || dynSize > uint64(len(elfData))-dynOff {
+			continue
+		}
+		var hasRela, hasRelaSize, hasRelaEnt bool
+		for pos := dynOff; pos+dynEnt <= dynOff+dynSize; pos += dynEnt {
+			tag := binary.LittleEndian.Uint64(elfData[pos:])
+			switch tag {
+			case dynTagNull:
+				return hasRela && hasRelaSize && hasRelaEnt
+			case dynTagRela:
+				hasRela = true
+			case dynTagRelaS:
+				hasRelaSize = binary.LittleEndian.Uint64(elfData[pos+8:]) != 0
+			case dynTagRelaE:
+				hasRelaEnt = binary.LittleEndian.Uint64(elfData[pos+8:]) == 24
+			}
+		}
+		if hasRela && hasRelaSize && hasRelaEnt {
+			return true
+		}
+	}
+	return false
 }
 
 func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVector, debugMagic bool, customShell string, peHeaderOffset uint32) ([]byte, error) {
