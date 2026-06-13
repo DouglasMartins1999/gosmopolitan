@@ -1,0 +1,38 @@
+[short] skip
+
+env GOOS=cosmo
+env GOARCH=amd64,arm64
+go build -o hello.com .
+exists -exec hello.com
+go tool cosmoape inspect hello.com
+stdout 'payloads: 2'
+stdout 'payload\[0\]: arch=amd64'
+stdout 'payload\[1\]: arch=arm64'
+
+env GOARCH=arm64,amd64
+go build -o hello-reordered.com .
+go tool cosmoape inspect hello-reordered.com
+stdout 'payload\[0\]: arch=amd64'
+stdout 'payload\[1\]: arch=arm64'
+
+env GOARCH=amd64,amd64
+! go build -o duplicate.com .
+stderr 'duplicate GOARCH "amd64"'
+
+env GOARCH=amd64,riscv64
+! go build -o unsupported.com .
+stderr 'unsupported cosmo multiarch GOARCH "riscv64"'
+
+env GOOS=linux
+env GOARCH=amd64,arm64
+! go build -o not-cosmo .
+stderr 'unsupported GOOS/GOARCH pair linux/amd64,arm64'
+
+-- go.mod --
+module m
+
+go 1.26
+-- main.go --
+package main
+
+func main() {}

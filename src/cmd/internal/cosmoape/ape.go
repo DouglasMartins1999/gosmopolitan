@@ -16,6 +16,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 const (
@@ -138,6 +142,39 @@ func (s Strategy) String() string {
 type DarwinLoaders struct {
 	ARM64 []byte
 	AMD64 []byte
+}
+
+// DefaultDarwinLoaders returns the gzip-compressed Darwin loader blobs installed
+// with this GOROOT, falling back to the committed loader blobs when needed.
+func DefaultDarwinLoaders() DarwinLoaders {
+	return DarwinLoaders{
+		ARM64: ReadDefaultLoader("darwin_arm64", "ape-m1.gz"),
+		AMD64: ReadDefaultLoader("darwin_amd64", "ape-x86_64.gz"),
+	}
+}
+
+// ReadDefaultLoader reads an installed APE loader blob by tool directory/name.
+func ReadDefaultLoader(toolDir, name string) []byte {
+	for _, candidate := range DefaultLoaderPaths(toolDir, name) {
+		if data, err := os.ReadFile(candidate); err == nil {
+			return data
+		}
+	}
+	return nil
+}
+
+// DefaultLoaderPaths returns deterministic loader lookup paths for this GOROOT.
+func DefaultLoaderPaths(toolDir, name string) []string {
+	goroot := runtime.GOROOT()
+	if goroot == "" {
+		return nil
+	}
+	return []string{
+		filepath.Join(goroot, "pkg", "tool", toolDir, name),
+		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", toolDir, name),
+		filepath.Join(goroot, "ape", name),
+		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", toolDir, name),
+	}
 }
 
 // SingleInput describes the current go-linker integration point: one ELF
@@ -1123,11 +1160,30 @@ func findELFSectionByName(elfData []byte, name string) (elfSectionInfo, bool, er
 
 func collectZipAssetsFromELF(assets *[]ZipAsset, elfData []byte) error {
 	if _, ok, err := findELFSectionByName(elfData, ".zip"); err != nil {
+		// Inputs extracted from an existing APE are reconstructed from their
+		// load image. Their section header metadata may still point at bytes
+		// outside that image, which is fine for relinking the executable
+		// payload but not useful for discovering optional ZIP assets. Treat
+		// unavailable section metadata as "no embedded .zip"; callers that
+		// combine APE files preserve real appended ZIP assets separately from
+		// the original image.
+		if isUnavailableELFSectionMetadata(err) {
+			return nil
+		}
 		return err
 	} else if !ok {
 		return nil
 	}
 	return collectZipAssetsFromImage(assets, elfData)
+}
+
+func isUnavailableELFSectionMetadata(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "ELF section header") ||
+		strings.Contains(msg, "ELF section name string table")
 }
 
 // ZipAssetsFromImage returns ZIP assets appended to image, if any. It is used
@@ -1442,6 +1498,7 @@ func normalizeExtractedELFOffsets(elfData []byte, skew uint64) {
 	if len(elfData) < 64 {
 		return
 	}
+	normalizeExtractedELFSections(elfData)
 	phoff := binary.LittleEndian.Uint64(elfData[32:40])
 	if phoff >= skew {
 		binary.LittleEndian.PutUint64(elfData[32:40], phoff-skew)
@@ -1466,6 +1523,36 @@ func normalizeExtractedELFOffsets(elfData []byte, skew uint64) {
 			binary.LittleEndian.PutUint64(elfData[off+8:off+16], pOffset-skew)
 		}
 	}
+}
+
+func normalizeExtractedELFSections(elfData []byte) {
+	shoff := binary.LittleEndian.Uint64(elfData[40:48])
+	shentsize := uint64(binary.LittleEndian.Uint16(elfData[58:60]))
+	shnum := uint64(binary.LittleEndian.Uint16(elfData[60:62]))
+	shstrndx := uint64(binary.LittleEndian.Uint16(elfData[62:64]))
+	if shoff == 0 || shentsize == 0 || shnum == 0 {
+		return
+	}
+	if shentsize < 64 || shnum > (^uint64(0)-shoff)/shentsize || shoff+shnum*shentsize > uint64(len(elfData)) {
+		clearELFSectionTable(elfData)
+		return
+	}
+	if shstrndx == 0 || shstrndx >= shnum {
+		return
+	}
+	shstrOff := shoff + shstrndx*shentsize
+	shstrDataOff := binary.LittleEndian.Uint64(elfData[shstrOff+24 : shstrOff+32])
+	shstrSize := binary.LittleEndian.Uint64(elfData[shstrOff+32 : shstrOff+40])
+	if shstrDataOff > uint64(len(elfData)) || shstrSize > uint64(len(elfData))-shstrDataOff {
+		clearELFSectionTable(elfData)
+	}
+}
+
+func clearELFSectionTable(elfData []byte) {
+	binary.LittleEndian.PutUint64(elfData[40:48], 0) // e_shoff
+	binary.LittleEndian.PutUint16(elfData[58:60], 0) // e_shentsize
+	binary.LittleEndian.PutUint16(elfData[60:62], 0) // e_shnum
+	binary.LittleEndian.PutUint16(elfData[62:64], 0) // e_shstrndx
 }
 
 // FindPrintfELFHeaders decodes all printf-embedded ELF headers in the first

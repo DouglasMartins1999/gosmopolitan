@@ -11,8 +11,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
-	"runtime"
 )
 
 func usage() {
@@ -236,12 +234,7 @@ func readLoader(path, toolDir, name string) []byte {
 }
 
 func defaultLoaderPaths(toolDir, name string) []string {
-	goroot := runtime.GOROOT()
-	return []string{
-		filepath.Join(goroot, "pkg", "tool", toolDir, name),
-		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", toolDir, name),
-		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", toolDir, name),
-	}
+	return cosmoape.DefaultLoaderPaths(toolDir, name)
 }
 
 func archName(machine uint16) string {

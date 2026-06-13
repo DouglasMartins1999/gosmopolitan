@@ -79,6 +79,12 @@ the boundary between completed infrastructure and remaining compatibility work.
   `.com` APE files, extracts and normalizes payload ELF offsets from existing
   APEs, embeds default Darwin loaders from `GOROOT/pkg/tool`, and exposes
   payload architecture information through `inspect`.
+- `go build` now treats `GOOS=cosmo GOARCH=amd64,arm64` as a first-class
+  multiarch orchestration mode. The comma-separated value is intercepted before
+  package loading, rebuilt as real per-architecture `cosmo/amd64` and
+  `cosmo/arm64` outputs, and combined with the shared `cmd/internal/cosmoape`
+  builder so the compiler, linker, build tags, cache, and `runtime.GOARCH`
+  never see a synthetic architecture.
 - `make.bash` now installs the required Darwin loaders deterministically after
   bootstrap. It always provisions both `pkg/tool/darwin_arm64/ape-m1.gz` and
   `pkg/tool/darwin_amd64/ape-x86_64.gz`, builds them with `gzip -n` when a
@@ -130,8 +136,9 @@ the boundary between completed infrastructure and remaining compatibility work.
   lookalike format.
 - `go tool cosmoape` does not yet expose a complete standalone
   `--assimilate` mode.
-- Fat real-world `amd64+arm64` outputs still need validation on Apple Silicon
-  and Darwin Intel now that the arm64 linker/runtime smoke test is back.
+- Fat real-world `amd64+arm64` outputs can now be produced directly via
+  `GOOS=cosmo GOARCH=amd64,arm64 go build`; broader application validation on
+  Apple Silicon and Darwin Intel still needs to continue.
 - Darwin arm64 `--assimilate` is emitted when an arm64 loader is embedded, but
   is not complete yet: native validation currently produces a Mach-O arm64
   loader image that exits with the loader usage text instead of the app payload.

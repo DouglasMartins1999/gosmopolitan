@@ -21,8 +21,8 @@ func findAPEM1Loader() []byte {
 	candidates := []string{
 		filepath.Join(goroot, "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-m1.gz"),
 		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-m1.gz"),
-		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-m1.gz"),
 		filepath.Join(goroot, "ape", "ape-m1.gz"),
+		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-m1.gz"),
 	}
 	for _, loaderPath := range candidates {
 		data, err := os.ReadFile(loaderPath)
@@ -42,8 +42,8 @@ func findAPEX86_64Loader() []byte {
 	candidates := []string{
 		filepath.Join(goroot, "pkg", "tool", "darwin_amd64", "ape-x86_64.gz"),
 		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", "darwin_amd64", "ape-x86_64.gz"),
-		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", "darwin_amd64", "ape-x86_64.gz"),
 		filepath.Join(goroot, "ape", "ape-x86_64.gz"),
+		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", "darwin_amd64", "ape-x86_64.gz"),
 	}
 	for _, loaderPath := range candidates {
 		data, err := os.ReadFile(loaderPath)

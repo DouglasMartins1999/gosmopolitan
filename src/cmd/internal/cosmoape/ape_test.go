@@ -145,6 +145,22 @@ func TestInputFromImageRejectsFatAPE(t *testing.T) {
 	}
 }
 
+func TestNormalizeExtractedELFClearsUnavailableSectionMetadata(t *testing.T) {
+	elf := minimalELF(t, elfMachineAMD64)
+	binary.LittleEndian.PutUint64(elf[40:], uint64(len(elf)+4096)) // e_shoff
+	binary.LittleEndian.PutUint16(elf[58:], 64)                    // e_shentsize
+	binary.LittleEndian.PutUint16(elf[60:], 2)                     // e_shnum
+	binary.LittleEndian.PutUint16(elf[62:], 1)                     // e_shstrndx
+
+	normalizeExtractedELFOffsets(elf, 0)
+	if got := binary.LittleEndian.Uint64(elf[40:]); got != 0 {
+		t.Fatalf("e_shoff = %#x, want cleared section table", got)
+	}
+	if _, err := Build(BuildConfig{Inputs: []Input{{ELF: elf, Arch: sys.AMD64}}}); err != nil {
+		t.Fatalf("Build rejected normalized payload: %v", err)
+	}
+}
+
 func TestShellScriptMarkerIsAssimilateCompatible(t *testing.T) {
 	ape, err := BuildSingle(SingleInput{
 		ELF:  minimalELF(t, elfMachineAMD64),

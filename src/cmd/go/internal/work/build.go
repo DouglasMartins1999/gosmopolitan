@@ -457,6 +457,11 @@ func oneMainPkg(pkgs []*load.Package) []*load.Package {
 var pkgsFilter = func(pkgs []*load.Package) []*load.Package { return pkgs }
 
 func runBuild(ctx context.Context, cmd *base.Command, args []string) {
+	if isCosmoMultiarchBuild() {
+		runCosmoMultiarchBuild(ctx, cmd, args)
+		return
+	}
+
 	moduleLoaderState := modload.NewState()
 	moduleLoaderState.InitWorkfile()
 	BuildInit(moduleLoaderState)
