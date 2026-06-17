@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build cosmo && arm64
+//go:build cosmo && (amd64 || arm64)
 
 package os
 
@@ -16,9 +16,8 @@ func init() {
 }
 
 // cosmoWaitForProcessImpl polls wait4 with WNOHANG until the process exits.
-// This is a workaround for Cosmopolitan's wait4 not waking up when a child
-// process is killed from another thread.
-// Returns the pid and status if the process was reaped, or 0 if not.
+// This works around Darwin-host Cosmopolitan cases where a blocked wait4 does
+// not reliably wake when the child is killed or cancelled from another thread.
 func cosmoWaitForProcessImpl(pid int) error {
 	for {
 		var status syscall.WaitStatus

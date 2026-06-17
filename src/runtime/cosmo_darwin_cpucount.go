@@ -14,4 +14,3 @@ func cosmoDarwinCPUCount() int32 {
 	}
 	return 0
 }
-

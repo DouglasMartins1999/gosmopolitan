@@ -8,6 +8,7 @@ package runtime
 
 import "unsafe"
 
+//go:nosplit
 func sysctlbynameInt32DarwinHost(name *byte) (ret int32, out int32) {
 	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
 	if syslib == nil || syslib.sysctlbyname == 0 {
