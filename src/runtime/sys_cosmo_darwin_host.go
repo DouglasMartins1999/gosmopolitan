@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build cosmo && amd64
+//go:build cosmo && (amd64 || arm64)
 
 package runtime
 
@@ -51,25 +51,6 @@ func dispatch_release(sema unsafe.Pointer)
 
 //go:noescape
 func dispatch_walltime(delta int64) uintptr
-
-func sysctlbynameInt32DarwinHost(name *byte) (ret int32, out int32) {
-	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
-	if syslib == nil || syslib.sysctlbyname == 0 {
-		return -_ENOSYS, 0
-	}
-	var size uintptr = 4
-	out = 0
-	ret = int32(syslibCall6(
-		syslib.sysctlbyname,
-		uintptr(unsafe.Pointer(name)),
-		uintptr(unsafe.Pointer(&out)),
-		uintptr(unsafe.Pointer(&size)),
-		0,
-		0,
-		0,
-	))
-	return ret, out
-}
 
 // Darwin thread entry point (called by pthread_create).
 func darwinThreadEntry()
