@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	cosmoDarwinNoteLocked        uintptr = 1
-	darwinDispatchTimeForever            = ^uintptr(0)
+	cosmoDarwinNoteLocked     uintptr = 1
+	darwinDispatchTimeForever         = ^uintptr(0)
 )
 
 var sigNoteRead, sigNoteWrite int32
@@ -21,15 +21,15 @@ var cosmoDarwinHWNCPU = [...]byte{'h', 'w', '.', 'n', 'c', 'p', 'u', 0}
 
 // pthread function pointers resolved via dlsym
 var (
-	pthreadMutexInitFn                uintptr
-	pthreadMutexLockFn                uintptr
-	pthreadMutexUnlockFn              uintptr
-	pthreadCondInitFn                 uintptr
-	pthreadCondWaitFn                 uintptr
-	pthreadCondTimedwaitRelativeNpFn  uintptr
-	pthreadCondSignalFn               uintptr
-	pthreadMutexDestroyFn             uintptr
-	pthreadCondDestroyFn              uintptr
+	pthreadMutexInitFn               uintptr
+	pthreadMutexLockFn               uintptr
+	pthreadMutexUnlockFn             uintptr
+	pthreadCondInitFn                uintptr
+	pthreadCondWaitFn                uintptr
+	pthreadCondTimedwaitRelativeNpFn uintptr
+	pthreadCondSignalFn              uintptr
+	pthreadMutexDestroyFn            uintptr
+	pthreadCondDestroyFn             uintptr
 )
 
 var (
@@ -91,6 +91,9 @@ func cosmoDarwinSemacreate(mp *m) {
 	}
 	mp.darwinPipeRead = r
 	mp.darwinPipeWrite = w
+	// Keep both ends non-blocking so semasleep never depends on toggling
+	// descriptor state while another M is concurrently issuing wakeups.
+	fcntl(r, _F_SETFL, _O_NONBLOCK)
 	// Make write end non-blocking
 	fcntl(w, _F_SETFL, _O_NONBLOCK)
 	mp.darwinSemaCount = 0
@@ -119,8 +122,13 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 
 	// Fast path: check if already signaled
 	if mp.darwinSemaCount > 0 {
-		mp.darwinSemaCount--
-		return 0
+		var b byte
+		n := read(mp.darwinPipeRead, noescape(unsafe.Pointer(&b)), 1)
+		if n > 0 {
+			mp.darwinSemaCount--
+			return 0
+		}
+		mp.darwinSemaCount = 0
 	}
 
 	// Use read on pipe with short timeouts
@@ -153,9 +161,6 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 			timeout = chunk
 		}
 
-		// Make read end non-blocking temporarily
-		fcntl(mp.darwinPipeRead, _F_SETFL, _O_NONBLOCK)
-
 		// Try to read
 		var b byte
 		n := read(mp.darwinPipeRead, noescape(unsafe.Pointer(&b)), 1)
@@ -165,13 +170,8 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 			if mp.darwinSemaCount > 0 {
 				mp.darwinSemaCount--
 			}
-			// Make read end blocking again
-			fcntl(mp.darwinPipeRead, _F_SETFL, 0)
 			return 0
 		}
-
-		// Make read end blocking again
-		fcntl(mp.darwinPipeRead, _F_SETFL, 0)
 
 		// Sleep for timeout using nanosleep
 		var ts timespec
@@ -184,6 +184,9 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 		// Check if timed out
 		if ns >= 0 && nanotime() >= deadline {
 			return -1
+		}
+		if ns < 0 {
+			continue
 		}
 	}
 }

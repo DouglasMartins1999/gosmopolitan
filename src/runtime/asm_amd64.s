@@ -108,9 +108,6 @@ DATA bad_cpu_msg<>+0x00(SB)/84, $"This program can only be run on AMD64 processo
 
 GLOBL bad_cpu_msg<>(SB), RODATA, $84
 
-DATA runtime·osinit_done_msg(SB)/14, $"osinit_done\n"
-GLOBL runtime·osinit_done_msg(SB), RODATA, $14
-
 // Define a list of AMD64 microarchitecture level features
 // https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels
 
@@ -382,9 +379,6 @@ ok:
 	CALL	runtime·args(SB)
 	CALL	runtime·osinit(SB)
 	CALL	runtime·schedinit(SB)
-	LEAQ	runtime·osinit_done_msg(SB), SI
-	MOVL	$14, DX
-	CALL	runtime·write1(SB)
 
 	// create a new goroutine to start program
 	MOVQ	$runtime·mainPC(SB), AX		// entry

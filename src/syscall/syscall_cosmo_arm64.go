@@ -11,12 +11,6 @@ import (
 	"unsafe"
 )
 
-const (
-	darwinAF_UNIX  = 0x1
-	darwinAF_INET  = 0x2
-	darwinAF_INET6 = 0x1e
-)
-
 type darwinRawSockaddrInet4 struct {
 	Len    uint8
 	Family uint8

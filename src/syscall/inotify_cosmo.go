@@ -139,6 +139,7 @@ type inotifyInstance struct {
 	nextWd      uint32
 	done        chan struct{}
 	loopDone    chan struct{}
+	pendingScan atomic.Uint32
 }
 
 // inotifyCloseCheck checks if fd is an emulated inotify readFD.
@@ -206,17 +207,19 @@ func handleInotifySyscall(trap, a1, a2, a3 uintptr) (uintptr, uintptr, Errno) {
 // This is called from handleInotifySyscall (nosplit context).
 // Heap allocations are safe here because this function is NOT nosplit itself.
 func emulatedInotifyInit1(flags int) (uintptr, uintptr, Errno) {
-	// On Darwin, pipe() returns both fds directly in R0 and R1 (no pointer arg).
-	// On failure, R0 = -1.
-	r0, r1, errno := cosmo.RawSyscallDarwin(
-		darwinSYS_PIPE,
-		0, 0, 0, 0, 0, 0,
-	)
-	if int64(r0) < 0 {
-		return 0, 0, Errno(errno)
+	var p [2]int
+	pipeFlags := 0
+	if flags&IN_CLOEXEC != 0 {
+		pipeFlags |= O_CLOEXEC
 	}
-	readFD := int(r0)
-	writeFD := int(r1)
+	if err := Pipe2(p[:], pipeFlags); err != nil {
+		if errno, ok := err.(Errno); ok {
+			return 0, 0, errno
+		}
+		return 0, 0, EINVAL
+	}
+	readFD := p[0]
+	writeFD := p[1]
 
 	setNonblock(writeFD)
 	if flags&IN_NONBLOCK != 0 {
@@ -233,8 +236,6 @@ func emulatedInotifyInit1(flags int) (uintptr, uintptr, Errno) {
 	setNonblock(kqFD)
 
 	if flags&IN_CLOEXEC != 0 {
-		setCloexec(readFD)
-		setCloexec(writeFD)
 		setCloexec(kqFD)
 	}
 
@@ -250,6 +251,7 @@ func emulatedInotifyInit1(flags int) (uintptr, uintptr, Errno) {
 	}
 
 	inotifyRegister(inst)
+	inst.pendingScan.Store(1)
 	go inst.eventLoop()
 
 	return uintptr(readFD), 0, 0
@@ -313,6 +315,7 @@ func emulatedInotifyAddWatch(fd int, pathname uintptr, mask uint32) (uintptr, ui
 	} else {
 		w.prevFile = statSnapshot(absPath)
 	}
+	inst.pendingScan.Store(1)
 
 	return uintptr(wd), 0, 0
 }
@@ -388,8 +391,15 @@ func (inst *inotifyInstance) eventLoop() {
 			return
 		}
 
-		inst.pollWatches()
-		_ = Nanosleep(&Timespec{Sec: 0, Nsec: 100_000_000}, nil)
+		if inst.pendingScan.Swap(0) != 0 {
+			inst.pollWatches()
+			// Run a short follow-up pass to coalesce bursts of changes that
+			// occur before the reader drains the first batch.
+			_ = rawDarwinSleepNs(20_000_000)
+			inst.pollWatches()
+		}
+		_ = rawDarwinSleepNs(30_000_000)
+		inst.pendingScan.Store(1)
 	}
 }
 
@@ -444,12 +454,25 @@ func (inst *inotifyInstance) handleDirSnapshotDiff(w *inotifyWatch) {
 
 	inst.mux.Lock()
 	prevSnap := w.prevSnap
-	w.prevSnap = currentSnap
 	inst.mux.Unlock()
 
 	if prevSnap == nil {
+		inst.mux.Lock()
+		w.prevSnap = currentSnap
+		inst.mux.Unlock()
 		return
 	}
+
+	// Snapshot polling can observe the middle of a burst of directory changes.
+	// On Darwin/amd64 this showed up as missing the tail of a create storm
+	// (for example file2.txt after file0/file1). Re-sample briefly before
+	// emitting events so one read sees the whole burst, matching the behavior
+	// fsnotify expects from inotify.
+	currentSnap = stabilizeDirSnapshot(w.path, prevSnap, currentSnap)
+
+	inst.mux.Lock()
+	w.prevSnap = currentSnap
+	inst.mux.Unlock()
 
 	// Find new and modified files.
 	for name, curInfo := range currentSnap {
@@ -478,6 +501,78 @@ func (inst *inotifyInstance) handleDirSnapshotDiff(w *inotifyWatch) {
 			inst.sendInotifyEvent(w.wd, IN_DELETE, 0, name)
 		}
 	}
+}
+
+func stabilizeDirSnapshot(path string, prevSnap map[string]fileSnap, currentSnap map[string]fileSnap) map[string]fileSnap {
+	const settleSleepNs = 10_000_000
+	const settleQuietPasses = 2
+	const settleMaxPasses = 8
+
+	quiet := 0
+	for i := 0; i < settleMaxPasses; i++ {
+		if dirSnapshotSettled(prevSnap, currentSnap) && dirSnapshotHasDelta(prevSnap, currentSnap) {
+			quiet++
+			if quiet >= settleQuietPasses {
+				return currentSnap
+			}
+		} else {
+			quiet = 0
+		}
+
+		_ = rawDarwinSleepNs(settleSleepNs)
+		next := dirSnapshot(path)
+		if dirSnapshotsEqual(currentSnap, next) && dirSnapshotHasDelta(prevSnap, next) {
+			quiet++
+			if quiet >= settleQuietPasses {
+				return next
+			}
+		} else {
+			quiet = 0
+		}
+		currentSnap = next
+	}
+	return currentSnap
+}
+
+func dirSnapshotHasDelta(prevSnap map[string]fileSnap, currentSnap map[string]fileSnap) bool {
+	if len(currentSnap) != len(prevSnap) {
+		return true
+	}
+	for name, curInfo := range currentSnap {
+		prevInfo, existed := prevSnap[name]
+		if !existed || curInfo != prevInfo {
+			return true
+		}
+	}
+	return false
+}
+
+func dirSnapshotSettled(prevSnap map[string]fileSnap, currentSnap map[string]fileSnap) bool {
+	if len(currentSnap) < len(prevSnap) {
+		return false
+	}
+	for name, curInfo := range currentSnap {
+		prevInfo, existed := prevSnap[name]
+		if !existed {
+			return false
+		}
+		if curInfo != prevInfo {
+			return false
+		}
+	}
+	return true
+}
+
+func dirSnapshotsEqual(a map[string]fileSnap, b map[string]fileSnap) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name, av := range a {
+		if bv, ok := b[name]; !ok || av != bv {
+			return false
+		}
+	}
+	return true
 }
 
 func (inst *inotifyInstance) handleFileDiff(w *inotifyWatch) {

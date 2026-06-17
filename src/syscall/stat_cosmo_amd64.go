@@ -8,6 +8,13 @@ package syscall
 
 import "unsafe"
 
+func darwinErrnoResult(errno Errno) error {
+	if errno == 0 {
+		return nil
+	}
+	return errno
+}
+
 // Darwin struct stat layout (arm64) differs from Linux.
 // The assembly wrappers (darwinStat, darwinFstat, darwinLstat, darwinFstatat)
 // in asm_cosmo_arm64.s call the Darwin syscalls directly, bypassing the
@@ -56,6 +63,22 @@ func convertDarwinStat(st *Stat_t, raw *darwinStatT) {
 	st.Ino = raw.Ino
 	st.Nlink = uint64(raw.Nlink)
 	st.Mode = uint32(raw.Mode)
+	switch raw.Mode & 0xf000 {
+	case 0x1000:
+		st.Mode |= S_IFIFO
+	case 0x2000:
+		st.Mode |= S_IFCHR
+	case 0x4000:
+		st.Mode |= S_IFDIR
+	case 0x6000:
+		st.Mode |= S_IFBLK
+	case 0x8000:
+		st.Mode |= S_IFREG
+	case 0xa000:
+		st.Mode |= S_IFLNK
+	case 0xc000:
+		st.Mode |= S_IFSOCK
+	}
 	st.Uid = raw.Uid
 	st.Gid = raw.Gid
 	st.Rdev = uint64(raw.Rdev)
@@ -161,27 +184,23 @@ func darwinRawFstatatToLinux(dirfd int, path *byte, out *linuxStatT, flags int) 
 
 func fstatat(dirfd int, path *byte, stat *Stat_t, flags int) (err error) {
 	if CosmoDarwinHost() {
-		dirfd = darwinAtDirfd(dirfd)
-		switch flags {
-		case 0:
-		case _AT_SYMLINK_NOFOLLOW:
-			flags = darwinAT_SYMLINK_NOFOLLOW
-		default:
-			return EINVAL
-		}
+		return darwinErrnoResult(darwinRawFstatat(dirfd, path, stat, flags))
 	}
 	var raw darwinStatT
 	if e := darwinFstatat(dirfd, path, (*byte)(unsafe.Pointer(&raw)), flags); e != 0 {
-		return Errno(e)
+		return Errno(darwinErrnoToCosmo(Errno(e)))
 	}
 	convertDarwinStat(stat, &raw)
 	return nil
 }
 
 func fstat(fd int, stat *Stat_t) (err error) {
+	if CosmoDarwinHost() {
+		return darwinErrnoResult(darwinRawFstat(fd, stat))
+	}
 	var raw darwinStatT
 	if e := darwinFstat(fd, (*byte)(unsafe.Pointer(&raw))); e != 0 {
-		return Errno(e)
+		return Errno(darwinErrnoToCosmo(Errno(e)))
 	}
 	convertDarwinStat(stat, &raw)
 	return nil
@@ -192,9 +211,13 @@ func Stat(path string, stat *Stat_t) (err error) {
 	if err != nil {
 		return err
 	}
+	if CosmoDarwinHost() {
+		dirfd := _AT_FDCWD
+		return darwinErrnoResult(darwinRawFstatat(dirfd, p, stat, 0))
+	}
 	var raw darwinStatT
 	if e := darwinStat(p, (*byte)(unsafe.Pointer(&raw))); e != 0 {
-		return Errno(e)
+		return Errno(darwinErrnoToCosmo(Errno(e)))
 	}
 	convertDarwinStat(stat, &raw)
 	return nil
@@ -205,9 +228,13 @@ func Lstat(path string, stat *Stat_t) (err error) {
 	if err != nil {
 		return err
 	}
+	if CosmoDarwinHost() {
+		dirfd := _AT_FDCWD
+		return darwinErrnoResult(darwinRawFstatat(dirfd, p, stat, _AT_SYMLINK_NOFOLLOW))
+	}
 	var raw darwinStatT
 	if e := darwinLstat(p, (*byte)(unsafe.Pointer(&raw))); e != 0 {
-		return Errno(e)
+		return Errno(darwinErrnoToCosmo(Errno(e)))
 	}
 	convertDarwinStat(stat, &raw)
 	return nil

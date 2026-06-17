@@ -8,6 +8,29 @@ package syscall
 
 import "unsafe"
 
+type darwinRawSockaddrInet4 struct {
+	Len    uint8
+	Family uint8
+	Port   uint16
+	Addr   [4]byte
+	Zero   [8]int8
+}
+
+type darwinRawSockaddrInet6 struct {
+	Len      uint8
+	Family   uint8
+	Port     uint16
+	Flowinfo uint32
+	Addr     [16]byte
+	Scope_id uint32
+}
+
+type darwinRawSockaddrUnix struct {
+	Len    uint8
+	Family uint8
+	Path   [104]int8
+}
+
 func (iov *Iovec) SetLen(length int) {
 	iov.Len = uint64(length)
 }
@@ -32,6 +55,17 @@ func (sa *SockaddrInet4) sockaddr() (unsafe.Pointer, _Socklen, error) {
 	if sa.Port < 0 || sa.Port > 0xFFFF {
 		return nil, 0, EINVAL
 	}
+	if CosmoDarwinHost() {
+		pp := (*darwinRawSockaddrInet4)(unsafe.Pointer(&sa.raw))
+		*pp = darwinRawSockaddrInet4{}
+		pp.Len = SizeofSockaddrInet4
+		pp.Family = darwinAF_INET
+		p := (*[2]byte)(unsafe.Pointer(&pp.Port))
+		p[0] = byte(sa.Port >> 8)
+		p[1] = byte(sa.Port)
+		pp.Addr = sa.Addr
+		return unsafe.Pointer(pp), SizeofSockaddrInet4, nil
+	}
 	sa.raw.Family = AF_INET
 	p := (*[2]byte)(unsafe.Pointer(&sa.raw.Port))
 	p[0] = byte(sa.Port >> 8)
@@ -43,6 +77,18 @@ func (sa *SockaddrInet4) sockaddr() (unsafe.Pointer, _Socklen, error) {
 func (sa *SockaddrInet6) sockaddr() (unsafe.Pointer, _Socklen, error) {
 	if sa.Port < 0 || sa.Port > 0xFFFF {
 		return nil, 0, EINVAL
+	}
+	if CosmoDarwinHost() {
+		pp := (*darwinRawSockaddrInet6)(unsafe.Pointer(&sa.raw))
+		*pp = darwinRawSockaddrInet6{}
+		pp.Len = SizeofSockaddrInet6
+		pp.Family = darwinAF_INET6
+		p := (*[2]byte)(unsafe.Pointer(&pp.Port))
+		p[0] = byte(sa.Port >> 8)
+		p[1] = byte(sa.Port)
+		pp.Scope_id = sa.ZoneId
+		pp.Addr = sa.Addr
+		return unsafe.Pointer(pp), SizeofSockaddrInet6, nil
 	}
 	sa.raw.Family = AF_INET6
 	p := (*[2]byte)(unsafe.Pointer(&sa.raw.Port))
@@ -56,6 +102,22 @@ func (sa *SockaddrInet6) sockaddr() (unsafe.Pointer, _Socklen, error) {
 func (sa *SockaddrUnix) sockaddr() (unsafe.Pointer, _Socklen, error) {
 	name := sa.Name
 	n := len(name)
+	if CosmoDarwinHost() {
+		if n == 0 || n > len(darwinRawSockaddrUnix{}.Path) {
+			return nil, 0, EINVAL
+		}
+		if name[0] == '@' || name[0] == '\x00' {
+			return nil, 0, EINVAL
+		}
+		pp := (*darwinRawSockaddrUnix)(unsafe.Pointer(&sa.raw))
+		*pp = darwinRawSockaddrUnix{}
+		pp.Len = uint8(3 + n)
+		pp.Family = darwinAF_UNIX
+		for i := 0; i < n; i++ {
+			pp.Path[i] = int8(name[i])
+		}
+		return unsafe.Pointer(pp), _Socklen(pp.Len), nil
+	}
 	if n > len(sa.raw.Path) {
 		return nil, 0, EINVAL
 	}
@@ -77,6 +139,35 @@ func (sa *SockaddrUnix) sockaddr() (unsafe.Pointer, _Socklen, error) {
 }
 
 func anyToSockaddr(rsa *RawSockaddrAny) (Sockaddr, error) {
+	if CosmoDarwinHost() {
+		switch (*[2]byte)(unsafe.Pointer(&rsa.Addr))[1] {
+		case darwinAF_UNIX:
+			pp := (*darwinRawSockaddrUnix)(unsafe.Pointer(rsa))
+			sa := new(SockaddrUnix)
+			n := 0
+			for n < len(pp.Path) && pp.Path[n] != 0 {
+				n++
+			}
+			sa.Name = string(unsafe.Slice((*byte)(unsafe.Pointer(&pp.Path[0])), n))
+			return sa, nil
+		case darwinAF_INET:
+			pp := (*darwinRawSockaddrInet4)(unsafe.Pointer(rsa))
+			sa := new(SockaddrInet4)
+			p := (*[2]byte)(unsafe.Pointer(&pp.Port))
+			sa.Port = int(p[0])<<8 + int(p[1])
+			sa.Addr = pp.Addr
+			return sa, nil
+		case darwinAF_INET6:
+			pp := (*darwinRawSockaddrInet6)(unsafe.Pointer(rsa))
+			sa := new(SockaddrInet6)
+			p := (*[2]byte)(unsafe.Pointer(&pp.Port))
+			sa.Port = int(p[0])<<8 + int(p[1])
+			sa.ZoneId = pp.Scope_id
+			sa.Addr = pp.Addr
+			return sa, nil
+		}
+		return nil, EAFNOSUPPORT
+	}
 	switch rsa.Addr.Family {
 	case AF_UNIX:
 		pp := (*RawSockaddrUnix)(unsafe.Pointer(rsa))

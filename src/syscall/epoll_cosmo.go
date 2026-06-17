@@ -121,16 +121,19 @@ func emulatedEpollCreate1(flags int) (uintptr, uintptr, Errno) {
 	if flags&^EPOLL_CLOEXEC != 0 {
 		return 0, 0, EINVAL
 	}
-	r0, r1, errno := cosmo.RawSyscallDarwin(darwinSYS_PIPE, 0, 0, 0, 0, 0, 0)
-	if int64(r0) < 0 {
-		return 0, 0, Errno(errno)
-	}
-	epfd := int(r0)
-	wakeFD := int(r1)
+	var p [2]int
+	pipeFlags := 0
 	if flags&EPOLL_CLOEXEC != 0 {
-		setCloexec(epfd)
-		setCloexec(wakeFD)
+		pipeFlags |= O_CLOEXEC
 	}
+	if err := Pipe2(p[:], pipeFlags); err != nil {
+		if errno, ok := err.(Errno); ok {
+			return 0, 0, errno
+		}
+		return 0, 0, EINVAL
+	}
+	epfd := p[0]
+	wakeFD := p[1]
 	inst := &epollInstance{
 		epfd:    epfd,
 		wakeFD:  wakeFD,
@@ -273,8 +276,7 @@ func emulatedEpollWait(epfd int, eventsPtr uintptr, maxEvents int, timeoutMs int
 			remainingNs -= sleepNs
 		}
 
-		ts := Timespec{Sec: sleepNs / 1_000_000_000, Nsec: sleepNs % 1_000_000_000}
-		if errno := rawDarwinNanosleep(&ts); errno != 0 {
+		if errno := rawDarwinSleepNs(sleepNs); errno != 0 {
 			return 0, 0, errno
 		}
 	}
@@ -304,10 +306,22 @@ func rawDarwinSelect(n int, r *darwinFdSet, w *darwinFdSet, e *darwinFdSet, time
 	return r0, r1, 0
 }
 
+func rawDarwinSleepNs(ns int64) Errno {
+	if ns <= 0 {
+		return 0
+	}
+	tv := NsecToTimeval(ns)
+	r0, _, errno := rawDarwinSelect(0, nil, nil, nil, &tv)
+	if int64(r0) < 0 {
+		return errno
+	}
+	return 0
+}
+
 func rawDarwinNanosleep(ts *Timespec) Errno {
 	syslib := (*darwinSyslib)(unsafe.Pointer(cosmo.Syslib()))
 	if syslib == nil || syslib.nanosleep == 0 {
 		return ENOSYS
 	}
-	return darwinHostErrno(darwinHostCall2(syslib.nanosleep, uintptr(unsafe.Pointer(ts)), 0))
+	return darwinHostErrno(cosmoDarwinCall2(syslib.nanosleep, uintptr(unsafe.Pointer(ts)), 0))
 }

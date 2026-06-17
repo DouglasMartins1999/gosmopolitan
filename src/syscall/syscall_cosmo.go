@@ -86,6 +86,9 @@ func darwinLookupHostMapping(addr uintptr) (darwinHostMapping, bool) {
 }
 
 const (
+	darwinAF_UNIX             = 0x1
+	darwinAF_INET             = 0x2
+	darwinAF_INET6            = 0x1e
 	darwinSYS_OPENAT           = 463
 	darwinSYS_ACCESS           = 33
 	darwinSYS_SOCKET           = 97
@@ -114,7 +117,7 @@ const (
 	darwinSYS_SYMLINKAT        = 474
 	darwinSYS_MKDIRAT          = 475
 	darwinSYS_FCHMODAT         = 467
-	darwinSYS_FCHOWNAT         = 470
+	darwinSYS_FCHOWNAT         = 468
 	darwinSYS_FCNTL            = 92
 	darwinSYS_IOCTL            = 54
 	darwinSYS_MKNOD            = 14
@@ -199,6 +202,40 @@ type linuxStatT struct {
 
 func CosmoDarwinHost() bool {
 	return cosmoRefreshHostState()&cosmo.HOSTXNU != 0
+}
+
+func darwinSignalFromCosmo(sig Signal) Signal {
+	switch sig {
+	case SIGBUS:
+		return 10
+	case SIGCHLD:
+		return 20
+	case SIGCONT:
+		return 19
+	case SIGIO:
+		return 23
+	case SIGSTOP:
+		return 17
+	case SIGSYS:
+		return 12
+	case SIGTSTP:
+		return 18
+	case SIGURG:
+		return 16
+	case SIGUSR1:
+		return 30
+	case SIGUSR2:
+		return 31
+	default:
+		return sig
+	}
+}
+
+func darwinKillSignal(pid int, sig Signal) (Errno, bool) {
+	if pid < 0 {
+		return 0, false
+	}
+	return 0, false
 }
 
 func isEpollWaitTrap(trap uintptr) bool {
@@ -309,7 +346,7 @@ func darwinSockoptName(level, name int) (int, Errno) {
 		if name == IP_MULTICAST_IF {
 			return darwinIP_MULTICAST_IFINDEX, 0
 		}
-	case SOL_IPV6:
+	case SOL_IPV6: // also IPPROTO_IPV6 on Linux/Cosmo
 		if name == IPV6_V6ONLY {
 			return darwinIPV6_V6ONLY, 0
 		}
@@ -533,8 +570,18 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			// handler that delegates to per-call emulated functions.
 			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
 		case SYS_KILL:
-			// Darwin kill(pid, sig) - supports negative pid for process group
-			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
+			// Darwin host: prefer libc kill(2) so signal delivery follows
+			// the host's libc/runtime expectations for group and cont signals.
+			sig := darwinSignalFromCosmo(Signal(a2))
+			if int(a1) == Getpid() && sig == SIGCONT {
+				sig = 19
+			}
+			if errno := darwinHostKill(int(a1), sig); errno != 0 {
+				err = errno
+				r1, r2 = ^uintptr(0), 0
+				return
+			}
+			r1, r2, err = 0, 0, 0
 			return
 		case SYS_READ, SYS_WRITE:
 			r1, r2, err = rawSyscall6Darwin(trap, a1, a2, a3, a4, a5, a6)
@@ -1473,8 +1520,15 @@ func munmapHostAware(addr uintptr, length uintptr) error {
 
 func SetsockoptIPMreqn(fd, level, opt int, mreq *IPMreqn) (err error) {
 	if CosmoDarwinHost() && opt == IP_MULTICAST_IF {
-		ifindex := mreq.Ifindex
-		return setsockopt(fd, level, opt, unsafe.Pointer(&ifindex), unsafe.Sizeof(ifindex))
+		if mreq == nil {
+			return EINVAL
+		}
+		if mreq.Ifindex == 0 {
+			zero := uint32(0)
+			return setsockopt(fd, level, darwinIP_MULTICAST_IF, unsafe.Pointer(&zero), unsafe.Sizeof(zero))
+		}
+		ifindex := uint32(mreq.Ifindex)
+		return setsockopt(fd, level, darwinIP_MULTICAST_IFINDEX, unsafe.Pointer(&ifindex), unsafe.Sizeof(ifindex))
 	}
 	return setsockopt(fd, level, opt, unsafe.Pointer(mreq), unsafe.Sizeof(*mreq))
 }

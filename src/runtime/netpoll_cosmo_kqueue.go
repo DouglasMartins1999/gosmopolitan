@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build cosmo && arm64
+//go:build cosmo && (arm64 || amd64)
 
 package runtime
 
@@ -11,7 +11,7 @@ import (
 	"unsafe"
 )
 
-func netpollinit() {
+func netpollinitKqueue() {
 	kqfd = kqueue()
 	if kqfd < 0 {
 		println("runtime: kqueue failed with", -kqfd)
@@ -36,11 +36,11 @@ func netpollinit() {
 	}
 }
 
-func netpollIsPollDescriptor(fd uintptr) bool {
+func netpollIsPollDescriptorKqueue(fd uintptr) bool {
 	return fd == uintptr(kqfd)
 }
 
-func netpollopen(fd uintptr, pd *pollDesc) uintptr {
+func netpollopenKqueue(fd uintptr, pd *pollDesc) uintptr {
 	var ev [2]keventt
 	*(*uintptr)(unsafe.Pointer(&ev[0].ident)) = fd
 	ev[0].filter = _EVFILT_READ
@@ -63,13 +63,13 @@ func netpollopen(fd uintptr, pd *pollDesc) uintptr {
 	return 0
 }
 
-func netpollclose(fd uintptr) uintptr {
+func netpollcloseKqueue(fd uintptr) uintptr {
 	// kqueue auto-unregisters on fd close.
 	return 0
 }
 
 //go:nowritebarrierrec
-func netpollBreak() {
+func netpollBreakKqueue() {
 	if !netpollWakeSig.CompareAndSwap(0, 1) {
 		return
 	}
@@ -91,7 +91,7 @@ func netpollBreak() {
 }
 
 //go:nowritebarrierrec
-func netpoll(delay int64) (gList, int32) {
+func netpollKqueue(delay int64) (gList, int32) {
 	if kqfd == -1 {
 		return gList{}, 0
 	}
@@ -131,7 +131,7 @@ retry:
 			isBlocking := delay != 0
 			if !isBlocking {
 				// Got wrong thread, relay.
-				netpollBreak()
+				netpollBreakKqueue()
 			}
 			if isBlocking {
 				netpollWakeSig.Store(0)

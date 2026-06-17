@@ -5,7 +5,7 @@
 // Declarations for operating systems implementing time.now
 // indirectly, in terms of walltime and nanotime assembly.
 
-//go:build !faketime && !windows && !(linux && amd64) && !plan9
+//go:build !faketime && !windows && !(linux && amd64) && !plan9 && !(cosmo && amd64)
 
 package runtime
 

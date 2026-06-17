@@ -430,6 +430,9 @@ func sigFetchG(c *sigctxt) *g {
 //go:nosplit
 //go:nowritebarrierrec
 func sigtrampgo(sig uint32, info *siginfo, ctx unsafe.Pointer) {
+	if runtimeCosmoIsDarwinHost() {
+		sig = sigFromDarwinHost(sig)
+	}
 	if sigfwdgo(sig, info, ctx) {
 		return
 	}

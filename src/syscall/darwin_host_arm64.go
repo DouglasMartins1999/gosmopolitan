@@ -9,6 +9,8 @@ package syscall
 import (
 	"sync"
 	"unsafe"
+
+	"internal/runtime/syscall/cosmo"
 )
 
 func cosmoDarwinCall2(fn, a1, a2 uintptr) uintptr
@@ -16,6 +18,9 @@ func cosmoDarwinCall2(fn, a1, a2 uintptr) uintptr
 func cosmoDarwinCall3(fn, a1, a2, a3 uintptr) uintptr
 
 func cosmoDarwinCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr
+func cosmoDarwinCallErrno2(fn, a1, a2 uintptr) (uintptr, uintptr)
+func cosmoDarwinCallErrno3(fn, a1, a2, a3 uintptr) (uintptr, uintptr)
+func cosmoDarwinCallErrno6(fn, a1, a2, a3, a4, a5, a6 uintptr) (uintptr, uintptr)
 
 func darwinHostCall2(fn, a1, a2 uintptr) uintptr
 
@@ -27,9 +32,11 @@ func cosmoDarwinPosixSpawnFileActionsAdddup2Addr() uintptr
 func cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr() uintptr
 func cosmoDarwinPosixSpawnFileActionsSize() uintptr
 func cosmoDarwinSpawnReqAddr() uintptr
+func cosmoDarwinDlsymAddr() uintptr
 
 var (
 	darwinProcOnce                   sync.Once
+	darwinOptionalOnce               sync.Once
 	darwinSpawnReqFn                 uintptr
 	darwinPosixSpawnFn               uintptr
 	darwinPosixSpawnActionsInitFn    uintptr
@@ -38,6 +45,12 @@ var (
 	darwinPosixSpawnAdddup2Fn        uintptr
 	darwinPosixSpawnAddchdirNPFn     uintptr
 	darwinPosixSpawnActionsSize      uintptr
+	darwinPosixSpawnAttrInitFn       uintptr
+	darwinPosixSpawnAttrDestroyFn    uintptr
+	darwinPosixSpawnAttrSetflagsFn   uintptr
+	darwinPosixSpawnAttrSetpgroupFn  uintptr
+	darwinPosixSpawnAttrSize         uintptr
+	darwinDlsymFn                    uintptr
 )
 
 func darwinHostSymbolUsable(fn uintptr) bool {
@@ -54,8 +67,30 @@ func initDarwinHostSymbols() {
 		darwinPosixSpawnAdddup2Fn = cosmoDarwinPosixSpawnFileActionsAdddup2Addr()
 		darwinPosixSpawnAddchdirNPFn = cosmoDarwinPosixSpawnFileActionsAddchdirNPAddr()
 		darwinPosixSpawnActionsSize = cosmoDarwinPosixSpawnFileActionsSize()
+		darwinDlsymFn = cosmoDarwinDlsymAddr()
 	})
 }
+
+func initDarwinHostOptionalSymbols() {
+	initDarwinHostSymbols()
+	darwinOptionalOnce.Do(func() {
+		if !darwinHostSymbolUsable(darwinDlsymFn) {
+			return
+		}
+		darwinPosixSpawnAttrInitFn = cosmoDarwinCall2(darwinDlsymFn, ^uintptr(1), uintptr(unsafe.Pointer(&darwinPosixSpawnAttrInitName[0])))
+		darwinPosixSpawnAttrDestroyFn = cosmoDarwinCall2(darwinDlsymFn, ^uintptr(1), uintptr(unsafe.Pointer(&darwinPosixSpawnAttrDestroyName[0])))
+		darwinPosixSpawnAttrSetflagsFn = cosmoDarwinCall2(darwinDlsymFn, ^uintptr(1), uintptr(unsafe.Pointer(&darwinPosixSpawnAttrSetflagsName[0])))
+		darwinPosixSpawnAttrSetpgroupFn = cosmoDarwinCall2(darwinDlsymFn, ^uintptr(1), uintptr(unsafe.Pointer(&darwinPosixSpawnAttrSetpgroupName[0])))
+		darwinPosixSpawnAttrSize = unsafe.Sizeof(uintptr(0))
+	})
+}
+
+var (
+	darwinPosixSpawnAttrInitName      = []byte("posix_spawnattr_init\x00")
+	darwinPosixSpawnAttrDestroyName   = []byte("posix_spawnattr_destroy\x00")
+	darwinPosixSpawnAttrSetflagsName  = []byte("posix_spawnattr_setflags\x00")
+	darwinPosixSpawnAttrSetpgroupName = []byte("posix_spawnattr_setpgroup\x00")
+)
 
 func cosmoDarwinPosixSpawnAvailable() bool {
 	if !CosmoDarwinHost() {
@@ -73,6 +108,21 @@ func cosmoDarwinPosixSpawnAvailable() bool {
 
 func darwinHostErrno(ret uintptr) Errno {
 	return darwinErrnoToCosmo(Errno(ret))
+}
+
+func darwinHostCallErrno2(fn, a1, a2 uintptr) (uintptr, Errno) {
+	r0, errno := cosmoDarwinCallErrno2(fn, a1, a2)
+	return r0, darwinErrnoToCosmo(Errno(errno))
+}
+
+func darwinHostCallErrno3(fn, a1, a2, a3 uintptr) (uintptr, Errno) {
+	r0, errno := cosmoDarwinCallErrno3(fn, a1, a2, a3)
+	return r0, darwinErrnoToCosmo(Errno(errno))
+}
+
+func darwinHostCallErrno6(fn, a1, a2, a3, a4, a5, a6 uintptr) (uintptr, Errno) {
+	r0, errno := cosmoDarwinCallErrno6(fn, a1, a2, a3, a4, a5, a6)
+	return r0, darwinErrnoToCosmo(Errno(errno))
 }
 
 func darwinSpawnFileActionsInit(actions unsafe.Pointer) Errno {
@@ -110,6 +160,18 @@ func darwinPosixSpawn(pid *int32, path *byte, actions unsafe.Pointer, argv, envp
 	))
 }
 
+func darwinPosixSpawnWithAttr(pid *int32, path *byte, actions, attr unsafe.Pointer, argv, envp **byte) Errno {
+	return darwinHostErrno(cosmoDarwinCall6(
+		darwinPosixSpawnFn,
+		uintptr(unsafe.Pointer(pid)),
+		uintptr(unsafe.Pointer(path)),
+		uintptr(actions),
+		uintptr(attr),
+		uintptr(unsafe.Pointer(argv)),
+		uintptr(unsafe.Pointer(envp)),
+	))
+}
+
 type darwinSpawnReq struct {
 	pid     uintptr
 	path    uintptr
@@ -124,6 +186,37 @@ type darwinSpawnReq struct {
 
 func darwinSpawnReqCall(req *darwinSpawnReq) Errno {
 	return darwinHostErrno(darwinHostCall2(darwinSpawnReqFn, uintptr(unsafe.Pointer(req)), 0))
+}
+
+func darwinHostSupportsSpawnAttrSetpgroup() bool {
+	initDarwinHostOptionalSymbols()
+	return darwinHostSymbolUsable(darwinPosixSpawnFn) &&
+		darwinHostSymbolUsable(darwinPosixSpawnAttrInitFn) &&
+		darwinHostSymbolUsable(darwinPosixSpawnAttrDestroyFn) &&
+		darwinHostSymbolUsable(darwinPosixSpawnAttrSetflagsFn) &&
+		darwinHostSymbolUsable(darwinPosixSpawnAttrSetpgroupFn) &&
+		darwinPosixSpawnAttrSize != 0
+}
+
+func darwinSpawnAttrInit(attr unsafe.Pointer) Errno {
+	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnAttrInitFn, uintptr(attr), 0))
+}
+
+func darwinSpawnAttrDestroy(attr unsafe.Pointer) Errno {
+	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnAttrDestroyFn, uintptr(attr), 0))
+}
+
+func darwinSpawnAttrSetflags(attr unsafe.Pointer, flags int16) Errno {
+	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnAttrSetflagsFn, uintptr(attr), uintptr(uint16(flags))))
+}
+
+func darwinSpawnAttrSetpgroup(attr unsafe.Pointer, pgid int32) Errno {
+	return darwinHostErrno(cosmoDarwinCall2(darwinPosixSpawnAttrSetpgroupFn, uintptr(attr), uintptr(uint32(pgid))))
+}
+
+func darwinHostKill(pid int, sig Signal) Errno {
+	_, _, errno := cosmo.RawSyscallDarwin(darwinSYS_KILL, uintptr(pid), uintptr(sig), 0, 0, 0, 0)
+	return darwinErrnoToCosmo(Errno(errno))
 }
 
 func ExecutablePathDarwinHost() (string, error) {

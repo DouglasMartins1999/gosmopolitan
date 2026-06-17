@@ -458,14 +458,12 @@ noswitch:
 	CMPL	CX, $_HOSTXNU
 	JNE	linux_nanotime
 
-	// macOS: use gettimeofday syscall (0x2000000 + 116).
-	// Note: arm64 uses Syslib clock_gettime (CLOCK_MONOTONIC_DARWIN) here.
-	// gettimeofday is simpler on amd64 and avoids a Syslib dependency.
-	// timeval: { int64 tv_sec; int64 tv_usec; }
-	MOVQ	$0, DI			// arg1: NULL tz (unused)
-	MOVQ	SP, SI			// arg2: timeval*
-	MOVL	$(0x2000000+116), AX
-	SYSCALL
+	// macOS: clock_gettime via loader Syslib with Darwin clock id.
+	MOVL	$CLOCK_MONOTONIC_DARWIN, DI
+	MOVQ	SP, SI
+	MOVQ	runtime·libc___syslib(SB), AX
+	MOVQ	24(AX), AX
+	CALL	AX
 	JMP	nanotime_done
 
 linux_nanotime:
@@ -483,15 +481,7 @@ nanotime_done:
 	MOVQ	CX, m_vdsoSP(BX)
 	MOVQ	0(SP), CX
 	MOVQ	CX, m_vdsoPC(BX)
-	// Convert sec*1e9 + sub_sec to nanoseconds.
-	// For timespec (Linux): sub_sec is already nanoseconds.
-	// For timeval (Darwin): sub_sec is microseconds, so multiply by 1000.
-	MOVL	runtime·libc___hostos(SB), CX
-	CMPL	CX, $_HOSTXNU
-	JNE	timespec_nanotime
-	// Darwin: timeval, usec -> nsec
-	IMULQ	$1000, DX
-timespec_nanotime:
+	// Convert sec*1e9 + nsec to nanoseconds.
 	IMULQ	$1000000000, AX
 	ADDQ	DX, AX
 	MOVQ	AX, ret+0(FP)
@@ -684,14 +674,14 @@ TEXT runtime·walltime(SB),NOSPLIT,$16-12
 	MOVL	runtime·libc___hostos(SB), CX
 	CMPL	CX, $_HOSTXNU
 	JNE	walltime_linux
-	// macOS: use gettimeofday.
-	MOVQ	$0, DI			// arg1: NULL tz
-	MOVQ	SP, SI			// arg2: timeval*
-	MOVL	$(0x2000000+116), AX
-	SYSCALL
+	// macOS: clock_gettime via loader Syslib.
+	MOVL	$0, DI
+	MOVQ	SP, SI
+	MOVQ	runtime·libc___syslib(SB), AX
+	MOVQ	24(AX), AX
+	CALL	AX
 	MOVQ	0(SP), AX	// sec
-	MOVQ	8(SP), DX	// usec
-	IMULQ	$1000, DX	// usec -> nsec
+	MOVQ	8(SP), DX	// nsec
 	JMP	walltime_done
 walltime_linux:
 	MOVL	$0, DI // CLOCK_REALTIME
@@ -1077,36 +1067,44 @@ kevent_ok:
 
 TEXT runtime·syslib_call2_trampoline<ABI0>(SB),NOSPLIT,$0
 	// asmcgocall enters the trampoline using the host SysV ABI, so DI
-	// carries the pointer to syslibCall2Args.
+	// carries the pointer to syslibCall2Args. Preserve RBX because it is
+	// callee-saved in the SysV ABI, and use the push to keep SP aligned
+	// before calling into Darwin/libSystem.
+	PUSHQ	BX
 	MOVQ	DI, BX		// arg pointer into BX (callee-saved)
-	MOVQ	(BX), CX	// fn
+	MOVQ	(BX), AX	// fn
 	MOVQ	8(BX), DI	// a1
 	MOVQ	16(BX), SI	// a2
-	CALL	CX
+	CALL	AX
 	MOVQ	AX, 24(BX)	// store return value into call.r0
+	POPQ	BX
 	RET
 
 TEXT runtime·syslib_call3_trampoline<ABI0>(SB),NOSPLIT,$0
+	PUSHQ	BX
 	MOVQ	DI, BX		// arg pointer into BX (callee-saved)
-	MOVQ	(BX), CX	// fn
+	MOVQ	(BX), AX	// fn
 	MOVQ	8(BX), DI	// a1
 	MOVQ	16(BX), SI	// a2
 	MOVQ	24(BX), DX	// a3
-	CALL	CX
+	CALL	AX
 	MOVQ	AX, 32(BX)	// store return value into call.r0
+	POPQ	BX
 	RET
 
 TEXT runtime·syslib_call6_trampoline<ABI0>(SB),NOSPLIT,$0
+	PUSHQ	BX
 	MOVQ	DI, BX		// arg pointer into BX (callee-saved)
-	MOVQ	(BX), CX	// fn
+	MOVQ	(BX), AX	// fn
 	MOVQ	8(BX), DI	// a1
 	MOVQ	16(BX), SI	// a2
 	MOVQ	24(BX), DX	// a3
-	MOVQ	32(BX), R8	// a4
-	MOVQ	40(BX), R9	// a5
-	MOVQ	48(BX), R10	// a6
-	CALL	CX
+	MOVQ	32(BX), CX	// a4
+	MOVQ	40(BX), R8	// a5
+	MOVQ	48(BX), R9	// a6
+	CALL	AX
 	MOVQ	AX, 56(BX)	// store return value into call.r0
+	POPQ	BX
 	RET
 
 // readTLSBase reads Darwin's x86_64 pthread base from %gs:0.

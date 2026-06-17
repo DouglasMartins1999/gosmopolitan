@@ -1,48 +1,70 @@
-// Copyright 2026 The Go Authors. All rights reserved.
+// Copyright 2015 The Go Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-
-//go:build cosmo && amd64
 
 #include "go_asm.h"
 #include "go_tls.h"
 #include "textflag.h"
 
+#ifdef GOOS_cosmo
 // Host OS bit flags — must match runtime/cosmo_hostos.go and cosmo.HOSTXNU.
 #define _HOSTXNU 8
+#endif
 
-// load_g loads g from TLS. On Darwin host, reads g from the pthread TLS block
-// at a fixed offset. On other hosts, uses the standard %fs-based TLS access.
-//
-//go:nosplit
 TEXT runtime·load_g(SB),NOSPLIT,$0
+#ifdef GOOS_cosmo
 	MOVL	runtime·libc___hostos(SB), R11
 	CMPL	R11, $_HOSTXNU
 	JEQ	load_g_darwin
 
-	// Non-Darwin host: use standard TLS access
+load_g_non_darwin:
+#endif
+#ifndef GOOS_darwin
+#ifndef GOOS_plan9
+#ifndef GOOS_windows
+	MOVB	runtime·iscgo(SB), R11
+	CMPB	R11, $0
+	JEQ	nocgo
+#endif
+#endif
+#endif
 	MOVQ	TLS, BX
 	MOVQ	0(BX)(TLS*1), R14
+
+nocgo:
 	RET
 
+#ifdef GOOS_cosmo
 load_g_darwin:
 	MOVQ	0x30(GS), R14
 	RET
+#endif
 
-// save_g saves g to TLS. On Darwin host, writes g to the pthread TLS block.
-// On other hosts, uses the standard %fs-based TLS access.
-//
-//go:nosplit
 TEXT runtime·save_g(SB),NOSPLIT,$0
+#ifdef GOOS_cosmo
 	MOVL	runtime·libc___hostos(SB), R11
 	CMPL	R11, $_HOSTXNU
 	JEQ	save_g_darwin
 
-	// Non-Darwin host: use standard TLS access
+save_g_non_darwin:
+#endif
+#ifndef GOOS_darwin
+#ifndef GOOS_plan9
+#ifndef GOOS_windows
+	MOVB	runtime·iscgo(SB), R11
+	CMPB	R11, $0
+	JEQ	savenocgo
+#endif
+#endif
+#endif
 	MOVQ	TLS, BX
 	MOVQ	R14, 0(BX)(TLS*1)
+
+savenocgo:
 	RET
 
+#ifdef GOOS_cosmo
 save_g_darwin:
 	MOVQ	R14, 0x30(GS)
 	RET
+#endif

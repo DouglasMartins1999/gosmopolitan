@@ -82,7 +82,7 @@ func pthread_create_trampoline(mp unsafe.Pointer) int32
 //go:nosplit
 func cosmoSigactionToDarwin(dst *darwinUsigactiont, src *sigactiont) {
 	*(*uintptr)(unsafe.Pointer(&dst.__sigaction_u[0])) = src.sa_handler
-	dst.sa_mask = uint32(src.sa_mask)
+	dst.sa_mask = sigsetCosmoToDarwin(uint32(src.sa_mask))
 	var flags int32
 	if src.sa_flags&_SA_ONSTACK != 0 {
 		flags |= darwinSAOnStack
@@ -100,7 +100,7 @@ func cosmoSigactionToDarwin(dst *darwinUsigactiont, src *sigactiont) {
 func cosmoSigactionFromDarwin(dst *sigactiont, src *darwinUsigactiont) {
 	dst.sa_handler = *(*uintptr)(unsafe.Pointer(&src.__sigaction_u[0]))
 	dst.sa_restorer = 0
-	dst.sa_mask = uint64(src.sa_mask)
+	dst.sa_mask = uint64(sigsetDarwinToCosmo(src.sa_mask))
 	var flags uint64
 	if src.sa_flags&darwinSAOnStack != 0 {
 		flags |= _SA_ONSTACK

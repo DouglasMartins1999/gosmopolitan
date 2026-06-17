@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build cosmo && !arm64
+//go:build cosmo && amd64
 
 package runtime
 
@@ -12,6 +12,10 @@ import (
 )
 
 func netpollinit() {
+	if cosmoIsDarwin() {
+		netpollinitKqueue()
+		return
+	}
 	var errno uintptr
 	epfd, errno = cosmo.EpollCreate1(cosmo.EPOLL_CLOEXEC)
 	if errno != 0 {
@@ -36,10 +40,16 @@ func netpollinit() {
 }
 
 func netpollIsPollDescriptor(fd uintptr) bool {
+	if cosmoIsDarwin() {
+		return netpollIsPollDescriptorKqueue(fd)
+	}
 	return fd == uintptr(epfd) || fd == netpollEventFd
 }
 
 func netpollopen(fd uintptr, pd *pollDesc) uintptr {
+	if cosmoIsDarwin() {
+		return netpollopenKqueue(fd, pd)
+	}
 	var ev cosmo.EpollEvent
 	ev.Events = cosmo.EPOLLIN | cosmo.EPOLLOUT | cosmo.EPOLLRDHUP | cosmo.EPOLLET
 	tp := taggedPointerPack(unsafe.Pointer(pd), pd.fdseq.Load())
@@ -48,11 +58,18 @@ func netpollopen(fd uintptr, pd *pollDesc) uintptr {
 }
 
 func netpollclose(fd uintptr) uintptr {
+	if cosmoIsDarwin() {
+		return netpollcloseKqueue(fd)
+	}
 	var ev cosmo.EpollEvent
 	return cosmo.EpollCtl(epfd, cosmo.EPOLL_CTL_DEL, int32(fd), &ev)
 }
 
 func netpollBreak() {
+	if cosmoIsDarwin() {
+		netpollBreakKqueue()
+		return
+	}
 	if !netpollWakeSig.CompareAndSwap(0, 1) {
 		return
 	}
@@ -75,6 +92,9 @@ func netpollBreak() {
 }
 
 func netpoll(delay int64) (gList, int32) {
+	if cosmoIsDarwin() {
+		return netpollKqueue(delay)
+	}
 	if epfd == -1 {
 		return gList{}, 0
 	}

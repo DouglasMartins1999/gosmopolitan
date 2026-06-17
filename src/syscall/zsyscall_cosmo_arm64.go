@@ -649,6 +649,13 @@ func Getpgrp() (pid int) {
 }
 
 func Kill(pid int, sig Signal) (err error) {
+	if CosmoDarwinHost() {
+		sig = darwinSignalFromCosmo(sig)
+		if errno := darwinHostKill(pid, sig); errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	_, _, e1 := RawSyscall(SYS_KILL, uintptr(pid), uintptr(sig), 0)
 	if e1 != 0 {
 		err = errnoErr(e1)

@@ -26,6 +26,9 @@ func time_runtimeNow() (sec int64, nsec int32, mono int64) {
 		// Simplest is to omit the monotonic time within a bubble.
 		return sec, nsec, 0
 	}
+	if sec, nsec, mono, ok := timeRuntimeNowOverride(); ok {
+		return sec, nsec, mono
+	}
 	return time_now()
 }
 

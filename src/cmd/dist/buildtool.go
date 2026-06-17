@@ -210,6 +210,7 @@ func bootstrapBuildTools() {
 			}
 
 			text := bootstrapRewriteFile(src)
+			xmkdirall(filepath.Dir(dst))
 			writefile(text, dst, 0)
 			return nil
 		})

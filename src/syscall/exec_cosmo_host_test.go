@@ -77,3 +77,27 @@ func TestDarwinErrnoToCosmo(t *testing.T) {
 		})
 	}
 }
+
+func TestDarwinSignalFromCosmo(t *testing.T) {
+	tests := []struct {
+		name string
+		in   syscall.Signal
+		want syscall.Signal
+	}{
+		{name: "same SIGKILL", in: syscall.SIGKILL, want: 9},
+		{name: "sigcont", in: syscall.SIGCONT, want: 19},
+		{name: "sigtstp", in: syscall.SIGTSTP, want: 18},
+		{name: "sigusr1", in: syscall.SIGUSR1, want: 30},
+		{name: "sigusr2", in: syscall.SIGUSR2, want: 31},
+		{name: "sigchld", in: syscall.SIGCHLD, want: 20},
+		{name: "sigurg", in: syscall.SIGURG, want: 16},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := syscall.DarwinSignalFromCosmoForTest(tt.in); got != tt.want {
+				t.Fatalf("darwinSignalFromCosmo(%d) = %d, want %d", tt.in, got, tt.want)
+			}
+		})
+	}
+}

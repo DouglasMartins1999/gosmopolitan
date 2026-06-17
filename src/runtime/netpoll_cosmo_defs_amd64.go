@@ -6,6 +6,8 @@
 
 package runtime
 
+const _ETIMEDOUT = 0x3c
+
 // Darwin kqueue/kevent shim declarations.
 // The implementations live in sys_cosmo_amd64.s (Darwin branch).
 // The Linux path uses epoll in netpoll_cosmo_epoll.go and never

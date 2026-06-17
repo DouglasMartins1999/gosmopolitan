@@ -399,6 +399,14 @@ func unminit() {
 //go:nowritebarrierrec
 func mdestroy(mp *m) {
 	if cosmoIsDarwin() {
+		if mp.darwinPipeRead > 0 {
+			closefd(mp.darwinPipeRead)
+			mp.darwinPipeRead = 0
+		}
+		if mp.darwinPipeWrite > 0 {
+			closefd(mp.darwinPipeWrite)
+			mp.darwinPipeWrite = 0
+		}
 		// Clean up pthread resources if initialized
 		if mp.initialized && pthreadMutexDestroyFn != 0 {
 			syslibCall2(pthreadMutexDestroyFn, uintptr(unsafe.Pointer(&mp.darwinMutex)), 0)
@@ -432,7 +440,7 @@ func sigprocmask(how int32, new, old *sigset) {
 		var dnew, dold uint32
 		var pnew, pold *uint32
 		if new != nil {
-			dnew = (*new)[0]
+			dnew = sigsetCosmoToDarwin((*new)[0])
 			pnew = &dnew
 		}
 		if old != nil {
@@ -444,7 +452,7 @@ func sigprocmask(how int32, new, old *sigset) {
 			})
 		}
 		if old != nil {
-			(*old)[0] = dold
+			(*old)[0] = sigsetDarwinToCosmo(dold)
 			(*old)[1] = 0
 		}
 		return
@@ -525,34 +533,12 @@ func (c *sigctxt) fixsigcode(sig uint32) {
 //go:nosplit
 func sysSigaction(sig uint32, new, old *sigactiont) {
 	if cosmoIsDarwin() {
-		// Translate Linux signal numbers to Darwin signal numbers.
-		// Most signals 1-16 match. Signals 17-20 differ:
-		//   Linux: 17=SIGCHLD, 18=SIGPWR/SIGSTKFLT, 19=SIGSTOP, 20=SIGTSTP
-		//   Darwin: 17=SIGSTOP, 18=SIGTSTP, 19=SIGCONT, 20=SIGCHLD
-		// Linux realtime signals (>= 32) don't exist on Darwin.
-		dsig := sig
-		switch sig {
-		case 17:
-			dsig = 20 // Linux SIGCHLD → Darwin SIGCHLD
-		case 18:
-			// Linux SIGPWR/SIGSTKFLT — no Darwin equivalent.
-			// Silently succeed (common Go runtime behavior for unused signals).
+		dsig, ok := sigToDarwinHost(sig)
+		if !ok {
 			if old != nil {
 				*old = sigactiont{}
 			}
 			return
-		case 19:
-			dsig = 17 // Linux SIGSTOP → Darwin SIGSTOP
-		case 20:
-			dsig = 18 // Linux SIGTSTP → Darwin SIGTSTP
-		default:
-			if sig >= 32 {
-				// Linux realtime signals — no Darwin equivalent.
-				if old != nil {
-					*old = sigactiont{}
-				}
-				return
-			}
 		}
 		var dnew, dold darwinUsigactiont
 		var pnew, pold *darwinUsigactiont

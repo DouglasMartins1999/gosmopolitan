@@ -25,10 +25,6 @@ const (
 	epollCtlMod          = 3
 	epollIn              = 0x001
 	epollPri             = 0x002
-	cosmoSysEpollCreate1 = 20
-	cosmoSysEpollCtl     = 21
-	cosmoSysEpollWait    = 22
-	cosmoSysEpollPwait   = 22
 )
 
 type epollEvent struct {
@@ -91,7 +87,7 @@ func waitForFile(path string, want string, timeout time.Duration) error {
 }
 
 func startSleepingShell(setpgid bool, pgid int) (*exec.Cmd, error) {
-	cmd := exec.Command("/bin/sh", "-c", "sleep 5")
+	cmd := exec.Command("/bin/sh", "-c", "sleep 1")
 	if setpgid || pgid != 0 {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: setpgid, Pgid: pgid}
 	}
@@ -186,7 +182,7 @@ func epollCreate1Raw(flags int) (int, error) {
 		return -1, fmt.Errorf("epoll probe unsupported on GOOS=%s", runtime.GOOS)
 	}
 	r1, _, errno := syscall.RawSyscall(
-		uintptr(cosmoSysEpollCreate1), uintptr(flags), 0, 0,
+		uintptr(syscall.SYS_EPOLL_CREATE1), uintptr(flags), 0, 0,
 	)
 	if err := normalizeErr(errno); err != nil {
 		return -1, err
@@ -203,7 +199,7 @@ func epollCtlRaw(epfd, op, fd int, ev *epollEvent) error {
 		p = uintptr(unsafe.Pointer(ev))
 	}
 	_, _, errno := syscall.RawSyscall6(
-		uintptr(cosmoSysEpollCtl),
+		uintptr(syscall.SYS_EPOLL_CTL),
 		uintptr(epfd), uintptr(op), uintptr(fd), p, 0, 0,
 	)
 	return normalizeErr(errno)
@@ -214,7 +210,7 @@ func epollWaitRaw(epfd int, events []epollEvent, msec int) (int, error) {
 		return 0, fmt.Errorf("epoll probe unsupported on GOOS=%s", runtime.GOOS)
 	}
 	r1, _, errno := syscall.RawSyscall6(
-		uintptr(cosmoSysEpollWait),
+		uintptr(syscall.SYS_EPOLL_WAIT),
 		uintptr(epfd),
 		uintptr(unsafe.Pointer(&events[0])),
 		uintptr(len(events)),
@@ -231,7 +227,7 @@ func epollPwaitRaw(epfd int, events []epollEvent, msec int) (int, error) {
 		return 0, fmt.Errorf("epoll probe unsupported on GOOS=%s", runtime.GOOS)
 	}
 	r1, _, errno := syscall.RawSyscall6(
-		uintptr(cosmoSysEpollPwait),
+		uintptr(syscall.SYS_EPOLL_PWAIT),
 		uintptr(epfd),
 		uintptr(unsafe.Pointer(&events[0])),
 		uintptr(len(events)),
@@ -470,7 +466,7 @@ func testSetpgidCreatesNewGroup() {
 	defer cmd.Process.Kill()
 	defer cmd.Wait()
 
-	pgid, err := waitForPgid(cmd.Process.Pid, cmd.Process.Pid, 2*time.Second)
+	pgid, err := waitForPgid(cmd.Process.Pid, cmd.Process.Pid, 1*time.Second)
 	checkf("SetpgidNewGroup/waitPgid", err == nil, "got err=%v", err)
 	checkf("SetpgidNewGroup/newGroup", pgid == cmd.Process.Pid, "got pgid=%d want %d", pgid, cmd.Process.Pid)
 }
@@ -484,7 +480,7 @@ func testSetpgidPgidZero() {
 	defer cmd.Process.Kill()
 	defer cmd.Wait()
 
-	pgid, err := waitForPgid(cmd.Process.Pid, cmd.Process.Pid, 2*time.Second)
+	pgid, err := waitForPgid(cmd.Process.Pid, cmd.Process.Pid, 1*time.Second)
 	checkf("SetpgidPgidZero/waitPgid", err == nil, "got err=%v", err)
 	checkf("SetpgidPgidZero/matchPid", pgid == cmd.Process.Pid, "got pgid=%d want %d", pgid, cmd.Process.Pid)
 }
@@ -501,7 +497,7 @@ func testSetpgidPgidOverride() {
 	defer cmd.Process.Kill()
 	defer cmd.Wait()
 
-	pgid, err := waitForPgid(cmd.Process.Pid, parentPgid, 2*time.Second)
+	pgid, err := waitForPgid(cmd.Process.Pid, parentPgid, 1*time.Second)
 	checkf("SetpgidPgidOverride/waitPgid", err == nil, "got err=%v", err)
 	checkf("SetpgidPgidOverride/joinedParent", pgid == parentPgid, "got pgid=%d want %d", pgid, parentPgid)
 }
@@ -518,7 +514,7 @@ func testSetpgidNoGroupByDefault() {
 	defer cmd.Process.Kill()
 	defer cmd.Wait()
 
-	pgid, err := waitForPgid(cmd.Process.Pid, parentPgid, 2*time.Second)
+	pgid, err := waitForPgid(cmd.Process.Pid, parentPgid, 1*time.Second)
 	checkf("NoSetpgid/waitPgid", err == nil, "got err=%v", err)
 	checkf("NoSetpgid/inheritedGroup", pgid == parentPgid, "got pgid=%d want %d", pgid, parentPgid)
 }
@@ -545,13 +541,13 @@ func testSetpgidGroupSignal() {
 
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- cmd.Wait() }()
-	select {
+		select {
 	case err := <-waitDone:
 		checkf("SetpgidGroupSignal/wait", err == nil, "got err=%v", err)
-	case <-time.After(3 * time.Second):
+	case <-time.After(1 * time.Second):
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
-		checkf("SetpgidGroupSignal/timedOut", false, "child did not exit in 3s")
+		checkf("SetpgidGroupSignal/timedOut", false, "child did not exit in 1s")
 		return
 	}
 	check("SetpgidGroupSignal/marker", waitForFile(tmpFile.Name(), "got\n", 500*time.Millisecond))
@@ -564,7 +560,7 @@ func testKillSelfSIGCONT() {
 }
 
 func testKillChildSIGKILL() {
-	cmd := exec.Command("/bin/sh", "-c", "sleep 30")
+	cmd := exec.Command("/bin/sh", "-c", "sleep 3")
 	check("KillChild/start", cmd.Start())
 	if cmd.Process == nil {
 		return
@@ -589,9 +585,9 @@ func testKillChildSIGKILL() {
 				checkf("KillChild/sigIsKILL", ws.Signal() == syscall.SIGKILL, "got signal %v", ws.Signal())
 			}
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(1 * time.Second):
 		_ = cmd.Process.Kill()
-		checkf("KillChild/timedOut", false, "child did not die in 3s")
+		checkf("KillChild/timedOut", false, "child did not die in 1s")
 	}
 }
 
@@ -620,10 +616,10 @@ func testKillGroupSIGUSR1() {
 	select {
 	case err := <-waitDone:
 		checkf("KillGroup/wait", err == nil, "got err=%v", err)
-	case <-time.After(3 * time.Second):
+	case <-time.After(1 * time.Second):
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
-		checkf("KillGroup/timedOut", false, "child did not exit in 3s")
+		checkf("KillGroup/timedOut", false, "child did not exit in 1s")
 		return
 	}
 	check("KillGroup/marker", waitForFile(tmpFile.Name(), "got\n", 500*time.Millisecond))

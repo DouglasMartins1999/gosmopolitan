@@ -126,6 +126,8 @@ var cosmoDarwinPosixSpawnFileActionsAddcloseFn uintptr
 var cosmoDarwinPosixSpawnFileActionsAdddup2Fn uintptr
 var cosmoDarwinPosixSpawnFileActionsAddchdirNPFn uintptr
 var cosmoDarwinGosmoPosixSpawnFn uintptr
+var cosmoDarwinDlsymFn uintptr
+var cosmoDarwinErrnoFn uintptr
 
 //go:nosplit
 func syslibCall2(fn, a1, a2 uintptr) uintptr {
@@ -222,6 +224,11 @@ func cosmoDarwinInitOptionalSymbols() {
 	cosmoDarwinPosixSpawnFileActionsAdddup2Fn = syslib.posixSpawnFileActionsAdddup2
 	cosmoDarwinPosixSpawnFileActionsAddchdirNPFn = syslib.posixSpawnFileActionsAddchdirNP
 	cosmoDarwinGosmoPosixSpawnFn = syslib.gosmoPosixSpawn
+	cosmoDarwinDlsymFn = syslib.dlsym
+	if syslib.dlsym != 0 && cosmoDarwinErrnoFn == 0 {
+		errnoName := [...]byte{'_', '_', 'e', 'r', 'r', 'o', 'r', 0}
+		cosmoDarwinErrnoFn = syslibCall2(syslib.dlsym, _RTLD_DEFAULT, uintptr(unsafe.Pointer(&errnoName[0])))
+	}
 
 	// Resolve pthread functions for Darwin semaphore implementation
 	if syslib.dlsym != 0 {
@@ -293,6 +300,12 @@ func syscall_cosmoDarwinSpawnReqAddr() uintptr {
 	return cosmoDarwinGosmoPosixSpawnFn
 }
 
+//go:linkname syscall_cosmoDarwinDlsymAddr syscall.cosmoDarwinDlsymAddr
+//go:nosplit
+func syscall_cosmoDarwinDlsymAddr() uintptr {
+	return cosmoDarwinDlsymFn
+}
+
 //go:linkname syscall_cosmoDarwinCall2 syscall.cosmoDarwinCall2
 //go:nosplit
 func syscall_cosmoDarwinCall2(fn, a1, a2 uintptr) uintptr {
@@ -309,4 +322,40 @@ func syscall_cosmoDarwinCall3(fn, a1, a2, a3 uintptr) uintptr {
 //go:nosplit
 func syscall_cosmoDarwinCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
 	return syslibCall6(fn, a1, a2, a3, a4, a5, a6)
+}
+
+func cosmoDarwinCallErrnoRet(r0 uintptr) (uintptr, uintptr) {
+	if int64(r0) >= 0 {
+		return r0, 0
+	}
+	if cosmoDarwinErrnoFn == 0 {
+		return 0, _EINVAL
+	}
+	p := syslibCall2(cosmoDarwinErrnoFn, 0, 0)
+	if p == 0 {
+		return 0, _EINVAL
+	}
+	errno := *(*int32)(unsafe.Pointer(p))
+	if errno == 0 {
+		return 0, _EINVAL
+	}
+	return 0, uintptr(errno)
+}
+
+//go:linkname syscall_cosmoDarwinCallErrno2 syscall.cosmoDarwinCallErrno2
+//go:nosplit
+func syscall_cosmoDarwinCallErrno2(fn, a1, a2 uintptr) (uintptr, uintptr) {
+	return cosmoDarwinCallErrnoRet(syslibCall2(fn, a1, a2))
+}
+
+//go:linkname syscall_cosmoDarwinCallErrno3 syscall.cosmoDarwinCallErrno3
+//go:nosplit
+func syscall_cosmoDarwinCallErrno3(fn, a1, a2, a3 uintptr) (uintptr, uintptr) {
+	return cosmoDarwinCallErrnoRet(syslibCall3(fn, a1, a2, a3))
+}
+
+//go:linkname syscall_cosmoDarwinCallErrno6 syscall.cosmoDarwinCallErrno6
+//go:nosplit
+func syscall_cosmoDarwinCallErrno6(fn, a1, a2, a3, a4, a5, a6 uintptr) (uintptr, uintptr) {
+	return cosmoDarwinCallErrnoRet(syslibCall6(fn, a1, a2, a3, a4, a5, a6))
 }

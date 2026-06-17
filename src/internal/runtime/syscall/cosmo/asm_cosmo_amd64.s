@@ -14,9 +14,14 @@
 TEXT ·Syscall6(SB),NOSPLIT,$0-80
 	MOVQ	num+0(FP), R8
 	MOVL	·hostOS(SB), R10
-	MOVQ	$8, CX			// HOSTXNU
-	CMPQ	CX, R10
-	JNE	linux_path
+	TESTL	$8, R10			// HOSTXNU
+	JZ	linux_path
+
+	CMPQ	R8, $318			// getrandom
+	JEQ	darwin_getrandom
+
+	CMPQ	R8, $296
+	JAE	darwin_enosys
 
 	// Darwin path: translate Linux syscall number to Darwin number.
 	LEAQ	darwin_syscall_table(SB), BX
@@ -43,6 +48,28 @@ darwin_err:
 	MOVQ	CX, r1+56(FP)
 	MOVQ	$0, r2+64(FP)
 	CALL	darwin_errno_to_cosmo<>(SB)
+	MOVQ	AX, errno+72(FP)
+	RET
+
+darwin_getrandom:
+	MOVQ	a1+8(FP), DI		// buf
+	MOVQ	a2+16(FP), SI		// len
+	CMPQ	SI, $256
+	JA	darwin_getrandom_einval
+	MOVQ	$0x20001F4, AX		// getentropy
+	SYSCALL
+	JCS	darwin_err
+	MOVQ	a2+16(FP), AX
+	MOVQ	AX, r1+56(FP)
+	MOVQ	$0, r2+64(FP)
+	MOVQ	$0, errno+72(FP)
+	RET
+
+darwin_getrandom_einval:
+	MOVQ	$-1, CX
+	MOVQ	CX, r1+56(FP)
+	MOVQ	$0, r2+64(FP)
+	MOVQ	$22, AX
 	MOVQ	AX, errno+72(FP)
 	RET
 
@@ -91,6 +118,7 @@ TEXT ·DarwinSyscallTableAddr(SB),NOSPLIT,$0-8
 // Used for syscalls where argument order differs between Linux and Darwin.
 TEXT ·RawSyscallDarwin(SB),NOSPLIT,$0-80
 	MOVQ	num+0(FP), AX
+	ORQ	$0x2000000, AX
 	MOVQ	a1+8(FP), DI
 	MOVQ	a2+16(FP), SI
 	MOVQ	a3+24(FP), DX

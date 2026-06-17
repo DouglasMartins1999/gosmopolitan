@@ -11,6 +11,8 @@ import (
 	"unsafe"
 )
 
+const darwinPOSIXSpawnSetpgroup = 0x0002
+
 func darwinHostCString(p *byte) string {
 	if p == nil {
 		return ""
@@ -77,9 +79,8 @@ func validateDarwinHostProcAttr(attr *ProcAttr, sys *SysProcAttr) error {
 	case sys.Setsid:
 		return errorspkg.New("syscall: Setsid not supported on Darwin host")
 	case sys.Setpgid || sys.Pgid != 0:
-		// Process groups on Darwin host require the gosmo_posix_spawn helper.
 		initDarwinHostSymbols()
-		if !darwinHostSymbolUsable(darwinSpawnReqFn) {
+		if !darwinHostSymbolUsable(darwinSpawnReqFn) && !darwinHostSupportsSpawnAttrSetpgroup() {
 			return errorspkg.New("syscall: Setpgid/Pgid not supported on Darwin host (gosmo_posix_spawn unavailable)")
 		}
 		return nil
@@ -240,16 +241,46 @@ func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAt
 		}
 	}
 
+	var spawnAttr unsafe.Pointer
 	if sys != nil && (sys.Setpgid || sys.Pgid != 0) {
-		return 0, errorspkg.New("syscall: Setpgid/Pgid requires gosmo_posix_spawn on Darwin host")
+		if !darwinHostSupportsSpawnAttrSetpgroup() && !darwinHostSymbolUsable(darwinSpawnReqFn) {
+			return 0, errorspkg.New("syscall: Setpgid/Pgid requires gosmo_posix_spawn on Darwin host")
+		}
+		if darwinHostSupportsSpawnAttrSetpgroup() {
+			attrBuf := make([]byte, darwinPosixSpawnAttrSize)
+			spawnAttr = unsafe.Pointer(&attrBuf[0])
+			if errno := darwinSpawnAttrInit(spawnAttr); errno != 0 {
+				return 0, errno
+			}
+			defer darwinSpawnAttrDestroy(spawnAttr)
+			if errno := darwinSpawnAttrSetflags(spawnAttr, darwinPOSIXSpawnSetpgroup); errno != 0 {
+				return 0, errno
+			}
+			if errno := darwinSpawnAttrSetpgroup(spawnAttr, int32(sys.Pgid)); errno != 0 {
+				return 0, errno
+			}
+		}
 	}
-	if errno := darwinPosixSpawn(
-		&pid32,
-		spawnPath,
-		actions,
-		(**byte)(unsafe.Pointer(&spawnArgv[0])),
-		(**byte)(unsafe.Pointer(&envv[0])),
-	); errno != 0 {
+	var errno Errno
+	if spawnAttr != nil {
+		errno = darwinPosixSpawnWithAttr(
+			&pid32,
+			spawnPath,
+			actions,
+			spawnAttr,
+			(**byte)(unsafe.Pointer(&spawnArgv[0])),
+			(**byte)(unsafe.Pointer(&envv[0])),
+		)
+	} else {
+		errno = darwinPosixSpawn(
+			&pid32,
+			spawnPath,
+			actions,
+			(**byte)(unsafe.Pointer(&spawnArgv[0])),
+			(**byte)(unsafe.Pointer(&envv[0])),
+		)
+	}
+	if errno != 0 {
 		return 0, errno
 	}
 	return int(pid32), nil
