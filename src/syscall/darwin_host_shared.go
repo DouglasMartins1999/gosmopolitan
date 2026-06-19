@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build cosmo && amd64
+//go:build cosmo && (amd64 || arm64)
 
 package syscall
 
@@ -14,9 +14,7 @@ import (
 )
 
 func cosmoDarwinCall2(fn, a1, a2 uintptr) uintptr
-
 func cosmoDarwinCall3(fn, a1, a2, a3 uintptr) uintptr
-
 func cosmoDarwinCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr
 func cosmoDarwinCallErrno2(fn, a1, a2 uintptr) (uintptr, uintptr)
 func cosmoDarwinCallErrno3(fn, a1, a2, a3 uintptr) (uintptr, uintptr)
@@ -66,28 +64,30 @@ var (
 	darwinGetpgidFn                  uintptr
 	darwinGetpgrpFn                  uintptr
 	darwinKillFn                     uintptr
+	darwinSetpgidFn                  uintptr
 )
 
 var (
-	darwinSocketName      = []byte("socket\x00")
-	darwinSocketpairName  = []byte("socketpair\x00")
+	darwinSocketName                  = []byte("socket\x00")
+	darwinSocketpairName              = []byte("socketpair\x00")
 	darwinPosixSpawnAttrInitName      = []byte("posix_spawnattr_init\x00")
 	darwinPosixSpawnAttrDestroyName   = []byte("posix_spawnattr_destroy\x00")
 	darwinPosixSpawnAttrSetflagsName  = []byte("posix_spawnattr_setflags\x00")
 	darwinPosixSpawnAttrSetpgroupName = []byte("posix_spawnattr_setpgroup\x00")
-	darwinSetsockoptName  = []byte("setsockopt\x00")
-	darwinGetsockoptName  = []byte("getsockopt\x00")
-	darwinBindName        = []byte("bind\x00")
-	darwinConnectName     = []byte("connect\x00")
-	darwinListenName      = []byte("listen\x00")
-	darwinAcceptName      = []byte("accept\x00")
-	darwinRecvmsgName     = []byte("recvmsg\x00")
-	darwinSendmsgName     = []byte("sendmsg\x00")
-	darwinGetsocknameName = []byte("getsockname\x00")
-	darwinGetpeernameName = []byte("getpeername\x00")
-	darwinGetpgidName     = []byte("getpgid\x00")
-	darwinGetpgrpName     = []byte("getpgrp\x00")
-	darwinKillName        = []byte("kill\x00")
+	darwinSetsockoptName              = []byte("setsockopt\x00")
+	darwinGetsockoptName              = []byte("getsockopt\x00")
+	darwinBindName                    = []byte("bind\x00")
+	darwinConnectName                 = []byte("connect\x00")
+	darwinListenName                  = []byte("listen\x00")
+	darwinAcceptName                  = []byte("accept\x00")
+	darwinRecvmsgName                 = []byte("recvmsg\x00")
+	darwinSendmsgName                 = []byte("sendmsg\x00")
+	darwinGetsocknameName             = []byte("getsockname\x00")
+	darwinGetpeernameName             = []byte("getpeername\x00")
+	darwinGetpgidName                 = []byte("getpgid\x00")
+	darwinGetpgrpName                 = []byte("getpgrp\x00")
+	darwinKillName                    = []byte("kill\x00")
+	darwinSetpgidName                 = []byte("setpgid\x00")
 )
 
 func darwinHostSymbolUsable(fn uintptr) bool {
@@ -134,6 +134,7 @@ func initDarwinHostOptionalSymbols() {
 		darwinGetpgidFn = cosmoDarwinCall2(darwinDlsymFn, ^uintptr(1), uintptr(unsafe.Pointer(&darwinGetpgidName[0])))
 		darwinGetpgrpFn = cosmoDarwinCall2(darwinDlsymFn, ^uintptr(1), uintptr(unsafe.Pointer(&darwinGetpgrpName[0])))
 		darwinKillFn = cosmoDarwinCall2(darwinDlsymFn, ^uintptr(1), uintptr(unsafe.Pointer(&darwinKillName[0])))
+		darwinSetpgidFn = cosmoDarwinCall2(darwinDlsymFn, ^uintptr(1), uintptr(unsafe.Pointer(&darwinSetpgidName[0])))
 	})
 }
 
@@ -284,7 +285,21 @@ func darwinHostGetpgrp() (int, Errno) {
 }
 
 func darwinHostKill(pid int, sig Signal) Errno {
+	if darwinHostSymbolUsable(darwinKillFn) {
+		_, errno := darwinHostCallErrno2(darwinKillFn, uintptr(pid), uintptr(sig))
+		return errno
+	}
 	_, _, errno := cosmo.RawSyscallDarwin(darwinSYS_KILL, uintptr(pid), uintptr(sig), 0, 0, 0, 0)
+	return darwinErrnoToCosmo(Errno(errno))
+}
+
+func darwinHostSetpgid(pid int, pgid int) Errno {
+	initDarwinHostOptionalSymbols()
+	if darwinHostSymbolUsable(darwinSetpgidFn) {
+		_, errno := darwinHostCallErrno2(darwinSetpgidFn, uintptr(pid), uintptr(pgid))
+		return errno
+	}
+	_, _, errno := cosmo.RawSyscallDarwin(82, uintptr(pid), uintptr(pgid), 0, 0, 0, 0)
 	return darwinErrnoToCosmo(Errno(errno))
 }
 

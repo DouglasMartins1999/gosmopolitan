@@ -691,13 +691,16 @@ func IsStandardPackage(goroot_, compiler, path string) bool {
 	}
 	if pkg, err := GetPackage(modroot, filepath.Join(modroot, reldir)); err == nil {
 		hasGo, err := pkg.IsGoDir()
-		return err == nil && hasGo
-	} else if errors.Is(err, ErrNotIndexed) {
-		// Fall back because package isn't indexable. (Probably because
-		// a file was modified recently)
+		if err == nil && hasGo {
+			return true
+		}
+		// GOROOT is mutable in development toolchains, and a stale package index
+		// must not hide a real standard package from the go command.
 		return goroot.IsStandardPackage(goroot_, compiler, path)
 	}
-	return false
+	// Fall back because package isn't indexable, or because the package index
+	// could not be decoded for this mutable development GOROOT.
+	return goroot.IsStandardPackage(goroot_, compiler, path)
 }
 
 // IsGoDir is the equivalent of fsys.IsGoDir using the information in the index.

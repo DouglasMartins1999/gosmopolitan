@@ -100,12 +100,7 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 		// This is safe because we're only called from signal handlers
 		// for very short sleeps
 		if ns >= 0 {
-			var ts timespec
-			ts.setNsec(ns)
-			syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
-			if syslib != nil && syslib.nanosleep != 0 {
-				syslibCall2(syslib.nanosleep, uintptr(unsafe.Pointer(&ts)), 0)
-			}
+			cosmoDarwinNanosleep(ns)
 		}
 		return 0
 	}
@@ -165,12 +160,7 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 		}
 
 		// Sleep for timeout using nanosleep
-		var ts timespec
-		ts.setNsec(timeout)
-		syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
-		if syslib != nil && syslib.nanosleep != 0 {
-			syslibCall2(syslib.nanosleep, uintptr(unsafe.Pointer(&ts)), 0)
-		}
+		cosmoDarwinNanosleep(timeout)
 
 		// Check if timed out
 		if ns >= 0 && nanotime() >= deadline {

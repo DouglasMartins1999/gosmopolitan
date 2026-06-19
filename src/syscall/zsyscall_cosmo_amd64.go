@@ -621,6 +621,12 @@ func Setfsuid(uid int) (err error) {
 }
 
 func Setpgid(pid int, pgid int) (err error) {
+	if CosmoDarwinHost() {
+		if errno := darwinHostSetpgid(pid, pgid); errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	_, _, e1 := RawSyscall(SYS_SETPGID, uintptr(pid), uintptr(pgid), 0)
 	if e1 != 0 {
 		err = errnoErr(e1)
@@ -890,6 +896,14 @@ func recvfrom(fd int, p []byte, flags int, from *RawSockaddrAny, fromlen *_Sockl
 	} else {
 		_p0 = unsafe.Pointer(&_zero)
 	}
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		r0, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_RECVFROM, uintptr(fd), uintptr(_p0), uintptr(len(p)), uintptr(flags), uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(fromlen)))
+		n = int(r0)
+		if e1 != 0 {
+			err = errnoErr(Errno(e1))
+		}
+		return
+	}
 	r0, _, e1 := Syscall6(SYS_RECVFROM, uintptr(fd), uintptr(_p0), uintptr(len(p)), uintptr(flags), uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(fromlen)))
 	n = int(r0)
 	if e1 != 0 {
@@ -905,6 +919,13 @@ func sendto(s int, buf []byte, flags int, to unsafe.Pointer, addrlen _Socklen) (
 	} else {
 		_p0 = unsafe.Pointer(&_zero)
 	}
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_SENDTO, uintptr(s), uintptr(_p0), uintptr(len(buf)), uintptr(flags), uintptr(to), uintptr(addrlen))
+		if e1 != 0 {
+			err = errnoErr(Errno(e1))
+		}
+		return
+	}
 	_, _, e1 := Syscall6(SYS_SENDTO, uintptr(s), uintptr(_p0), uintptr(len(buf)), uintptr(flags), uintptr(to), uintptr(addrlen))
 	if e1 != 0 {
 		err = errnoErr(e1)
@@ -913,6 +934,13 @@ func sendto(s int, buf []byte, flags int, to unsafe.Pointer, addrlen _Socklen) (
 }
 
 func shutdown(s int, how int) (err error) {
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_SHUTDOWN, uintptr(s), uintptr(how), 0, 0, 0, 0)
+		if e1 != 0 {
+			err = errnoErr(Errno(e1))
+		}
+		return
+	}
 	_, _, e1 := Syscall(SYS_SHUTDOWN, uintptr(s), uintptr(how), 0)
 	if e1 != 0 {
 		err = errnoErr(e1)

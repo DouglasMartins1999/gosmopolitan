@@ -706,6 +706,12 @@ func Setfsuid(uid int) (err error) {
 }
 
 func Setpgid(pid int, pgid int) (err error) {
+	if CosmoDarwinHost() {
+		if errno := darwinHostSetpgid(pid, pgid); errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	_, _, e1 := RawSyscall(SYS_SETPGID, uintptr(pid), uintptr(pgid), 0)
 	if e1 != 0 {
 		err = errnoErr(e1)

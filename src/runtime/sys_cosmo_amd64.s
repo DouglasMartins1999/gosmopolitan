@@ -1107,6 +1107,49 @@ TEXT runtime·syslib_call6_trampoline<ABI0>(SB),NOSPLIT,$0
 	POPQ	BX
 	RET
 
+TEXT runtime·cosmo_darwin_clock_gettime_trampoline<ABI0>(SB),NOSPLIT,$0
+	PUSHQ	BX
+	MOVQ	DI, BX
+	MOVL	0(BX), DI
+	MOVQ	8(BX), SI
+	MOVQ	runtime·libc___syslib(SB), AX
+	MOVQ	24(AX), AX
+	CALL	AX
+	MOVQ	AX, 16(BX)
+	POPQ	BX
+	RET
+
+TEXT runtime·cosmo_darwin_dlsym_trampoline<ABI0>(SB),NOSPLIT,$0
+	PUSHQ	BX
+	MOVQ	DI, BX
+	MOVQ	0(BX), DI
+	MOVQ	8(BX), SI
+	MOVQ	cosmoDarwinDlsymFn(SB), AX
+	CALL	AX
+	MOVQ	AX, 16(BX)
+	POPQ	BX
+	RET
+
+TEXT runtime·cosmo_darwin_pthread_key_create_trampoline<ABI0>(SB),NOSPLIT,$0
+	PUSHQ	BX
+	MOVQ	DI, BX
+	MOVQ	0(BX), DI
+	MOVQ	8(BX), SI
+	MOVQ	cosmoDarwinTLSKeyCreateFn(SB), AX
+	CALL	AX
+	POPQ	BX
+	RET
+
+TEXT runtime·cosmo_darwin_pthread_setspecific_trampoline<ABI0>(SB),NOSPLIT,$0
+	PUSHQ	BX
+	MOVQ	DI, BX
+	MOVQ	0(BX), DI
+	MOVQ	8(BX), SI
+	MOVQ	cosmoDarwinTLSSetspecificFn(SB), AX
+	CALL	AX
+	POPQ	BX
+	RET
+
 // readTLSBase reads Darwin's x86_64 pthread base from %gs:0.
 TEXT runtime·readTLSBase(SB),NOSPLIT|NOFRAME,$0-8
 	BYTE $0x65; BYTE $0x48; BYTE $0x8B; BYTE $0x04; BYTE $0x25

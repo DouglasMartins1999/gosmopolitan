@@ -43,12 +43,15 @@
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__arm64e__) && __has_include(<ptrauth.h>)
+#include <ptrauth.h>
+#endif
 
 #define pagesz 16384
 /* maximum path size that cosmo can take */
 #define PATHSIZE       (PATH_MAX < 1024 ? PATH_MAX : 1024)
 #define SYSLIB_MAGIC   ('s' | 'l' << 8 | 'i' << 16 | 'b' << 24)
-#define SYSLIB_VERSION 13 /* sync with libc/runtime/syslib.internal.h */
+#define SYSLIB_VERSION 14 /* sync with runtime cosmoSyslib */
 
 extern int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *,
                                                 const char *)
@@ -149,6 +152,20 @@ struct Syslib {
                                               const char *);
   int sizeof_posix_spawn_file_actions_t;
   int (*gosmo_posix_spawn)(const struct GosmoSpawnReq *);
+  /* v14 (2026-06-17) */
+  int (*pthread_key_create)(pthread_key_t *, void (*)(void *));
+  int (*pthread_setspecific)(pthread_key_t, const void *);
+  int (*pthread_mutex_init)(pthread_mutex_t *,
+                            const pthread_mutexattr_t *);
+  int (*pthread_mutex_lock)(pthread_mutex_t *);
+  int (*pthread_mutex_unlock)(pthread_mutex_t *);
+  int (*pthread_mutex_destroy)(pthread_mutex_t *);
+  int (*pthread_cond_init)(pthread_cond_t *, const pthread_condattr_t *);
+  int (*pthread_cond_wait)(pthread_cond_t *, pthread_mutex_t *);
+  int (*pthread_cond_timedwait_relative_np)(pthread_cond_t *, pthread_mutex_t *,
+                                            uint64_t);
+  int (*pthread_cond_signal)(pthread_cond_t *);
+  int (*pthread_cond_destroy)(pthread_cond_t *);
 };
 
 #define ELFCLASS32                  1
@@ -201,6 +218,12 @@ struct Syslib {
 
 #define Min(X, Y) ((Y) > (X) ? (X) : (Y))
 #define Max(X, Y) ((Y) < (X) ? (X) : (Y))
+
+#if defined(__arm64e__) && __has_include(<ptrauth.h>)
+#define STRIP_FN_PTR(F) __builtin_ptrauth_strip((void *)(F), ptrauth_key_function_pointer)
+#else
+#define STRIP_FN_PTR(F) ((void *)(F))
+#endif
 
 #define READ32(S)                                                      \
   ((unsigned)(255 & (S)[3]) << 030 | (unsigned)(255 & (S)[2]) << 020 | \
@@ -280,6 +303,8 @@ struct ApeLoader {
   struct Syslib lib;
   char rando[16];
 };
+
+static struct Syslib g_syslib;
 
 static unsigned long StrLen(const char *s) {
   unsigned long n = 0;
@@ -539,6 +564,14 @@ static long sys_raise(int sig) {
   return sysret(raise(sig));
 }
 
+static int sys_pthread_key_create(pthread_key_t *key, void (*destructor)(void *)) {
+  return pthread_key_create(key, destructor);
+}
+
+static int sys_pthread_setspecific(pthread_key_t key, const void *value) {
+  return pthread_setspecific(key, value);
+}
+
 static long sys_pipe(int pfds[2]) {
   return sysret(pipe(pfds));
 }
@@ -642,6 +675,22 @@ static long sys_sysctlnametomib(const char *name, int *mibp, size_t *sizep) {
   return sysret(sysctlnametomib(name, mibp, sizep));
 }
 
+static void *sys_dlopen(const char *path, int mode) {
+  return STRIP_FN_PTR(dlopen(path, mode));
+}
+
+static void *sys_dlsym(void *handle, const char *name) {
+  return STRIP_FN_PTR(dlsym(handle, name));
+}
+
+static int sys_dlclose(void *handle) {
+  return dlclose(handle);
+}
+
+static char *sys_dlerror(void) {
+  return dlerror();
+}
+
 static int gosmo_posix_spawn(const struct GosmoSpawnReq *req) {
   int rc;
   size_t i;
@@ -695,11 +744,51 @@ done:
   return rc;
 }
 
+__attribute__((__noreturn__, __used__, __noinline__)) static void
+JumpToPayload(long *stack, char *path, unsigned long entry,
+              struct Syslib *syslib);
+
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    ".private_extern _JumpToPayload\n"
+    "_JumpToPayload:\n"
+    "mov\tx16,x2\n"
+    "mov\tx15,x3\n"
+    "mov\tx2,x1\n"
+    "mov\tw3,#8\n"
+    "mov\tx1,#0\n"
+    "mov\tx4,#0\n"
+    "mov\tx5,#0\n"
+    "mov\tx6,#0\n"
+    "mov\tx7,#0\n"
+    "mov\tx8,#0\n"
+    "mov\tx9,#0\n"
+    "mov\tx10,#0\n"
+    "mov\tx11,#0\n"
+    "mov\tx12,#0\n"
+    "mov\tx13,#0\n"
+    "mov\tx14,#0\n"
+    "mov\tx17,#0\n"
+    "mov\tx19,#0\n"
+    "mov\tx20,#0\n"
+    "mov\tx21,#0\n"
+    "mov\tx22,#0\n"
+    "mov\tx23,#0\n"
+    "mov\tx24,#0\n"
+    "mov\tx25,#0\n"
+    "mov\tx26,#0\n"
+    "mov\tx27,#0\n"
+    "mov\tx28,#0\n"
+    "mov\tx29,#0\n"
+    "mov\tx30,#0\n"
+    "mov\tsp,x0\n"
+    "mov\tx0,#0\n"
+    "br\tx16\n");
+
 __attribute__((__noreturn__)) static void Spawn(const char *exe, int fd,
                                                 long *sp, struct ElfEhdr *e,
-                                                struct ElfPhdr *p,
-                                                struct Syslib *lib,
-                                                char *path) {
+                                                struct ElfPhdr *p, char *path) {
   long rc;
   int prot;
   int flags;
@@ -952,44 +1041,8 @@ __attribute__((__noreturn__)) static void Spawn(const char *exe, int fd,
   /* finish up */
   close(fd);
 
-  register long *x0 __asm__("x0") = sp;
-  register char *x2 __asm__("x2") = path;
-  register int x3 __asm__("x3") = 8; /* _HOSTXNU */
-  register struct Syslib *x15 __asm__("x15") = lib;
   entry = e->e_type == ET_DYN ? dynbase + (e->e_entry - virtmin) : e->e_entry;
-  register long x16 __asm__("x16") = entry;
-  __asm__ volatile("mov\tx1,#0\n\t"
-                   "mov\tx4,#0\n\t"
-                   "mov\tx5,#0\n\t"
-                   "mov\tx6,#0\n\t"
-                   "mov\tx7,#0\n\t"
-                   "mov\tx8,#0\n\t"
-                   "mov\tx9,#0\n\t"
-                   "mov\tx10,#0\n\t"
-                   "mov\tx11,#0\n\t"
-                   "mov\tx12,#0\n\t"
-                   "mov\tx13,#0\n\t"
-                   "mov\tx14,#0\n\t"
-                   "mov\tx17,#0\n\t"
-                   "mov\tx19,#0\n\t"
-                   "mov\tx20,#0\n\t"
-                   "mov\tx21,#0\n\t"
-                   "mov\tx22,#0\n\t"
-                   "mov\tx23,#0\n\t"
-                   "mov\tx24,#0\n\t"
-                   "mov\tx25,#0\n\t"
-                   "mov\tx26,#0\n\t"
-                   "mov\tx27,#0\n\t"
-                   "mov\tx28,#0\n\t"
-                   "mov\tx29,#0\n\t"
-                   "mov\tx30,#0\n\t"
-                   "mov\tsp,x0\n\t"
-                   "mov\tx0,#0\n\t"
-                   "br\tx16"
-                   : /* no outputs */
-                   : "r"(x0), "r"(x2), "r"(x3), "r"(x15), "r"(x16)
-                   : "memory");
-  __builtin_unreachable();
+  JumpToPayload(sp, path, entry, &g_syslib);
 }
 
 static const char *TryElf(struct ApeLoader *M, union ElfEhdrBuf *ebuf,
@@ -1110,7 +1163,7 @@ static const char *TryElf(struct ApeLoader *M, union ElfEhdrBuf *ebuf,
   auxv[30] = 0;
 
   /* we're now ready to load */
-  Spawn(exe, fd, sp, e, p, &M->lib, M->ps.path);
+  Spawn(exe, fd, sp, e, p, M->ps.path);
 }
 
 int main(int argc, char **argv, char **envp) {
@@ -1126,73 +1179,86 @@ int main(int argc, char **argv, char **envp) {
   M = (struct ApeLoader *)__builtin_alloca(n);
 
   /* expose apple libs */
-  M->lib.magic = SYSLIB_MAGIC;
-  M->lib.version = SYSLIB_VERSION;
-  M->lib.fork = sys_fork;
-  M->lib.pipe = sys_pipe;
-  M->lib.clock_gettime = sys_clock_gettime;
-  M->lib.nanosleep = sys_nanosleep;
-  M->lib.mmap = sys_mmap;
-  M->lib.pthread_jit_write_protect_supported_np =
+  g_syslib.magic = SYSLIB_MAGIC;
+  g_syslib.version = SYSLIB_VERSION;
+  g_syslib.fork = sys_fork;
+  g_syslib.pipe = sys_pipe;
+  g_syslib.clock_gettime = (long(*)(int, struct timespec *))STRIP_FN_PTR(clock_gettime);
+  g_syslib.nanosleep = (long(*)(const struct timespec *, struct timespec *))STRIP_FN_PTR(nanosleep);
+  g_syslib.mmap = sys_mmap;
+  g_syslib.pthread_jit_write_protect_supported_np =
       pthread_jit_write_protect_supported_np;
-  M->lib.pthread_jit_write_protect_np = pthread_jit_write_protect_np_workaround;
-  M->lib.sys_icache_invalidate = sys_icache_invalidate;
-  M->lib.pthread_create = pthread_create;
-  M->lib.pthread_exit = pthread_exit;
-  M->lib.pthread_kill = pthread_kill;
-  M->lib.pthread_sigmask = pthread_sigmask;
-  M->lib.pthread_setname_np = pthread_setname_np;
-  M->lib.dispatch_semaphore_create = dispatch_semaphore_create;
-  M->lib.dispatch_semaphore_signal = dispatch_semaphore_signal;
-  M->lib.dispatch_semaphore_wait = dispatch_semaphore_wait;
-  M->lib.dispatch_walltime = dispatch_walltime;
-  M->lib.pthread_self = pthread_self;
-  M->lib.dispatch_release = dispatch_release;
-  M->lib.raise = sys_raise;
-  M->lib.pthread_join = pthread_join;
-  M->lib.pthread_yield_np = pthread_yield_np;
-  M->lib.pthread_stack_min = PTHREAD_STACK_MIN;
-  M->lib.sizeof_pthread_attr_t = sizeof(pthread_attr_t);
-  M->lib.pthread_attr_init = pthread_attr_init;
-  M->lib.pthread_attr_destroy = pthread_attr_destroy;
-  M->lib.pthread_attr_setstacksize = pthread_attr_setstacksize;
-  M->lib.pthread_attr_setguardsize = pthread_attr_setguardsize;
-  M->lib.exit = exit;
-  M->lib.close = sys_close;
-  M->lib.munmap = sys_munmap;
-  M->lib.openat = sys_openat;
-  M->lib.write = sys_write;
-  M->lib.read = sys_read;
-  M->lib.sigaction = sys_sigaction;
-  M->lib.pselect = sys_pselect;
-  M->lib.mprotect = sys_mprotect;
-  M->lib.sigaltstack = sys_sigaltstack;
-  M->lib.getentropy = sys_getentropy;
-  M->lib.sem_open = sys_sem_open;
-  M->lib.sem_unlink = sys_sem_unlink;
-  M->lib.sem_close = sys_sem_close;
-  M->lib.sem_post = sys_sem_post;
-  M->lib.sem_wait = sys_sem_wait;
-  M->lib.sem_trywait = sys_sem_trywait;
-  M->lib.getrlimit = sys_getrlimit;
-  M->lib.setrlimit = sys_setrlimit;
-  M->lib.dlopen = dlopen;
-  M->lib.dlsym = dlsym;
-  M->lib.dlclose = dlclose;
-  M->lib.dlerror = dlerror;
-  M->lib.pthread_cpu_number_np = pthread_cpu_number_np;
-  M->lib.sysctl = sys_sysctl;
-  M->lib.sysctlbyname = sys_sysctlbyname;
-  M->lib.sysctlnametomib = sys_sysctlnametomib;
-  M->lib.posix_spawn = posix_spawn;
-  M->lib.posix_spawn_file_actions_init = posix_spawn_file_actions_init;
-  M->lib.posix_spawn_file_actions_destroy = posix_spawn_file_actions_destroy;
-  M->lib.posix_spawn_file_actions_addclose = posix_spawn_file_actions_addclose;
-  M->lib.posix_spawn_file_actions_adddup2 = posix_spawn_file_actions_adddup2;
-  M->lib.posix_spawn_file_actions_addchdir_np =
-      posix_spawn_file_actions_addchdir_np;
-  M->lib.sizeof_posix_spawn_file_actions_t = sizeof(posix_spawn_file_actions_t);
-  M->lib.gosmo_posix_spawn = gosmo_posix_spawn;
+  g_syslib.pthread_jit_write_protect_np = pthread_jit_write_protect_np_workaround;
+  g_syslib.sys_icache_invalidate = sys_icache_invalidate;
+  g_syslib.pthread_create = (int (*)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *))STRIP_FN_PTR(pthread_create);
+  g_syslib.pthread_exit = (void (*)(void *))STRIP_FN_PTR(pthread_exit);
+  g_syslib.pthread_kill = (int (*)(pthread_t, int))STRIP_FN_PTR(pthread_kill);
+  g_syslib.pthread_sigmask = (int (*)(int, const sigset_t *, sigset_t *))STRIP_FN_PTR(pthread_sigmask);
+  g_syslib.pthread_setname_np = (int (*)(const char *))STRIP_FN_PTR(pthread_setname_np);
+  g_syslib.dispatch_semaphore_create = (dispatch_semaphore_t (*)(long))STRIP_FN_PTR(dispatch_semaphore_create);
+  g_syslib.dispatch_semaphore_signal = (long (*)(dispatch_semaphore_t))STRIP_FN_PTR(dispatch_semaphore_signal);
+  g_syslib.dispatch_semaphore_wait = (long (*)(dispatch_semaphore_t, dispatch_time_t))STRIP_FN_PTR(dispatch_semaphore_wait);
+  g_syslib.dispatch_walltime = (dispatch_time_t (*)(const struct timespec *, int64_t))STRIP_FN_PTR(dispatch_walltime);
+  g_syslib.pthread_self = (pthread_t (*)(void))STRIP_FN_PTR(pthread_self);
+  g_syslib.dispatch_release = (void (*)(dispatch_semaphore_t))STRIP_FN_PTR(dispatch_release);
+  g_syslib.raise = sys_raise;
+  g_syslib.pthread_join = (int (*)(pthread_t, void **))STRIP_FN_PTR(pthread_join);
+  g_syslib.pthread_yield_np = (void (*)(void))STRIP_FN_PTR(pthread_yield_np);
+  g_syslib.pthread_stack_min = PTHREAD_STACK_MIN;
+  g_syslib.sizeof_pthread_attr_t = sizeof(pthread_attr_t);
+  g_syslib.pthread_attr_init = (int (*)(pthread_attr_t *))STRIP_FN_PTR(pthread_attr_init);
+  g_syslib.pthread_attr_destroy = (int (*)(pthread_attr_t *))STRIP_FN_PTR(pthread_attr_destroy);
+  g_syslib.pthread_attr_setstacksize = (int (*)(pthread_attr_t *, size_t))STRIP_FN_PTR(pthread_attr_setstacksize);
+  g_syslib.pthread_attr_setguardsize = (int (*)(pthread_attr_t *, size_t))STRIP_FN_PTR(pthread_attr_setguardsize);
+  g_syslib.exit = (void (*)(int))STRIP_FN_PTR(exit);
+  g_syslib.close = sys_close;
+  g_syslib.munmap = sys_munmap;
+  g_syslib.openat = sys_openat;
+  g_syslib.write = sys_write;
+  g_syslib.read = sys_read;
+  g_syslib.sigaction = sys_sigaction;
+  g_syslib.pselect = sys_pselect;
+  g_syslib.mprotect = sys_mprotect;
+  g_syslib.sigaltstack = sys_sigaltstack;
+  g_syslib.getentropy = sys_getentropy;
+  g_syslib.sem_open = sys_sem_open;
+  g_syslib.sem_unlink = sys_sem_unlink;
+  g_syslib.sem_close = sys_sem_close;
+  g_syslib.sem_post = sys_sem_post;
+  g_syslib.sem_wait = sys_sem_wait;
+  g_syslib.sem_trywait = sys_sem_trywait;
+  g_syslib.getrlimit = sys_getrlimit;
+  g_syslib.setrlimit = sys_setrlimit;
+  g_syslib.dlopen = (void *(*)(const char *, int))STRIP_FN_PTR(sys_dlopen);
+  g_syslib.dlsym = (void *(*)(void *, const char *))STRIP_FN_PTR(sys_dlsym);
+  g_syslib.dlclose = sys_dlclose;
+  g_syslib.dlerror = sys_dlerror;
+  g_syslib.pthread_cpu_number_np = (int (*)(size_t *))STRIP_FN_PTR(pthread_cpu_number_np);
+  g_syslib.sysctl = sys_sysctl;
+  g_syslib.sysctlbyname = sys_sysctlbyname;
+  g_syslib.sysctlnametomib = sys_sysctlnametomib;
+  g_syslib.posix_spawn = (int (*)(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *restrict, char *const[], char *const[]))STRIP_FN_PTR(posix_spawn);
+  g_syslib.posix_spawn_file_actions_init = (int (*)(posix_spawn_file_actions_t *))STRIP_FN_PTR(posix_spawn_file_actions_init);
+  g_syslib.posix_spawn_file_actions_destroy = (int (*)(posix_spawn_file_actions_t *))STRIP_FN_PTR(posix_spawn_file_actions_destroy);
+  g_syslib.posix_spawn_file_actions_addclose = (int (*)(posix_spawn_file_actions_t *, int))STRIP_FN_PTR(posix_spawn_file_actions_addclose);
+  g_syslib.posix_spawn_file_actions_adddup2 = (int (*)(posix_spawn_file_actions_t *, int, int))STRIP_FN_PTR(posix_spawn_file_actions_adddup2);
+  g_syslib.posix_spawn_file_actions_addchdir_np =
+      (int (*)(posix_spawn_file_actions_t *, const char *))STRIP_FN_PTR(posix_spawn_file_actions_addchdir_np);
+  g_syslib.sizeof_posix_spawn_file_actions_t = sizeof(posix_spawn_file_actions_t);
+  g_syslib.gosmo_posix_spawn = gosmo_posix_spawn;
+  g_syslib.pthread_key_create = (int (*)(pthread_key_t *, void (*)(void *)))STRIP_FN_PTR(sys_pthread_key_create);
+  g_syslib.pthread_setspecific = (int (*)(pthread_key_t, const void *))STRIP_FN_PTR(sys_pthread_setspecific);
+  g_syslib.pthread_mutex_init = (int (*)(pthread_mutex_t *, const pthread_mutexattr_t *))STRIP_FN_PTR(pthread_mutex_init);
+  g_syslib.pthread_mutex_lock = (int (*)(pthread_mutex_t *))STRIP_FN_PTR(pthread_mutex_lock);
+  g_syslib.pthread_mutex_unlock = (int (*)(pthread_mutex_t *))STRIP_FN_PTR(pthread_mutex_unlock);
+  g_syslib.pthread_mutex_destroy = (int (*)(pthread_mutex_t *))STRIP_FN_PTR(pthread_mutex_destroy);
+  g_syslib.pthread_cond_init = (int (*)(pthread_cond_t *, const pthread_condattr_t *))STRIP_FN_PTR(pthread_cond_init);
+  g_syslib.pthread_cond_wait = (int (*)(pthread_cond_t *, pthread_mutex_t *))STRIP_FN_PTR(pthread_cond_wait);
+  g_syslib.pthread_cond_timedwait_relative_np =
+      (int (*)(pthread_cond_t *, pthread_mutex_t *, uint64_t))STRIP_FN_PTR(pthread_cond_timedwait_relative_np);
+  g_syslib.pthread_cond_signal = (int (*)(pthread_cond_t *))STRIP_FN_PTR(pthread_cond_signal);
+  g_syslib.pthread_cond_destroy = (int (*)(pthread_cond_t *))STRIP_FN_PTR(pthread_cond_destroy);
+  M->lib = g_syslib;
 
   /* getenv("_") is close enough to at_execfn */
   execfn = 0;

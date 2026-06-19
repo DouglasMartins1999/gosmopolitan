@@ -86,9 +86,9 @@ func darwinLookupHostMapping(addr uintptr) (darwinHostMapping, bool) {
 }
 
 const (
-	darwinAF_UNIX             = 0x1
-	darwinAF_INET             = 0x2
-	darwinAF_INET6            = 0x1e
+	darwinAF_UNIX              = 0x1
+	darwinAF_INET              = 0x2
+	darwinAF_INET6             = 0x1e
 	darwinSYS_OPENAT           = 463
 	darwinSYS_ACCESS           = 33
 	darwinSYS_SOCKET           = 97

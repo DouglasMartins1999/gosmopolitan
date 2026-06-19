@@ -146,8 +146,6 @@
 #define SYSLIB_SIGALTSTACK	296
 #define SYSLIB_SYSCTLBYNAME 424
 
-
-
 // Helper: check if running on macOS
 // Returns 1 in R10 if macOS, 0 if Linux
 TEXT runtime·isDarwin(SB),NOSPLIT|NOFRAME,$0
@@ -357,10 +355,10 @@ TEXT runtime·usleep(SB),NOSPLIT,$24-4
 	MOVW	runtime·libc___hostos(SB), R10
 	CMP	$_HOSTXNU, R10
 	BNE	linux_usleep
-	// macOS: nanosleep via loader Syslib
+	// macOS: nanosleep via loader Syslib.
 	MOVD	runtime·libc___syslib(SB), R12
-	MOVD	SYSLIB_NANOSLEEP(R12), R11
-	BL	(R11)
+	MOVD	SYSLIB_NANOSLEEP(R12), R16
+	BL	(R16)
 	RET
 linux_usleep:
 	MOVD	$SYS_nanosleep, R8
@@ -497,9 +495,10 @@ linux_mincore:
 	RET
 
 // func walltime() (sec int64, nsec int32)
-TEXT runtime·walltime(SB),NOSPLIT,$24-12
+TEXT runtime·walltime(SB),NOSPLIT,$32-12
 	MOVD	RSP, R20	// R20 is unchanged by C code
 	MOVD	RSP, R1
+	MOVD	LR, 24(RSP)	// BL into libSystem clobbers LR on arm64.
 
 	MOVD	g_m(g), R21	// R21 = m
 
@@ -552,14 +551,16 @@ walltime_done:
 	MOVD	R1, m_vdsoSP(R21)
 	MOVD	8(RSP), R1
 	MOVD	R1, m_vdsoPC(R21)
+	MOVD	24(RSP), LR
 
 	MOVD	R3, sec+0(FP)
 	MOVW	R5, nsec+8(FP)
 	RET
 
-TEXT runtime·nanotime1(SB),NOSPLIT,$24-8
+TEXT runtime·nanotime1(SB),NOSPLIT,$32-8
 	MOVD	RSP, R20	// R20 is unchanged by C code
 	MOVD	RSP, R1
+	MOVD	LR, 24(RSP)	// BL into libSystem clobbers LR on arm64.
 
 	MOVD	g_m(g), R21	// R21 = m
 
@@ -592,8 +593,8 @@ noswitch:
 	MOVW	$CLOCK_MONOTONIC_DARWIN, R0
 	MOVD	RSP, R1
 	MOVD	runtime·libc___syslib(SB), R12
-	MOVD	SYSLIB_CLOCK_GETTIME(R12), R11
-	BL	(R11)
+	MOVD	SYSLIB_CLOCK_GETTIME(R12), R16
+	BL	(R16)
 	B	nanotime_done
 
 linux_nanotime:
@@ -611,6 +612,7 @@ nanotime_done:
 	MOVD	R1, m_vdsoSP(R21)
 	MOVD	8(RSP), R1
 	MOVD	R1, m_vdsoPC(R21)
+	MOVD	24(RSP), LR
 
 	// sec is in R3, nsec in R5
 	// return nsec in R3
@@ -1148,52 +1150,148 @@ brk_done:
 	MOVD	R0, ret+0(FP)
 	RET
 
-TEXT runtime·syslib_call2_trampoline(SB),NOSPLIT,$16
-	STP	(R19, R20), 16(RSP)
+TEXT runtime·syslib_call2_trampoline<ABI0>(SB),NOSPLIT,$48
+	MOVD	R30, 0(RSP)
+	MOVD	R19, 8(RSP)
 	MOVD	R0, R19
-	MOVD	RSP, R20
-	SUB	$16, RSP
 	MOVD	8(R19), R0
 	MOVD	16(R19), R1
 	MOVD	0(R19), R11
 	BL	(R11)
-	MOVD	R20, RSP
 	MOVD	R0, 24(R19)
-	LDP	16(RSP), (R19, R20)
+	MOVD	8(RSP), R19
+	MOVD	0(RSP), R30
 	RET
 
-TEXT runtime·syslib_call3_trampoline(SB),NOSPLIT,$16
-	STP	(R19, R20), 16(RSP)
+GLOBL runtime·syslib_call2_trampoline_addr(SB), RODATA, $8
+DATA runtime·syslib_call2_trampoline_addr(SB)/8, $runtime·syslib_call2_trampoline<ABI0>(SB)
+
+TEXT runtime·syslib_call3_trampoline<ABI0>(SB),NOSPLIT,$48
+	MOVD	R30, 0(RSP)
+	MOVD	R19, 8(RSP)
 	MOVD	R0, R19
-	MOVD	RSP, R20
-	SUB	$16, RSP
 	MOVD	8(R19), R0
 	MOVD	16(R19), R1
 	MOVD	24(R19), R2
 	MOVD	0(R19), R11
 	BL	(R11)
-	MOVD	R20, RSP
 	MOVD	R0, 32(R19)
-	LDP	16(RSP), (R19, R20)
+	MOVD	8(RSP), R19
+	MOVD	0(RSP), R30
 	RET
 
-TEXT runtime·syslib_call6_trampoline(SB),NOSPLIT,$16
-	STP	(R19, R20), 16(RSP)
+GLOBL runtime·syslib_call3_trampoline_addr(SB), RODATA, $8
+DATA runtime·syslib_call3_trampoline_addr(SB)/8, $runtime·syslib_call3_trampoline<ABI0>(SB)
+
+TEXT runtime·syslib_call6_trampoline<ABI0>(SB),NOSPLIT,$48
+	MOVD	R30, 0(RSP)
+	MOVD	R19, 8(RSP)
 	MOVD	R0, R19
-	MOVD	RSP, R20
-	SUB	$16, RSP
 	MOVD	8(R19), R0
 	MOVD	16(R19), R1
 	MOVD	24(R19), R2
 	MOVD	32(R19), R3
 	MOVD	40(R19), R4
 	MOVD	48(R19), R5
+	MOVD	56(R19), R6
 	MOVD	0(R19), R11
 	BL	(R11)
-	MOVD	R20, RSP
-	MOVD	R0, 56(R19)
-	LDP	16(RSP), (R19, R20)
+	MOVD	R0, 64(R19)
+	MOVD	8(RSP), R19
+	MOVD	0(RSP), R30
 	RET
+
+GLOBL runtime·syslib_call6_trampoline_addr(SB), RODATA, $8
+DATA runtime·syslib_call6_trampoline_addr(SB)/8, $runtime·syslib_call6_trampoline<ABI0>(SB)
+
+// func cosmoDarwinClockGettimeABI(clock int32, ts *timespec) int64
+TEXT runtime·cosmoDarwinClockGettimeABI(SB),NOSPLIT,$16-24
+	MOVD	R30, 0(RSP)
+	MOVW	clock+0(FP), R0
+	MOVD	ts+8(FP), R1
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_CLOCK_GETTIME(R12), R16
+	BL	(R16)
+	MOVD	0(RSP), R30
+	MOVD	R0, ret+16(FP)
+	RET
+
+// func cosmoDarwinNanosleepABI(req *timespec, rem *timespec) int64
+TEXT runtime·cosmoDarwinNanosleepABI(SB),NOSPLIT,$16-24
+	MOVD	R30, 0(RSP)
+	MOVD	req+0(FP), R0
+	MOVD	rem+8(FP), R1
+	MOVD	runtime·libc___syslib(SB), R12
+	MOVD	SYSLIB_NANOSLEEP(R12), R16
+	BL	(R16)
+	MOVD	0(RSP), R30
+	MOVD	R0, ret+16(FP)
+	RET
+
+TEXT runtime·cosmo_darwin_dlsym_trampoline<ABI0>(SB),NOSPLIT,$48
+	MOVD	R30, 0(RSP)
+	MOVD	R19, 8(RSP)
+	MOVD	R0, R19
+	MOVD	0(R19), R0
+	MOVD	8(R19), R1
+	MOVD	runtime·cosmoDarwinDlsymFn(SB), R11
+	BL	(R11)
+	MOVD	R0, 16(R19)
+	MOVD	8(RSP), R19
+	MOVD	0(RSP), R30
+	RET
+
+GLOBL runtime·cosmo_darwin_dlsym_trampoline_addr(SB), RODATA, $8
+DATA runtime·cosmo_darwin_dlsym_trampoline_addr(SB)/8, $runtime·cosmo_darwin_dlsym_trampoline<ABI0>(SB)
+
+TEXT runtime·cosmo_darwin_sysctlbyname_trampoline<ABI0>(SB),NOSPLIT,$48
+	MOVD	R30, 0(RSP)
+	MOVD	R19, 8(RSP)
+	MOVD	R0, R19
+	MOVD	0(R19), R0
+	MOVD	8(R19), R1
+	MOVD	16(R19), R2
+	MOVD	24(R19), R3
+	MOVD	32(R19), R4
+	MOVD	runtime·cosmoDarwinSysctlbynameFn(SB), R11
+	BL	(R11)
+	MOVD	R0, 40(R19)
+	MOVD	8(RSP), R19
+	MOVD	0(RSP), R30
+	RET
+
+GLOBL runtime·cosmo_darwin_sysctlbyname_trampoline_addr(SB), RODATA, $8
+DATA runtime·cosmo_darwin_sysctlbyname_trampoline_addr(SB)/8, $runtime·cosmo_darwin_sysctlbyname_trampoline<ABI0>(SB)
+
+TEXT runtime·cosmo_darwin_pthread_key_create_trampoline<ABI0>(SB),NOSPLIT,$48
+	MOVD	R30, 0(RSP)
+	MOVD	R19, 8(RSP)
+	MOVD	R0, R19
+	MOVD	0(R19), R0
+	MOVD	8(R19), R1
+	MOVD	runtime·cosmoDarwinTLSKeyCreateFn(SB), R11
+	BL	(R11)
+	MOVD	8(RSP), R19
+	MOVD	0(RSP), R30
+	RET
+
+GLOBL runtime·cosmo_darwin_pthread_key_create_trampoline_addr(SB), RODATA, $8
+DATA runtime·cosmo_darwin_pthread_key_create_trampoline_addr(SB)/8, $runtime·cosmo_darwin_pthread_key_create_trampoline<ABI0>(SB)
+
+TEXT runtime·cosmo_darwin_pthread_setspecific_trampoline<ABI0>(SB),NOSPLIT,$48
+	MOVD	R30, 0(RSP)
+	MOVD	R19, 8(RSP)
+	MOVD	R0, R19
+	MOVD	0(R19), R0
+	MOVD	8(R19), R1
+	MOVD	runtime·cosmoDarwinTLSSetspecificFn(SB), R11
+	BL	(R11)
+	MOVD	8(RSP), R19
+	MOVD	0(RSP), R30
+	RET
+
+GLOBL runtime·cosmo_darwin_pthread_setspecific_trampoline_addr(SB), RODATA, $8
+DATA runtime·cosmo_darwin_pthread_setspecific_trampoline_addr(SB)/8, $runtime·cosmo_darwin_pthread_setspecific_trampoline<ABI0>(SB)
 
 // ARM64 doesn't use settls - TLS is set differently
 TEXT runtime·settls(SB),NOSPLIT,$0
@@ -1323,25 +1421,6 @@ TEXT runtime·dispatch_walltime(SB),NOSPLIT|NOFRAME,$0-16
 	BL	(R11)
 	MOVD	R19, R30
 	MOVD	R0, ret+8(FP)
-	RET
-
-TEXT runtime·sysctlbynameInt32DarwinHost(SB),NOSPLIT,$24-16
-	MOVD	R30, 0(RSP)
-	MOVW	$4, R0
-	MOVD	R0, 8(RSP)		// size_t nout = sizeof(int32)
-	MOVW	$0, 16(RSP)		// int32 out = 0
-	MOVD	name+0(FP), R0
-	ADD	$16, RSP, R1		// &out (4 bytes, at 16)
-	ADD	$8, RSP, R2		// &nout (8 bytes, at 8)
-	MOVD	$0, R3
-	MOVD	$0, R4
-	MOVD	runtime·libc___syslib(SB), R12
-	MOVD	SYSLIB_SYSCTLBYNAME(R12), R11
-	BL	(R11)
-	MOVD	0(RSP), R30
-	MOVW	R0, ret+8(FP)
-	MOVW	16(RSP), R1
-	MOVW	R1, out+12(FP)
 	RET
 
 // kqueue/kevent Darwin syscall wrappers.

@@ -395,10 +395,10 @@ func (inst *inotifyInstance) eventLoop() {
 			inst.pollWatches()
 			// Run a short follow-up pass to coalesce bursts of changes that
 			// occur before the reader drains the first batch.
-			_ = rawDarwinSleepNs(20_000_000)
+			_ = darwinHostSleepNs(20_000_000)
 			inst.pollWatches()
 		}
-		_ = rawDarwinSleepNs(30_000_000)
+		_ = darwinHostSleepNs(30_000_000)
 		inst.pendingScan.Store(1)
 	}
 }
@@ -519,7 +519,7 @@ func stabilizeDirSnapshot(path string, prevSnap map[string]fileSnap, currentSnap
 			quiet = 0
 		}
 
-		_ = rawDarwinSleepNs(settleSleepNs)
+		_ = darwinHostSleepNs(settleSleepNs)
 		next := dirSnapshot(path)
 		if dirSnapshotsEqual(currentSnap, next) && dirSnapshotHasDelta(prevSnap, next) {
 			quiet++

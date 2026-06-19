@@ -46,15 +46,6 @@ type darwinFdSet struct {
 	Bits [32]int32
 }
 
-type darwinSyslib struct {
-	magic         int32
-	version       int32
-	fork          uintptr
-	pipe          uintptr
-	clockGettime  uintptr
-	nanosleep     uintptr
-}
-
 func epollRegister(inst *epollInstance) {
 	if inst.epfd < epollMaxFD {
 		epollFDInstances[inst.epfd] = unsafe.Pointer(inst)
@@ -276,7 +267,7 @@ func emulatedEpollWait(epfd int, eventsPtr uintptr, maxEvents int, timeoutMs int
 			remainingNs -= sleepNs
 		}
 
-		if errno := rawDarwinSleepNs(sleepNs); errno != 0 {
+		if errno := darwinHostSleepNs(sleepNs); errno != 0 {
 			return 0, 0, errno
 		}
 	}
@@ -306,22 +297,6 @@ func rawDarwinSelect(n int, r *darwinFdSet, w *darwinFdSet, e *darwinFdSet, time
 	return r0, r1, 0
 }
 
-func rawDarwinSleepNs(ns int64) Errno {
-	if ns <= 0 {
-		return 0
-	}
-	tv := NsecToTimeval(ns)
-	r0, _, errno := rawDarwinSelect(0, nil, nil, nil, &tv)
-	if int64(r0) < 0 {
-		return errno
-	}
-	return 0
-}
-
 func rawDarwinNanosleep(ts *Timespec) Errno {
-	syslib := (*darwinSyslib)(unsafe.Pointer(cosmo.Syslib()))
-	if syslib == nil || syslib.nanosleep == 0 {
-		return ENOSYS
-	}
-	return darwinHostErrno(cosmoDarwinCall2(syslib.nanosleep, uintptr(unsafe.Pointer(ts)), 0))
+	return darwinHostSleepNs(ts.Sec*1_000_000_000 + ts.Nsec)
 }

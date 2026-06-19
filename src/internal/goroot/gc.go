@@ -19,6 +19,9 @@ import (
 func IsStandardPackage(goroot, compiler, path string) bool {
 	switch compiler {
 	case "gc":
+		if path == "unsafe" {
+			return true
+		}
 		dir := filepath.Join(goroot, "src", path)
 		dirents, err := os.ReadDir(dir)
 		if err != nil {

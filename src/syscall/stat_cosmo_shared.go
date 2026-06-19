@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build cosmo && amd64
+//go:build cosmo && (amd64 || arm64)
 
 package syscall
 
@@ -15,13 +15,7 @@ func darwinErrnoResult(errno Errno) error {
 	return errno
 }
 
-// Darwin struct stat layout (arm64) differs from Linux.
-// The assembly wrappers (darwinStat, darwinFstat, darwinLstat, darwinFstatat)
-// in asm_cosmo_arm64.s call the Darwin syscalls directly, bypassing the
-// Linux→Darwin translation table.
-
-// darwinStatT is the raw Darwin struct stat layout on arm64.
-// Total size: 144 bytes.
+// Darwin struct stat layout differs from Linux.
 type darwinStatT struct {
 	Dev       int32    // offset 0
 	Mode      uint16   // offset 4
@@ -57,28 +51,11 @@ func darwinLstat(path *byte, buf *byte) int32
 func darwinFstatat(dirfd int, path *byte, buf *byte, flags int) int32
 
 //go:nosplit
-// convertDarwinStat fills a Go Stat_t from a raw Darwin struct stat.
 func convertDarwinStat(st *Stat_t, raw *darwinStatT) {
 	st.Dev = uint64(raw.Dev)
 	st.Ino = raw.Ino
 	st.Nlink = uint64(raw.Nlink)
 	st.Mode = uint32(raw.Mode)
-	switch raw.Mode & 0xf000 {
-	case 0x1000:
-		st.Mode |= S_IFIFO
-	case 0x2000:
-		st.Mode |= S_IFCHR
-	case 0x4000:
-		st.Mode |= S_IFDIR
-	case 0x6000:
-		st.Mode |= S_IFBLK
-	case 0x8000:
-		st.Mode |= S_IFREG
-	case 0xa000:
-		st.Mode |= S_IFLNK
-	case 0xc000:
-		st.Mode |= S_IFSOCK
-	}
 	st.Uid = raw.Uid
 	st.Gid = raw.Gid
 	st.Rdev = uint64(raw.Rdev)
@@ -118,11 +95,6 @@ func darwinRawFstat(fd int, stat *Stat_t) Errno {
 	return 0
 }
 
-// darwinRawFstatToLinux writes a raw Linux arm64 struct stat directly to the
-// caller's buffer, bypassing the intermediate Go Stat_t layout. This is used
-// by RawSyscall6 when handling SYS_FSTAT for raw syscall consumers like
-// modernc.org/libc that expect the Linux kernel stat layout.
-//
 //go:nosplit
 func darwinRawFstatToLinux(fd int, out *linuxStatT) Errno {
 	var raw darwinStatT
@@ -147,9 +119,6 @@ func darwinRawFstatToLinux(fd int, out *linuxStatT) Errno {
 	return 0
 }
 
-// darwinRawFstatatToLinux writes a raw Linux arm64 struct stat directly to the
-// caller's buffer. See darwinRawFstatToLinux for rationale.
-//
 //go:nosplit
 func darwinRawFstatatToLinux(dirfd int, path *byte, out *linuxStatT, flags int) Errno {
 	dirfd = darwinAtDirfd(dirfd)
@@ -212,8 +181,7 @@ func Stat(path string, stat *Stat_t) (err error) {
 		return err
 	}
 	if CosmoDarwinHost() {
-		dirfd := _AT_FDCWD
-		return darwinErrnoResult(darwinRawFstatat(dirfd, p, stat, 0))
+		return darwinErrnoResult(darwinRawFstatat(_AT_FDCWD, p, stat, 0))
 	}
 	var raw darwinStatT
 	if e := darwinStat(p, (*byte)(unsafe.Pointer(&raw))); e != 0 {
@@ -229,8 +197,7 @@ func Lstat(path string, stat *Stat_t) (err error) {
 		return err
 	}
 	if CosmoDarwinHost() {
-		dirfd := _AT_FDCWD
-		return darwinErrnoResult(darwinRawFstatat(dirfd, p, stat, _AT_SYMLINK_NOFOLLOW))
+		return darwinErrnoResult(darwinRawFstatat(_AT_FDCWD, p, stat, _AT_SYMLINK_NOFOLLOW))
 	}
 	var raw darwinStatT
 	if e := darwinLstat(p, (*byte)(unsafe.Pointer(&raw))); e != 0 {

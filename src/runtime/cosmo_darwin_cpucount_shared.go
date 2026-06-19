@@ -2,17 +2,15 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !faketime && cosmo && amd64
+//go:build cosmo && (amd64 || arm64)
 
 package runtime
 
-import _ "unsafe"
-
-//go:linkname nanotime
 //go:nosplit
-func nanotime() int64 {
-	if cosmoIsDarwin() {
-		return cosmoDarwinNanotime()
+func cosmoDarwinCPUCount() int32 {
+	ret, out := sysctlbynameInt32DarwinHost(&cosmoDarwinHWNCPU[0])
+	if ret >= 0 && out > 0 {
+		return out
 	}
-	return nanotime1()
+	return 0
 }

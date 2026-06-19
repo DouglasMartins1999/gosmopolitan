@@ -22,6 +22,16 @@ func cosmoDarwinClockGettime(clock int32) (timespec, bool) {
 }
 
 //go:nosplit
+func cosmoDarwinNanosleep(ns int64) {
+	var ts timespec
+	ts.setNsec(ns)
+	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
+	if syslib != nil && syslib.nanosleep != 0 {
+		syslibCall2(syslib.nanosleep, uintptr(unsafe.Pointer(&ts)), 0)
+	}
+}
+
+//go:nosplit
 func cosmoDarwinNanotime() int64 {
 	ts, ok := cosmoDarwinClockGettime(clockMonotonicDarwin)
 	if !ok {
@@ -37,13 +47,4 @@ func cosmoDarwinWalltime() (sec int64, nsec int32) {
 		return 0, 0
 	}
 	return ts.tv_sec, int32(ts.tv_nsec)
-}
-
-//go:nosplit
-func timeRuntimeNowOverride() (sec int64, nsec int32, mono int64, ok bool) {
-	if !cosmoIsDarwin() {
-		return 0, 0, 0, false
-	}
-	sec, nsec = cosmoDarwinWalltime()
-	return sec, nsec, cosmoDarwinNanotime(), true
 }
