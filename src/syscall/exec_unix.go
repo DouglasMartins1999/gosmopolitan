@@ -270,6 +270,7 @@ func runtime_AfterExec()
 // execveLibc is non-nil on OS using libc syscall, set to execve in exec_libc.go; this
 // avoids a build dependency for other platforms.
 var execveLibc func(path *byte, argv **byte, envp **byte) error
+var execOverride func(path *byte, argv, envv []*byte) error
 
 // Exec invokes the execve(2) system call.
 func Exec(argv0 string, argv []string, envv []string) (err error) {
@@ -284,6 +285,13 @@ func Exec(argv0 string, argv []string, envv []string) (err error) {
 	envvp, err := SlicePtrFromStrings(envv)
 	if err != nil {
 		return err
+	}
+	if execOverride != nil {
+		if err := execOverride(argv0p, argvp, envvp); err == nil {
+			return nil
+		} else if err != ENOEXEC {
+			return err
+		}
 	}
 	runtime_BeforeExec()
 

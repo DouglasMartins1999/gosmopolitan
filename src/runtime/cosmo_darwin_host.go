@@ -74,8 +74,8 @@ func cosmoDarwinSemacreate(mp *m) {
 	if mp.initialized {
 		return
 	}
-	// Create a pipe for this M's semaphore
-	// Pipe is async-signal-safe and works regardless of which thread receives signals
+	// Create a pipe for this M's semaphore.
+	// Pipe is async-signal-safe and works regardless of which thread receives signals.
 	r, w, errno := pipe2(_O_CLOEXEC)
 	if errno != 0 {
 		throw("pipe2 failed in semacreate")
@@ -85,7 +85,7 @@ func cosmoDarwinSemacreate(mp *m) {
 	// Keep both ends non-blocking so semasleep never depends on toggling
 	// descriptor state while another M is concurrently issuing wakeups.
 	fcntl(r, _F_SETFL, _O_NONBLOCK)
-	// Make write end non-blocking
+	// Make write end non-blocking.
 	fcntl(w, _F_SETFL, _O_NONBLOCK)
 	mp.darwinSemaCount = 0
 	mp.initialized = true
@@ -96,9 +96,9 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 	gp := getg()
 	mp := gp.m
 	if gp == mp.gsignal {
-		// On signal stack, use a simple busy-wait with nanosleep
+		// On signal stack, use a simple busy-wait with nanosleep.
 		// This is safe because we're only called from signal handlers
-		// for very short sleeps
+		// for very short sleeps.
 		if ns >= 0 {
 			cosmoDarwinNanosleep(ns)
 		}
@@ -106,7 +106,7 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 	}
 	cosmoDarwinSemacreate(mp)
 
-	// Fast path: check if already signaled
+	// Fast path: check if already signaled.
 	if mp.darwinSemaCount > 0 {
 		var b byte
 		n := read(mp.darwinPipeRead, noescape(unsafe.Pointer(&b)), 1)
@@ -117,8 +117,8 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 		mp.darwinSemaCount = 0
 	}
 
-	// Use read on pipe with short timeouts
-	// This is interruptible by signals and works regardless of which thread receives the signal
+	// Use read on pipe with short timeouts.
+	// This is interruptible by signals and works regardless of which thread receives the signal.
 	var deadline int64
 	if ns >= 0 {
 		deadline = nanotime() + ns
@@ -126,48 +126,41 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 
 	const chunk = 10e6 // 10ms
 	for {
-		// Check again before sleeping
+		// Check again before sleeping.
 		if mp.darwinSemaCount > 0 {
 			mp.darwinSemaCount--
 			return 0
 		}
 
-		var timeout int64
 		if ns >= 0 {
 			remaining := deadline - nanotime()
 			if remaining <= 0 {
 				return -1
 			}
 			if remaining < chunk {
-				timeout = remaining
+				ns = remaining
 			} else {
-				timeout = chunk
+				ns = chunk
 			}
 		} else {
-			timeout = chunk
+			ns = chunk
 		}
 
-		// Try to read
+		// Try to read.
 		var b byte
 		n := read(mp.darwinPipeRead, noescape(unsafe.Pointer(&b)), 1)
-
 		if n > 0 {
-			// Data available
 			if mp.darwinSemaCount > 0 {
 				mp.darwinSemaCount--
 			}
 			return 0
 		}
 
-		// Sleep for timeout using nanosleep
-		cosmoDarwinNanosleep(timeout)
+		// Sleep for the timeout using nanosleep.
+		cosmoDarwinNanosleep(ns)
 
-		// Check if timed out
 		if ns >= 0 && nanotime() >= deadline {
 			return -1
-		}
-		if ns < 0 {
-			continue
 		}
 	}
 }
@@ -180,7 +173,7 @@ func cosmoDarwinSemawakeup(mp *m) {
 	cosmoDarwinSemacreate(mp)
 
 	mp.darwinSemaCount++
-	// Write to pipe to wake up the sleeping thread
+	// Write to pipe to wake up the sleeping thread.
 	var b byte
 	write(uintptr(mp.darwinPipeWrite), noescape(unsafe.Pointer(&b)), 1)
 }

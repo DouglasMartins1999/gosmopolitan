@@ -112,8 +112,8 @@
 // Host OS bit flags — must match runtime/cosmo_hostos.go and cosmo.HOSTXNU.
 #define _HOSTXNU		8
 
-// Offsets within the Apple Silicon loader Syslib table.
-// See ape/ape-m1.c struct Syslib for the canonical field layout.
+// Offsets within the Darwin loader Syslib table.
+// See ape/loader_syslib.h struct Syslib for the canonical field layout.
 // Each function pointer is 8 bytes on arm64.
 //
 //   Offset  Field

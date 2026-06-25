@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build cosmo && arm64
+//go:build cosmo && (amd64 || arm64)
 
 package runtime
 
@@ -27,13 +27,14 @@ func cosmoDarwinClockGettime(clock int32) (timespec, bool) {
 }
 
 //go:nosplit
-func cosmoDarwinNanosleep(ns int64) {
+func cosmoDarwinNanosleep(ns int64) int64 {
 	var ts timespec
 	ts.setNsec(ns)
 	syslib := (*cosmoSyslib)(unsafe.Pointer(libc___syslib))
 	if syslib != nil && syslib.nanosleep != 0 {
-		cosmoDarwinNanosleepABI(&ts, nil)
+		return cosmoDarwinNanosleepABI(&ts, nil)
 	}
+	return -1
 }
 
 //go:nosplit

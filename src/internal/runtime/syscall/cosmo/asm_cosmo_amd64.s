@@ -227,7 +227,7 @@ darwin_errno_econnrefused:
 // Each entry is a 32-bit Darwin syscall number. 0 means ENOSYS.
 // Layout: darwin_syscall_table[linux_nr] = darwin_nr
 //
-// See ape/ape-m1.c for Syslib table offsets (preferred for I/O).
+// See ape/loader_syslib.h for Syslib table offsets (preferred for I/O).
 // This table covers syscalls that go through raw SYSCALL.
 //
 // Linux amd64 syscall numbers (different from arm64 in some places).

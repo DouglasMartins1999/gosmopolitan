@@ -275,6 +275,14 @@ needtls:
 	JMP ok
 #endif
 
+#ifdef GOOS_cosmo
+	MOVL	runtime·libc___hostos(SB), AX
+	TESTL	$8, AX		// _HOSTXNU = 8
+	JZ	needtls_non_darwin
+	JMP	ok
+needtls_non_darwin:
+#endif
+
 #ifdef GOOS_windows
 	CALL	runtime·wintls(SB)
 #endif
@@ -572,8 +580,8 @@ nosecret:
 	MOVQ	R14, AX
 	MOVQ	g_m(AX), BX
 	MOVQ	m_curg(BX), AX
-	get_tls(CX)
-	MOVQ	AX, g(CX)
+	MOVQ	AX, R14
+	CALL	runtime·save_g(SB)
 	MOVQ	(g_sched+gobuf_sp)(AX), SP
 	MOVQ	(g_sched+gobuf_bp)(AX), BP
 	MOVQ	$0, (g_sched+gobuf_sp)(AX)

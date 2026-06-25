@@ -29,8 +29,6 @@ const (
 
 	apeCacheVersion = "gosmo1"
 
-	machoAMD64SkipPlaceholder = "MACHO_AMD64_SKIP"
-
 	pageSize4K  = 4096
 	pageSize16K = 16384
 
@@ -41,7 +39,6 @@ const (
 	dosELfanewOffset       = 0x3c
 	apeWindowsScriptOffset = 0x400
 	apeUnixScriptOffset    = 0x80
-	apeMachoMinOffset      = 0x1000
 	apeBlobAlignment       = 8
 
 	elfMagic        = "\x7fELF"
@@ -50,20 +47,6 @@ const (
 	elfOSABIFreeBSD = 9
 	elfMachineAMD64 = 0x3E
 	elfMachineARM64 = 0xB7
-
-	machoMagic64       = 0xFEEDFACF
-	machoCPUTypeX64    = 0x01000007
-	machoCPUSubtypeX64 = 0x80000003
-	machoFileTypeExec  = 0x2
-	machoFlagNoUndefs  = 0x1
-	machoFlagSplitSegs = 0x200
-	machoLCSegment64   = 0x19
-	machoLCUUID        = 0x1b
-	machoLCUnixThread  = 0x5
-	machoThreadAMD64   = 0x4
-	machoProtRead      = 0x1
-	machoProtWrite     = 0x2
-	machoProtExec      = 0x4
 
 	elfSectionSymtab = 2
 	elfSectionStrtab = 3
@@ -148,8 +131,8 @@ type DarwinLoaders struct {
 // with this GOROOT, falling back to the committed loader blobs when needed.
 func DefaultDarwinLoaders() DarwinLoaders {
 	return DarwinLoaders{
-		ARM64: ReadDefaultLoader("darwin_arm64", "ape-m1.gz"),
-		AMD64: ReadDefaultLoader("darwin_amd64", "ape-x86_64.gz"),
+		ARM64: ReadDefaultLoader("darwin_arm64", "ape-arm64.gz"),
+		AMD64: ReadDefaultLoader("darwin_amd64", "ape-amd64.gz"),
 	}
 }
 
@@ -1930,16 +1913,8 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 		return nil, err
 	}
 
-	var machoHeader []byte
-	var machoOffset, machoSize int
-	if amd64Payload, ok := payloadForArch(payloads, sys.AMD64); ok {
-		elfEntry := binary.LittleEndian.Uint64(amd64Payload.ELF[24:32])
-		machoHeader = makeMachoHeader(amd64Payload.ELF, amd64Payload.Offset, amd64Payload.MinLoad, elfEntry)
-		machoSize = len(machoHeader)
-	}
-
 	scriptOffset := writeAPEPrefix(header, support, heredoc, debugMagic, peHeaderOffset)
-	scriptBytes := makeAPEShellScript(payloads, loaders, support, heredoc, customShell, machoOffset, machoSize)
+	scriptBytes := makeAPEShellScript(payloads, loaders, support, heredoc, customShell)
 	if len(scriptBytes) > HeaderSize-scriptOffset {
 		return nil, fmt.Errorf("APE shell script too large: %d bytes", len(scriptBytes))
 	}
@@ -1953,24 +1928,12 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	copy(header[scriptOffset:], scriptBytes)
 
 	scriptEnd := scriptOffset + len(scriptBytes)
-	if machoSize > 0 {
-		machoOffset = alignInt(scriptEnd, apeBlobAlignment)
-		if machoOffset < apeMachoMinOffset {
-			machoOffset = apeMachoMinOffset
-		}
-		if machoOffset+machoSize > HeaderSize {
-			return nil, fmt.Errorf("APE Mach-O header too large to fit in header")
-		}
-	}
 
 	loaderBlobs := []loaderBlob{
 		{placeholder: "LOADER_AMD64_OFFSET", data: loaders.AMD64},
 		{placeholder: "LOADER_ARM64_OFFSET", data: loaders.ARM64},
 	}
 	nextLoaderOffset := scriptEnd
-	if machoSize > 0 && nextLoaderOffset < machoOffset+machoSize {
-		nextLoaderOffset = machoOffset + machoSize
-	}
 	for i := range loaderBlobs {
 		if len(loaderBlobs[i].data) == 0 {
 			continue
@@ -1989,17 +1952,10 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 			patchDecimalPlaceholder(header[scriptOffset:scriptEnd], blob.placeholder, blob.offset)
 		}
 	}
-	if machoSize > 0 {
-		patchDecimalPlaceholder(header[scriptOffset:scriptEnd], machoAMD64SkipPlaceholder, machoOffset/8)
-	}
-
-	if machoSize > 0 && machoOffset+machoSize <= HeaderSize {
-		copy(header[machoOffset:], machoHeader)
-	}
 	if scriptOffset > 0 {
 		header[scriptOffset-1] = '\n'
 	}
-	padAPEHeader(header, scriptEnd, HeaderSize, reservedHeaderRanges(machoOffset, machoSize, loaderBlobs))
+	padAPEHeader(header, scriptEnd, HeaderSize, reservedHeaderRanges(loaderBlobs))
 	return header, nil
 }
 
@@ -2023,11 +1979,8 @@ func patchDecimalPlaceholder(buf []byte, name string, value int) int {
 	return count
 }
 
-func reservedHeaderRanges(machoOffset, machoSize int, loaders []loaderBlob) []reservedRange {
+func reservedHeaderRanges(loaders []loaderBlob) []reservedRange {
 	var ranges []reservedRange
-	if machoSize > 0 {
-		ranges = append(ranges, reservedRange{start: machoOffset, end: machoOffset + machoSize})
-	}
 	for _, blob := range loaders {
 		if blob.offset > 0 && len(blob.data) > 0 {
 			ranges = append(ranges, reservedRange{start: blob.offset, end: blob.offset + len(blob.data)})
@@ -2059,7 +2012,7 @@ func inReservedRange(off int, reserved []reservedRange) bool {
 	return false
 }
 
-func makeAPEShellScript(payloads []payload, loaders DarwinLoaders, support SupportVector, heredoc, customShell string, machoOffset, machoSize int) []byte {
+func makeAPEShellScript(payloads []payload, loaders DarwinLoaders, support SupportVector, heredoc, customShell string) []byte {
 	var script shellBuilder
 	writeShellMarker(&script, heredoc)
 	writeCustomShell(&script, customShell)
@@ -2069,7 +2022,7 @@ func makeAPEShellScript(payloads []payload, loaders DarwinLoaders, support Suppo
 		writeUnixPayloadDispatch(&script, payloads, "Linux*")
 	}
 	if support&SupportXNU != 0 {
-		writeDarwinDispatch(&script, payloads, loaders, machoOffset, machoSize)
+		writeDarwinDispatch(&script, payloads, loaders)
 	}
 	if support&SupportUnix != 0 {
 		writeUnixPayloadDispatch(&script, payloads, "FreeBSD*|OpenBSD*|NetBSD*")
@@ -2152,14 +2105,14 @@ func writeUnixExtract(script *shellBuilder, p payload) {
 	script.line("    exec \"$t\" \"$@\"")
 }
 
-func writeDarwinDispatch(script *shellBuilder, payloads []payload, loaders DarwinLoaders, machoOffset, machoSize int) {
+func writeDarwinDispatch(script *shellBuilder, payloads []payload, loaders DarwinLoaders) {
 	script.line("case \"$k\" in")
 	script.line("Darwin*)")
 	for _, p := range payloads {
 		writeMachineIf(script, p.Arch, "  ")
 		switch p.Arch {
 		case sys.AMD64:
-			writeDarwinAMD64(script, loaders.AMD64, machoOffset, machoSize)
+			writeDarwinAMD64(script, loaders.AMD64)
 		case sys.ARM64:
 			writeDarwinARM64(script, loaders.ARM64)
 		default:
@@ -2172,16 +2125,9 @@ func writeDarwinDispatch(script *shellBuilder, payloads []payload, loaders Darwi
 	script.line("esac")
 }
 
-func writeDarwinAMD64(script *shellBuilder, loader []byte, machoOffset, machoSize int) {
+func writeDarwinAMD64(script *shellBuilder, loader []byte) {
 	if len(loader) > 0 {
 		writeDarwinLoader(script, "x86_64", loader, "LOADER_AMD64_OFFSET", true)
-		return
-	}
-	if machoSize > 0 {
-		bs := 8
-		count := (machoSize + bs - 1) / bs
-		fmt.Fprintf(script, "    dd if=\"$o\" of=\"$o\" bs=%d skip=%s count=%d conv=notrunc 2>/dev/null || exit\n", bs, machoAMD64SkipPlaceholder, count)
-		script.line("    exec \"$o\" \"$@\"")
 		return
 	}
 	writeShellUnsupported(script, "    ", "macOS x86_64 requires an amd64 payload or loader")
@@ -2192,7 +2138,7 @@ func writeDarwinARM64(script *shellBuilder, loader []byte) {
 		writeDarwinLoader(script, "arm64", loader, "LOADER_ARM64_OFFSET", true)
 		return
 	}
-	writeShellUnsupported(script, "    ", "macOS arm64 requires an embedded ape-m1 loader")
+	writeShellUnsupported(script, "    ", "macOS arm64 requires an embedded ape-arm64 loader")
 }
 
 func writeDarwinLoader(script *shellBuilder, archName string, loader []byte, placeholder string, assimilate bool) {
@@ -2393,192 +2339,9 @@ func makeEmbeddedElfHeader(origElf []byte, elfOffset, minLoad uint64, pageSize u
 	return hdr
 }
 
-func makeMachoHeader(elfData []byte, elfOffset, minLoad uint64, entry uint64) []byte {
-	var buf bytes.Buffer
-	loads := machoLoadSegments(elfData, elfOffset, minLoad)
-	if len(loads) == 0 {
-		elfSize := uint64(len(elfData))
-		loads = append(loads, machoLoadSegment{name: "__APE0", vmaddr: 0x400000, vmsize: elfSize, fileoff: elfOffset, filesize: elfSize, initprot: machoProtRead | machoProtExec})
-	}
-	if symEntry, ok := findELFSymbol(elfData, "_apple"); ok {
-		entry = symEntry
-	} else if symEntry, ok := findELFSymbol(elfData, "_start"); ok {
-		entry = symEntry
-	}
-	uuid := machoUUID(elfData, elfOffset)
-	binary.Write(&buf, binary.LittleEndian, uint32(machoMagic64))
-	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUTypeX64))
-	binary.Write(&buf, binary.LittleEndian, uint32(machoCPUSubtypeX64))
-	binary.Write(&buf, binary.LittleEndian, uint32(machoFileTypeExec))
-	binary.Write(&buf, binary.LittleEndian, uint32(len(loads)+3))
-	binary.Write(&buf, binary.LittleEndian, uint32((len(loads)+1)*72+24+184))
-	binary.Write(&buf, binary.LittleEndian, uint32(machoFlagNoUndefs))
-	binary.Write(&buf, binary.LittleEndian, uint32(0))
-	writeSegment64(&buf, "__PAGEZERO", 0, 0x200000, 0, 0, 0, 0)
-	for _, seg := range loads {
-		vmsize := seg.vmsize
-		if vmsize < seg.filesize {
-			vmsize = seg.filesize
-		}
-		writeSegment64(&buf, seg.name, seg.vmaddr, vmsize, seg.fileoff, seg.filesize, machoProtRead|machoProtWrite|machoProtExec, seg.initprot)
-	}
-	binary.Write(&buf, binary.LittleEndian, uint32(machoLCUUID))
-	binary.Write(&buf, binary.LittleEndian, uint32(24))
-	buf.Write(uuid[:])
-	binary.Write(&buf, binary.LittleEndian, uint32(machoLCUnixThread))
-	binary.Write(&buf, binary.LittleEndian, uint32(184))
-	binary.Write(&buf, binary.LittleEndian, uint32(machoThreadAMD64))
-	binary.Write(&buf, binary.LittleEndian, uint32(42))
-	for i := 0; i < 16; i++ {
-		binary.Write(&buf, binary.LittleEndian, uint64(0))
-	}
-	binary.Write(&buf, binary.LittleEndian, entry)
-	binary.Write(&buf, binary.LittleEndian, uint64(0))
-	for i := 0; i < 4; i++ {
-		binary.Write(&buf, binary.LittleEndian, uint64(0))
-	}
-	return buf.Bytes()
-}
-
-type machoLoadSegment struct {
-	name     string
-	vmaddr   uint64
-	vmsize   uint64
-	fileoff  uint64
-	filesize uint64
-	initprot uint32
-}
-
-func machoLoadSegments(elfData []byte, elfOffset, minLoad uint64) []machoLoadSegment {
-	if len(elfData) < 64 {
-		return nil
-	}
-	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
-	elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
-	phentsize := int(binary.LittleEndian.Uint16(elfData[54:56]))
-	var loads []machoLoadSegment
-	for i := 0; i < int(elfPhnum); i++ {
-		phoff := int(elfPhoff) + i*phentsize
-		if phoff+56 > len(elfData) {
-			break
-		}
-		if binary.LittleEndian.Uint32(elfData[phoff:phoff+4]) != 1 {
-			continue
-		}
-		pFlags := binary.LittleEndian.Uint32(elfData[phoff+4 : phoff+8])
-		pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
-		pVaddr := binary.LittleEndian.Uint64(elfData[phoff+16 : phoff+24])
-		pFilesz := binary.LittleEndian.Uint64(elfData[phoff+32 : phoff+40])
-		pMemsz := binary.LittleEndian.Uint64(elfData[phoff+40 : phoff+48])
-		initprot := phdrFlagsToMachoProt(pFlags)
-		if initprot&machoProtExec != 0 {
-			initprot |= machoProtRead
-		}
-		loads = append(loads, machoLoadSegment{
-			name:     fmt.Sprintf("__APE%d", len(loads)),
-			vmaddr:   pVaddr,
-			vmsize:   pMemsz,
-			fileoff:  pOffset - minLoad + elfOffset,
-			filesize: pFilesz,
-			initprot: initprot,
-		})
-	}
-	return loads
-}
-
-func phdrFlagsToMachoProt(flags uint32) uint32 {
-	var prot uint32
-	if flags&4 != 0 {
-		prot |= machoProtRead
-	}
-	if flags&2 != 0 {
-		prot |= machoProtWrite
-	}
-	if flags&1 != 0 {
-		prot |= machoProtExec
-	}
-	return prot
-}
-
-func machoUUID(elfData []byte, elfOffset uint64) [16]byte {
-	h := sha256.New()
-	var off [8]byte
-	binary.LittleEndian.PutUint64(off[:], elfOffset)
-	h.Write(off[:])
-	h.Write(elfData)
-	sum := h.Sum(nil)
-	var uuid [16]byte
-	copy(uuid[:], sum[:16])
-	return uuid
-}
-
-func findELFSymbol(elfData []byte, name string) (uint64, bool) {
-	if len(elfData) < 64 {
-		return 0, false
-	}
-	shoff := binary.LittleEndian.Uint64(elfData[40:48])
-	shentsize := int(binary.LittleEndian.Uint16(elfData[58:60]))
-	shnum := int(binary.LittleEndian.Uint16(elfData[60:62]))
-	if shoff == 0 || shentsize == 0 || shnum == 0 {
-		return 0, false
-	}
-	for i := 0; i < shnum; i++ {
-		off := int(shoff) + i*shentsize
-		if off+64 > len(elfData) {
-			return 0, false
-		}
-		if binary.LittleEndian.Uint32(elfData[off+4:off+8]) != elfSectionSymtab {
-			continue
-		}
-		link := int(binary.LittleEndian.Uint32(elfData[off+40 : off+44]))
-		if link < 0 || link >= shnum {
-			continue
-		}
-		strtabOff := int(shoff) + link*shentsize
-		if strtabOff+64 > len(elfData) {
-			continue
-		}
-		symOff := binary.LittleEndian.Uint64(elfData[off+24 : off+32])
-		symSize := binary.LittleEndian.Uint64(elfData[off+32 : off+40])
-		symEnt := binary.LittleEndian.Uint64(elfData[off+56 : off+64])
-		strOff := binary.LittleEndian.Uint64(elfData[strtabOff+24 : strtabOff+32])
-		strSize := binary.LittleEndian.Uint64(elfData[strtabOff+32 : strtabOff+40])
-		if symEnt == 0 || symOff+symSize > uint64(len(elfData)) || strOff+strSize > uint64(len(elfData)) {
-			continue
-		}
-		for pos := symOff; pos+24 <= symOff+symSize; pos += symEnt {
-			stName := binary.LittleEndian.Uint32(elfData[pos : pos+4])
-			if uint64(stName) >= strSize {
-				continue
-			}
-			symName := cstring(elfData[strOff+uint64(stName) : strOff+strSize])
-			if symName == name {
-				return binary.LittleEndian.Uint64(elfData[pos+8 : pos+16]), true
-			}
-		}
-	}
-	return 0, false
-}
-
 func cstring(b []byte) string {
 	if i := bytes.IndexByte(b, 0); i >= 0 {
 		b = b[:i]
 	}
 	return string(b)
-}
-
-func writeSegment64(buf *bytes.Buffer, name string, vmaddr, vmsize, fileoff, filesize uint64, maxprot, initprot uint32) {
-	binary.Write(buf, binary.LittleEndian, uint32(machoLCSegment64))
-	binary.Write(buf, binary.LittleEndian, uint32(72))
-	var segname [16]byte
-	copy(segname[:], name)
-	buf.Write(segname[:])
-	binary.Write(buf, binary.LittleEndian, vmaddr)
-	binary.Write(buf, binary.LittleEndian, vmsize)
-	binary.Write(buf, binary.LittleEndian, fileoff)
-	binary.Write(buf, binary.LittleEndian, filesize)
-	binary.Write(buf, binary.LittleEndian, maxprot)
-	binary.Write(buf, binary.LittleEndian, initprot)
-	binary.Write(buf, binary.LittleEndian, uint32(0))
-	binary.Write(buf, binary.LittleEndian, uint32(0))
 }

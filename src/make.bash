@@ -249,18 +249,18 @@ build_ape_loader_m1() {
 	local out="$1" arch_flag
 	arch_flag="$(ape_clang_arch_flag arm64)"
 	[[ "$host_uname" == "Darwin" ]] || return 1
-	[[ -f "$GOROOT/ape/ape-m1.c" ]] || return 1
+	[[ -f "$GOROOT/ape/loader_syslib.c" ]] || return 1
 	command -v clang >/dev/null 2>&1 || return 1
 	if [[ "$arch_flag" != "" ]]; then
 		# shellcheck disable=SC2086
-		clang -O2 $arch_flag -o "$out" "$GOROOT/ape/ape-m1.c" \
+		clang -O2 $arch_flag -I"$GOROOT" -I"$GOROOT/ape" -o "$out" "$GOROOT/ape/loader_syslib.c" \
 			-framework CoreFoundation -framework Security 2>/dev/null && return 0
 		# shellcheck disable=SC2086
-		clang -O2 $arch_flag -o "$out" "$GOROOT/ape/ape-m1.c" 2>/dev/null && return 0
+		clang -O2 $arch_flag -I"$GOROOT" -I"$GOROOT/ape" -o "$out" "$GOROOT/ape/loader_syslib.c" 2>/dev/null && return 0
 	else
-		clang -O2 -o "$out" "$GOROOT/ape/ape-m1.c" \
+		clang -O2 -I"$GOROOT" -I"$GOROOT/ape" -o "$out" "$GOROOT/ape/loader_syslib.c" \
 			-framework CoreFoundation -framework Security 2>/dev/null && return 0
-		clang -O2 -o "$out" "$GOROOT/ape/ape-m1.c" 2>/dev/null && return 0
+		clang -O2 -I"$GOROOT" -I"$GOROOT/ape" -o "$out" "$GOROOT/ape/loader_syslib.c" 2>/dev/null && return 0
 	fi
 	return 1
 }
@@ -269,21 +269,18 @@ build_ape_loader_x86_64() {
 	local out="$1" arch_flag
 	arch_flag="$(ape_clang_arch_flag amd64)"
 	[[ "$host_uname" == "Darwin" ]] || return 1
-	[[ -f "$GOROOT/ape/loader.c" ]] || return 1
-	[[ -f "$GOROOT/ape/start.S" ]] || return 1
-	[[ -f "$GOROOT/ape/launch.S" ]] || return 1
-	[[ -f "$GOROOT/ape/systemcall.S" ]] || return 1
+	[[ -f "$GOROOT/ape/loader_syslib.c" ]] || return 1
 	command -v clang >/dev/null 2>&1 || return 1
 	if [[ "$arch_flag" != "" ]]; then
 		# shellcheck disable=SC2086
 		clang -O2 $arch_flag -I"$GOROOT" -I"$GOROOT/ape" -Wl,-e,_XnuEntrypoint \
 			-o "$out" \
-			"$GOROOT/ape/start.S" "$GOROOT/ape/loader.c" "$GOROOT/ape/launch.S" "$GOROOT/ape/systemcall.S" \
+			"$GOROOT/ape/loader_syslib.c" \
 			2>/dev/null && return 0
 	else
 		clang -O2 -I"$GOROOT" -I"$GOROOT/ape" -Wl,-e,_XnuEntrypoint \
 			-o "$out" \
-			"$GOROOT/ape/start.S" "$GOROOT/ape/loader.c" "$GOROOT/ape/launch.S" "$GOROOT/ape/systemcall.S" \
+			"$GOROOT/ape/loader_syslib.c" \
 			2>/dev/null && return 0
 	fi
 	return 1
@@ -319,8 +316,8 @@ install_ape_loader() {
 	echo "APE loader (${name}.gz, ${installed_from}): $ape_tool_dir/${name}.gz"
 }
 
-install_ape_loader "ape-m1" "arm64" build_ape_loader_m1
-install_ape_loader "ape-x86_64" "amd64" build_ape_loader_x86_64
+install_ape_loader "ape-arm64" "arm64" build_ape_loader_m1
+install_ape_loader "ape-amd64" "amd64" build_ape_loader_x86_64
 
 # APE loader installation (above) is the last step of make.bash.
 # If additional host-specific post-bootstrap steps are needed, add them before

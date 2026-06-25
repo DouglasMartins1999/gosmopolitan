@@ -81,8 +81,8 @@
 #define _HOSTXNU		8
 #define CLOCK_MONOTONIC_DARWIN	6
 
-// Offsets within the Apple Silicon loader Syslib table.
-// See ape/ape-m1.c struct Syslib for the canonical field layout.
+// Offsets within the Darwin loader Syslib table.
+// See ape/loader_syslib.h struct Syslib for the canonical field layout.
 // Each function pointer is 8 bytes on amd64.
 #define SYSLIB_PTHREAD_CREATE	72
 #define SYSLIB_PTHREAD_SIGMASK	96
@@ -873,8 +873,7 @@ TEXT runtime·settls(SB),NOSPLIT,$32
 
 settls_darwin:
 	// Darwin already provides the pthread TLS block for this thread.
-	// On cosmo/amd64 the APE loader rewrites direct Hcosmo TLS accesses
-	// from the ELF form (%fs:-8) to Darwin's reserved Go slot (%gs:0x30).
+	// Cosmo/amd64 uses Darwin's reserved Go slot in the pthread block.
 	RET
 settls_ok:
 	RET
@@ -1117,6 +1116,32 @@ TEXT runtime·cosmo_darwin_clock_gettime_trampoline<ABI0>(SB),NOSPLIT,$0
 	CALL	AX
 	MOVQ	AX, 16(BX)
 	POPQ	BX
+	RET
+
+// func cosmoDarwinClockGettimeABI(clock int32, ts *timespec) int64
+TEXT runtime·cosmoDarwinClockGettimeABI(SB),NOSPLIT,$0-24
+	MOVL	clock+0(FP), DI
+	MOVQ	ts+8(FP), SI
+	MOVQ	runtime·libc___syslib(SB), AX
+	MOVQ	24(AX), AX
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	AX
+	MOVQ	BX, SP
+	MOVQ	AX, ret+16(FP)
+	RET
+
+// func cosmoDarwinNanosleepABI(req *timespec, rem *timespec) int64
+TEXT runtime·cosmoDarwinNanosleepABI(SB),NOSPLIT,$0-24
+	MOVQ	req+0(FP), DI
+	MOVQ	rem+8(FP), SI
+	MOVQ	runtime·libc___syslib(SB), AX
+	MOVQ	32(AX), AX
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	CALL	AX
+	MOVQ	BX, SP
+	MOVQ	AX, ret+16(FP)
 	RET
 
 TEXT runtime·cosmo_darwin_dlsym_trampoline<ABI0>(SB),NOSPLIT,$0

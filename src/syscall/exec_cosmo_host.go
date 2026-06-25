@@ -66,6 +66,27 @@ func darwinHostIsAPE(path *byte, dir *byte) bool {
 	}
 }
 
+func darwinHostExecAPE(path *byte, argv, envv []*byte) error {
+	shPath, err := BytePtrFromString("/bin/sh")
+	if err != nil {
+		return err
+	}
+	shArgv := make([]*byte, len(argv)+1)
+	shArgv[0] = shPath
+	shArgv[1] = path
+	copy(shArgv[2:], argv[1:])
+	return execveLibc(shPath, &shArgv[0], &envv[0])
+}
+
+func init() {
+	execOverride = func(path *byte, argv, envv []*byte) error {
+		if !cosmoDarwinPosixSpawnAvailable() || !darwinHostIsAPE(path, nil) {
+			return ENOEXEC
+		}
+		return darwinHostExecAPE(path, argv, envv)
+	}
+}
+
 func validateDarwinHostProcAttr(attr *ProcAttr, sys *SysProcAttr) error {
 	switch {
 	case sys == nil:
