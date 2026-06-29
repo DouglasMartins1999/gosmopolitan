@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import List
 
 
 def usage() -> int:
@@ -12,6 +13,12 @@ def usage() -> int:
         "usage: remote_probe_runner.py [--direct] <loader-or-bin> <bin-or-timeout> [timeout]\n"
     )
     return 2
+
+
+def build_command(path: str, direct: bool) -> List[str]:
+    if not direct:
+        return path.split(" ", 1)
+    return [path]
 
 
 def main() -> int:
@@ -25,7 +32,7 @@ def main() -> int:
         return usage()
 
     if direct:
-        cmd = [args[0]]
+        cmd = build_command(args[0], True)
         timeout_s = int(args[1])
     else:
         cmd = [args[0], args[1]]
@@ -37,7 +44,15 @@ def main() -> int:
         os.mkdir(os.path.join(cwd, "testdata"))
         os.mkdir(os.path.join(cwd, "logs"))
         try:
-            proc = subprocess.run(cmd, cwd=cwd, timeout=timeout_s, check=False)
+            try:
+                proc = subprocess.run(cmd, cwd=cwd, timeout=timeout_s, check=False)
+            except OSError as exc:
+                if direct and exc.errno == 8:
+                    proc = subprocess.run(
+                        ["/bin/sh", args[0]], cwd=cwd, timeout=timeout_s, check=False
+                    )
+                else:
+                    raise
             return proc.returncode
         except subprocess.TimeoutExpired:
             sys.stderr.write(f"TIMEOUT after {timeout_s}s\n")

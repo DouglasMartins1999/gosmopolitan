@@ -9,6 +9,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -83,7 +84,7 @@ func testGetcwdConsistency() {
 		fmt.Println("SKIP GetcwdConsistency: raw getcwd not available")
 		return
 	}
-	rawPath := string(buf[:int(r1)])
+	rawPath := strings.TrimRight(string(buf[:int(r1)]), "\x00")
 
 	// os.Getwd
 	wd, err := os.Getwd()

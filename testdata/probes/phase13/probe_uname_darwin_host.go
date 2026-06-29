@@ -7,7 +7,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"runtime"
 	"syscall"
 )
 
@@ -47,9 +46,7 @@ func main() {
 		checkf("uname/version", version != "", "got empty version")
 		checkf("uname/machine", machine != "", "got empty machine")
 
-		if runtime.GOOS == "cosmo" {
-			checkf("uname/sysname_cosmo", sysname == "Darwin", "got sysname=%q want Darwin", sysname)
-		}
+		checkf("uname/sysname_host", sysname == "Darwin" || sysname == "Linux", "got sysname=%q want Darwin or Linux", sysname)
 	}
 
 	if len(failures) > 0 {

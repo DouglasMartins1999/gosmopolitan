@@ -7,9 +7,18 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"syscall"
 	"time"
 )
+
+func hostIsLinux() bool {
+	var uts syscall.Utsname
+	if err := syscall.Uname(&uts); err != nil {
+		return false
+	}
+	return uts.Sysname[0] == 'L'
+}
 
 func main() {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -52,18 +61,23 @@ func main() {
 
 	var keepidle int
 	var serr error
+	opt := 0x10
+	optName := "TCP_KEEPALIVE"
+	if runtime.GOOS == "cosmo" && hostIsLinux() {
+		opt = syscall.TCP_KEEPIDLE
+		optName = "TCP_KEEPIDLE"
+	}
 	raw.Control(func(fd uintptr) {
-		// Darwin TCP_KEEPALIVE = 0x10
-		keepidle, serr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, 0x10)
+		keepidle, serr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, opt)
 	})
 	if serr != nil {
-		fmt.Fprintf(os.Stderr, "FAIL: GetsockoptInt(TCP_KEEPALIVE=0x10): %v\n", serr)
+		fmt.Fprintf(os.Stderr, "FAIL: GetsockoptInt(%s): %v\n", optName, serr)
 		os.Exit(1)
 	}
 	if keepidle <= 0 {
-		fmt.Fprintf(os.Stderr, "FAIL: TCP_KEEPALIVE = %d (expected > 0)\n", keepidle)
+		fmt.Fprintf(os.Stderr, "FAIL: %s = %d (expected > 0)\n", optName, keepidle)
 		os.Exit(1)
 	}
 
-	fmt.Fprintf(os.Stderr, "OK   TCP_KEEPALIVE = %d\n", keepidle)
+	fmt.Fprintf(os.Stderr, "OK   %s = %d\n", optName, keepidle)
 }

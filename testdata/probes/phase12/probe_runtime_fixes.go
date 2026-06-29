@@ -7,6 +7,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,17 +21,16 @@ import (
 var failures []string
 
 const (
-	epollCtlAdd          = 1
-	epollCtlDel          = 2
-	epollCtlMod          = 3
-	epollIn              = 0x001
-	epollPri             = 0x002
+	epollCtlAdd = 1
+	epollCtlDel = 2
+	epollCtlMod = 3
+	epollIn     = 0x001
+	epollPri    = 0x002
 )
 
 type epollEvent struct {
 	Events uint32
-	Fd     int32
-	Pad    int32
+	Data   [8]byte
 }
 
 func check(name string, err error) {
@@ -58,6 +58,39 @@ func normalizeErr(err error) error {
 
 func supportsEpollProbe() bool {
 	return runtime.GOOS == "cosmo"
+}
+
+func hostKernelIsLinux() bool {
+	var uts syscall.Utsname
+	if err := syscall.Uname(&uts); err != nil {
+		return false
+	}
+	return uts.Sysname[0] == 'L'
+}
+
+func epollEventFDOffset() int {
+	if runtime.GOARCH == "arm64" && hostKernelIsLinux() {
+		return 4
+	}
+	return 0
+}
+
+func epollEventSize() int {
+	if runtime.GOARCH == "arm64" && hostKernelIsLinux() {
+		return 16
+	}
+	return 12
+}
+
+func makeEpollEvent(events uint32, fd int32) epollEvent {
+	var ev epollEvent
+	ev.Events = events
+	binary.LittleEndian.PutUint32(ev.Data[epollEventFDOffset():], uint32(fd))
+	return ev
+}
+
+func (ev epollEvent) fd() int32 {
+	return int32(binary.LittleEndian.Uint32(ev.Data[epollEventFDOffset():]))
 }
 
 func makePipe() (int, int, error) {
@@ -195,8 +228,11 @@ func epollCtlRaw(epfd, op, fd int, ev *epollEvent) error {
 		return fmt.Errorf("epoll probe unsupported on GOOS=%s", runtime.GOOS)
 	}
 	var p uintptr
+	var raw [16]byte
 	if ev != nil {
-		p = uintptr(unsafe.Pointer(ev))
+		binary.LittleEndian.PutUint32(raw[0:4], ev.Events)
+		copy(raw[4:12], ev.Data[:])
+		p = uintptr(unsafe.Pointer(&raw[0]))
 	}
 	_, _, errno := syscall.RawSyscall6(
 		uintptr(syscall.SYS_EPOLL_CTL),
@@ -209,15 +245,24 @@ func epollWaitRaw(epfd int, events []epollEvent, msec int) (int, error) {
 	if !supportsEpollProbe() {
 		return 0, fmt.Errorf("epoll probe unsupported on GOOS=%s", runtime.GOOS)
 	}
+	raw := make([]byte, len(events)*epollEventSize())
 	r1, _, errno := syscall.RawSyscall6(
 		uintptr(syscall.SYS_EPOLL_WAIT),
 		uintptr(epfd),
-		uintptr(unsafe.Pointer(&events[0])),
+		uintptr(unsafe.Pointer(&raw[0])),
 		uintptr(len(events)),
 		uintptr(msec), 0, 0,
 	)
 	if err := normalizeErr(errno); err != nil {
+		if err == syscall.EINTR {
+			return epollWaitRaw(epfd, events, msec)
+		}
 		return int(r1), err
+	}
+	for i := 0; i < int(r1) && i < len(events); i++ {
+		off := i * epollEventSize()
+		events[i].Events = binary.LittleEndian.Uint32(raw[off : off+4])
+		copy(events[i].Data[:], raw[off+4:off+12])
 	}
 	return int(r1), nil
 }
@@ -226,15 +271,24 @@ func epollPwaitRaw(epfd int, events []epollEvent, msec int) (int, error) {
 	if !supportsEpollProbe() {
 		return 0, fmt.Errorf("epoll probe unsupported on GOOS=%s", runtime.GOOS)
 	}
+	raw := make([]byte, len(events)*epollEventSize())
 	r1, _, errno := syscall.RawSyscall6(
 		uintptr(syscall.SYS_EPOLL_PWAIT),
 		uintptr(epfd),
-		uintptr(unsafe.Pointer(&events[0])),
+		uintptr(unsafe.Pointer(&raw[0])),
 		uintptr(len(events)),
 		uintptr(msec), 0, 0,
 	)
 	if err := normalizeErr(errno); err != nil {
+		if err == syscall.EINTR {
+			return epollPwaitRaw(epfd, events, msec)
+		}
 		return int(r1), err
+	}
+	for i := 0; i < int(r1) && i < len(events); i++ {
+		off := i * epollEventSize()
+		events[i].Events = binary.LittleEndian.Uint32(raw[off : off+4])
+		copy(events[i].Data[:], raw[off+4:off+12])
 	}
 	return int(r1), nil
 }
@@ -277,7 +331,7 @@ func testEpollPreArmedEvent() {
 	defer syscall.Close(r)
 	defer syscall.Close(w)
 
-	ev := epollEvent{Events: epollIn, Fd: int32(r)}
+	ev := makeEpollEvent(epollIn, int32(r))
 	check("EpollPreArmed/ctlAdd", epollCtlRaw(epfd, epollCtlAdd, r, &ev))
 	check("EpollPreArmed/writePre", mustWrite(w, []byte("x")))
 
@@ -285,7 +339,7 @@ func testEpollPreArmedEvent() {
 	n, err := epollWaitRaw(epfd, events, 2000)
 	checkf("EpollPreArmed/wait", n >= 1 && err == nil, "got n=%d err=%v", n, err)
 	if n >= 1 {
-		checkf("EpollPreArmed/eventFd", events[0].Fd == int32(r), "got fd=%d want %d", events[0].Fd, r)
+		checkf("EpollPreArmed/eventFd", events[0].fd() == int32(r), "got fd=%d want %d", events[0].fd(), r)
 		checkf("EpollPreArmed/eventMask", events[0].Events&epollIn != 0, "got mask=0x%x", events[0].Events)
 	}
 	var buf [1]byte
@@ -311,7 +365,7 @@ func testEpollDelayedEvent() {
 	defer syscall.Close(r)
 	defer syscall.Close(w)
 
-	ev := epollEvent{Events: epollIn, Fd: int32(r)}
+	ev := makeEpollEvent(epollIn, int32(r))
 	check("EpollDelayed/ctlAdd", epollCtlRaw(epfd, epollCtlAdd, r, &ev))
 
 	go func() {
@@ -326,7 +380,7 @@ func testEpollDelayedEvent() {
 	checkf("EpollDelayed/wait", n >= 1 && err == nil, "got n=%d err=%v", n, err)
 	checkf("EpollDelayed/duration", elapsed > 100*time.Millisecond && elapsed < 4*time.Second, "elapsed=%v", elapsed)
 	if n >= 1 {
-		checkf("EpollDelayed/eventFd", events[0].Fd == int32(r), "got fd=%d want %d", events[0].Fd, r)
+		checkf("EpollDelayed/eventFd", events[0].fd() == int32(r), "got fd=%d want %d", events[0].fd(), r)
 	}
 	var buf [1]byte
 	_, _ = syscall.Read(r, buf[:])
@@ -359,8 +413,8 @@ func testEpollMultipleFDs() {
 	defer syscall.Close(r2)
 	defer syscall.Close(w2)
 
-	ev1 := epollEvent{Events: epollIn, Fd: int32(r1)}
-	ev2 := epollEvent{Events: epollIn, Fd: int32(r2)}
+	ev1 := makeEpollEvent(epollIn, int32(r1))
+	ev2 := makeEpollEvent(epollIn, int32(r2))
 	check("EpollMulti/ctlAdd1", epollCtlRaw(epfd, epollCtlAdd, r1, &ev1))
 	check("EpollMulti/ctlAdd2", epollCtlRaw(epfd, epollCtlAdd, r2, &ev2))
 	check("EpollMulti/write1", mustWrite(w1, []byte("a")))
@@ -372,10 +426,10 @@ func testEpollMultipleFDs() {
 	seen1 := false
 	seen2 := false
 	for i := 0; i < n; i++ {
-		if events[i].Fd == int32(r1) {
+		if events[i].fd() == int32(r1) {
 			seen1 = true
 		}
-		if events[i].Fd == int32(r2) {
+		if events[i].fd() == int32(r2) {
 			seen2 = true
 		}
 	}
@@ -405,11 +459,11 @@ func testEpollAddDelMod() {
 	defer syscall.Close(r)
 	defer syscall.Close(w)
 
-	ev := epollEvent{Events: epollIn, Fd: int32(r)}
+	ev := makeEpollEvent(epollIn, int32(r))
 	check("EpollAddDel/ctlAdd", epollCtlRaw(epfd, epollCtlAdd, r, &ev))
 	check("EpollAddDel/ctlDel", epollCtlRaw(epfd, epollCtlDel, r, nil))
 	check("EpollAddDel/ctlAddAgain", epollCtlRaw(epfd, epollCtlAdd, r, &ev))
-	modEv := epollEvent{Events: epollIn | epollPri, Fd: int32(r)}
+	modEv := makeEpollEvent(epollIn|epollPri, int32(r))
 	check("EpollAddDel/ctlMod", epollCtlRaw(epfd, epollCtlMod, r, &modEv))
 	check("EpollAddDel/write", mustWrite(w, []byte("x")))
 
@@ -417,7 +471,7 @@ func testEpollAddDelMod() {
 	n, waitErr := epollWaitRaw(epfd, events, 2000)
 	checkf("EpollAddDel/wait", n >= 1 && waitErr == nil, "got n=%d err=%v", n, waitErr)
 	if n >= 1 {
-		checkf("EpollAddDel/eventFd", events[0].Fd == int32(r), "got fd=%d want %d", events[0].Fd, r)
+		checkf("EpollAddDel/eventFd", events[0].fd() == int32(r), "got fd=%d want %d", events[0].fd(), r)
 		checkf("EpollAddDel/eventMask", events[0].Events&epollIn != 0, "got mask=0x%x", events[0].Events)
 	}
 	var buf [1]byte
@@ -443,7 +497,7 @@ func testEpollPwaitBasic() {
 	defer syscall.Close(r)
 	defer syscall.Close(w)
 
-	ev := epollEvent{Events: epollIn, Fd: int32(r)}
+	ev := makeEpollEvent(epollIn, int32(r))
 	check("EpollPwait/ctlAdd", epollCtlRaw(epfd, epollCtlAdd, r, &ev))
 	check("EpollPwait/write", mustWrite(w, []byte("x")))
 
@@ -451,7 +505,7 @@ func testEpollPwaitBasic() {
 	n, waitErr := epollPwaitRaw(epfd, events, 2000)
 	checkf("EpollPwait/wait", n >= 1 && waitErr == nil, "got n=%d err=%v", n, waitErr)
 	if n >= 1 {
-		checkf("EpollPwait/eventFd", events[0].Fd == int32(r), "got fd=%d want %d", events[0].Fd, r)
+		checkf("EpollPwait/eventFd", events[0].fd() == int32(r), "got fd=%d want %d", events[0].fd(), r)
 	}
 	var buf [1]byte
 	_, _ = syscall.Read(r, buf[:])
@@ -541,7 +595,7 @@ func testSetpgidGroupSignal() {
 
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- cmd.Wait() }()
-		select {
+	select {
 	case err := <-waitDone:
 		checkf("SetpgidGroupSignal/wait", err == nil, "got err=%v", err)
 	case <-time.After(1 * time.Second):

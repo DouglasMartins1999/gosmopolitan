@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -37,7 +38,7 @@ func main() {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, "POST", srv.URL, io.LimitReader(stringReader("hello"), 5))
+			req, err := http.NewRequestWithContext(ctx, "POST", srv.URL, io.LimitReader(strings.NewReader("hello"), 5))
 			if err != nil {
 				results <- result{err: err}
 				return
@@ -102,14 +103,4 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Fprintf(os.Stderr, "OK: probe_httpserver_slow\n")
-}
-
-type stringReader string
-
-func (s stringReader) Read(p []byte) (int, error) {
-	n := copy(p, []byte(s))
-	if n < len(s) {
-		return n, nil
-	}
-	return n, io.EOF
 }

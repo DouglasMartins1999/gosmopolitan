@@ -14,8 +14,9 @@ BIN_DIR="$OUT_DIR/bin"
 LOG_DIR="$OUT_DIR/logs"
 SUMMARY="$OUT_DIR/summary.tsv"
 REPORT="$OUT_DIR/REPORT.md"
-REMOTE=""
-LOADER=""
+DARWIN_AMD64_REMOTE=""
+LINUX_AMD64_REMOTE=""
+LINUX_ARM64_REMOTE=""
 BUILD_ONLY=0
 TIMEOUT_SECS=60
 
@@ -24,7 +25,7 @@ COSMO_DISGUISED_PATTERN='^(phase5/probe_multicast_if\.go|phase6/probe_sysprocatt
 
 usage() {
   cat <<'EOF'
-Usage: testdata/probes/run-probes.sh [--build-only] [--remote user@host] [--loader remote-loader-path] [--timeout seconds]
+Usage: testdata/probes/run-probes.sh [--build-only] [--darwin-amd64 user@host] [--linux-amd64 user@host] [--linux-arm64 user@host] [--timeout seconds]
 EOF
 }
 
@@ -33,15 +34,20 @@ while [ $# -gt 0 ]; do
     --build-only)
       BUILD_ONLY=1
       ;;
-    --remote)
+    --darwin-amd64)
       shift
-      [ $# -gt 0 ] || { echo "missing value for --remote" >&2; exit 2; }
-      REMOTE=$1
+      [ $# -gt 0 ] || { echo "missing value for --darwin-amd64" >&2; exit 2; }
+      DARWIN_AMD64_REMOTE=$1
       ;;
-    --loader)
+    --linux-amd64)
       shift
-      [ $# -gt 0 ] || { echo "missing value for --loader" >&2; exit 2; }
-      LOADER=$1
+      [ $# -gt 0 ] || { echo "missing value for --linux-amd64" >&2; exit 2; }
+      LINUX_AMD64_REMOTE=$1
+      ;;
+    --linux-arm64)
+      shift
+      [ $# -gt 0 ] || { echo "missing value for --linux-arm64" >&2; exit 2; }
+      LINUX_ARM64_REMOTE=$1
       ;;
     --timeout)
       shift
@@ -60,11 +66,6 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-
-if [ -n "$REMOTE" ] && [ -z "$LOADER" ]; then
-  echo "--loader is required with --remote" >&2
-  exit 2
-fi
 
 if [ ! -x "$GO_BIN" ]; then
   echo "missing toolchain at $GO_BIN" >&2
@@ -112,53 +113,45 @@ run_with_timeout() {
 }
 
 remote_setup() {
-  [ -n "$REMOTE" ] || return 0
-  REMOTE_HOME=$(ssh -n "${SSH_COMMON_OPTS[@]}" "$REMOTE" 'printf %s "$HOME"') || return 1
-  REMOTE_ROOT="$REMOTE_HOME/probe-sweep-$STAMP"
-  REMOTE_WRAPPER="$REMOTE_ROOT/remote_probe_runner.py"
-  ssh -n "${SSH_COMMON_OPTS[@]}" "$REMOTE" "mkdir -p \"$REMOTE_ROOT\"" || return 1
-  scp "${SSH_COMMON_OPTS[@]}" "$SCRIPT_DIR/remote_probe_runner.py" "$REMOTE:$REMOTE_WRAPPER" </dev/null >/dev/null || return 1
+  local remote=$1
+  local home_var=$2
+  local root_var=$3
+  local wrapper_var=$4
+  local remote_home remote_root remote_wrapper
+  [ -n "$remote" ] || return 0
+  remote_home=$(ssh -n "${SSH_COMMON_OPTS[@]}" "$remote" 'printf %s "$HOME"') || return 1
+  remote_root="$remote_home/probe-sweep-$STAMP"
+  remote_wrapper="$remote_root/remote_probe_runner.py"
+  ssh -n "${SSH_COMMON_OPTS[@]}" "$remote" "mkdir -p \"$remote_root\"" || return 1
+  scp "${SSH_COMMON_OPTS[@]}" "$SCRIPT_DIR/remote_probe_runner.py" "$remote:$remote_wrapper" </dev/null >/dev/null || return 1
+  printf -v "$home_var" '%s' "$remote_home"
+  printf -v "$root_var" '%s' "$remote_root"
+  printf -v "$wrapper_var" '%s' "$remote_wrapper"
   return 0
 }
 
-remote_run_cosmo() {
+remote_run_direct() {
   local probe=$1
   local bin=$2
   local log=$3
+  local hostos=$4
+  local hostarch=$5
+  local remote=$6
+  local remote_root=$7
+  local remote_wrapper=$8
   local name remote_bin rc
   name=$(basename "$bin")
-  remote_bin="$REMOTE_ROOT/$name"
-  if ! scp "${SSH_COMMON_OPTS[@]}" "$bin" "$REMOTE:$remote_bin" </dev/null >/dev/null; then
-    write_row "SCP_FAIL" "$probe" "cosmo" "amd64" "remote" "$log"
+  remote_bin="$remote_root/$name"
+  if ! scp "${SSH_COMMON_OPTS[@]}" "$bin" "$remote:$remote_bin" </dev/null >/dev/null; then
+    write_row "SCP_FAIL" "$probe" "$hostos" "$hostarch" "remote" "$log"
     return
   fi
-  ssh -n "${SSH_COMMON_OPTS[@]}" "$REMOTE" "chmod +x \"$remote_bin\" \"$REMOTE_WRAPPER\" && loader_path=$LOADER && /usr/bin/python3 \"$REMOTE_WRAPPER\" \"\$loader_path\" \"$remote_bin\" \"$TIMEOUT_SECS\"" >"$log" 2>&1
+  ssh -n "${SSH_COMMON_OPTS[@]}" "$remote" "chmod +x \"$remote_bin\" \"$remote_wrapper\" && /usr/bin/python3 \"$remote_wrapper\" --direct \"$remote_bin\" \"$TIMEOUT_SECS\"" >"$log" 2>&1
   rc=$?
   case "$rc" in
-    0) write_row "RUN_OK" "$probe" "cosmo" "amd64" "remote" "$log" ;;
-    124) write_row "RUN_TIMEOUT" "$probe" "cosmo" "amd64" "remote" "$log" ;;
-    *) write_row "RUN_FAIL" "$probe" "cosmo" "amd64" "remote" "$log" ;;
-  esac
-}
-
-remote_run_host() {
-  local probe=$1
-  local bin=$2
-  local log=$3
-  local arch=$4
-  local name remote_bin rc
-  name=$(basename "$bin")
-  remote_bin="$REMOTE_ROOT/$name"
-  if ! scp "${SSH_COMMON_OPTS[@]}" "$bin" "$REMOTE:$remote_bin" </dev/null >/dev/null; then
-    write_row "SCP_FAIL" "$probe" "darwin" "$arch" "remote" "$log"
-    return
-  fi
-  ssh -n "${SSH_COMMON_OPTS[@]}" "$REMOTE" "chmod +x \"$remote_bin\" \"$REMOTE_WRAPPER\" && /usr/bin/python3 \"$REMOTE_WRAPPER\" --direct \"$remote_bin\" \"$TIMEOUT_SECS\"" >"$log" 2>&1
-  rc=$?
-  case "$rc" in
-    0) write_row "RUN_OK" "$probe" "darwin" "$arch" "remote" "$log" ;;
-    124) write_row "RUN_TIMEOUT" "$probe" "darwin" "$arch" "remote" "$log" ;;
-    *) write_row "RUN_FAIL" "$probe" "darwin" "$arch" "remote" "$log" ;;
+    0) write_row "RUN_OK" "$probe" "$hostos" "$hostarch" "remote" "$log" ;;
+    124) write_row "RUN_TIMEOUT" "$probe" "$hostos" "$hostarch" "remote" "$log" ;;
+    *) write_row "RUN_FAIL" "$probe" "$hostos" "$hostarch" "remote" "$log" ;;
   esac
 }
 
@@ -232,8 +225,17 @@ print_report() {
     echo
     echo "## By Target"
     awk -F '\t' '
+      function real_target(goos, goarch, mode) {
+        if (mode == "local") {
+          return "darwin/" goarch
+        }
+        if (mode == "remote") {
+          return goos "/" goarch
+        }
+        return goos "/" goarch
+      }
       {
-        key=$3 "/" $4
+        key=real_target($3, $4, $5)
         count[key ":" $1]++
       }
       END {
@@ -244,9 +246,31 @@ print_report() {
   cat "$REPORT"
 }
 
-remote_setup || {
-  if [ -n "$REMOTE" ]; then
-    echo "remote setup failed" >&2
+DARWIN_AMD64_REMOTE_HOME=""
+DARWIN_AMD64_REMOTE_ROOT=""
+DARWIN_AMD64_REMOTE_WRAPPER=""
+LINUX_AMD64_REMOTE_HOME=""
+LINUX_AMD64_REMOTE_ROOT=""
+LINUX_AMD64_REMOTE_WRAPPER=""
+LINUX_ARM64_REMOTE_HOME=""
+LINUX_ARM64_REMOTE_ROOT=""
+LINUX_ARM64_REMOTE_WRAPPER=""
+
+remote_setup "$DARWIN_AMD64_REMOTE" DARWIN_AMD64_REMOTE_HOME DARWIN_AMD64_REMOTE_ROOT DARWIN_AMD64_REMOTE_WRAPPER || {
+  if [ -n "$DARWIN_AMD64_REMOTE" ]; then
+    echo "darwin/amd64 remote setup failed" >&2
+    exit 1
+  fi
+}
+remote_setup "$LINUX_AMD64_REMOTE" LINUX_AMD64_REMOTE_HOME LINUX_AMD64_REMOTE_ROOT LINUX_AMD64_REMOTE_WRAPPER || {
+  if [ -n "$LINUX_AMD64_REMOTE" ]; then
+    echo "linux/amd64 remote setup failed" >&2
+    exit 1
+  fi
+}
+remote_setup "$LINUX_ARM64_REMOTE" LINUX_ARM64_REMOTE_HOME LINUX_ARM64_REMOTE_ROOT LINUX_ARM64_REMOTE_WRAPPER || {
+  if [ -n "$LINUX_ARM64_REMOTE" ]; then
+    echo "linux/arm64 remote setup failed" >&2
     exit 1
   fi
 }
@@ -263,29 +287,6 @@ for probe in $PROBES; do
   base=$(basename "$probe" .go)
 
   if is_host_only "$probe"; then
-    local_bin="$BIN_DIR/${base}_darwin_arm64"
-    local_build_log="$LOG_DIR/${base}_darwin_arm64.build.log"
-    build_probe "$probe" darwin arm64 "$local_bin" "$local_build_log"
-    if [ $? -eq 0 ]; then
-      write_row "BUILD_OK" "$probe" "darwin" "arm64" "build" "$local_bin"
-      if [ "$BUILD_ONLY" -eq 0 ]; then
-        run_local_host "$probe" "$local_bin" "$LOG_DIR/${base}_darwin_arm64.run.log"
-      fi
-    else
-      write_row "BUILD_FAIL" "$probe" "darwin" "arm64" "build" "$local_build_log"
-    fi
-
-    amd_bin="$BIN_DIR/${base}_darwin_amd64"
-    amd_build_log="$LOG_DIR/${base}_darwin_amd64.build.log"
-    build_probe "$probe" darwin amd64 "$amd_bin" "$amd_build_log" "11.0"
-    if [ $? -eq 0 ]; then
-      write_row "BUILD_OK" "$probe" "darwin" "amd64" "build" "$amd_bin"
-      if [ "$BUILD_ONLY" -eq 0 ] && [ -n "$REMOTE" ]; then
-        remote_run_host "$probe" "$amd_bin" "$LOG_DIR/${base}_darwin_amd64.run.log" amd64
-      fi
-    else
-      write_row "BUILD_FAIL" "$probe" "darwin" "amd64" "build" "$amd_build_log"
-    fi
     continue
   fi
 
@@ -302,8 +303,14 @@ for probe in $PROBES; do
     write_row "BUILD_OK" "$probe" "cosmo" "amd64,arm64" "build" "$fat_bin"
     if [ "$BUILD_ONLY" -eq 0 ]; then
       run_local_cosmo "$probe" "$fat_bin" "$LOG_DIR/${base}_cosmo_arm64.run.log"
-      if [ -n "$REMOTE" ]; then
-        remote_run_cosmo "$probe" "$fat_bin" "$LOG_DIR/${base}_cosmo_amd64.run.log"
+      if [ -n "$DARWIN_AMD64_REMOTE" ]; then
+        remote_run_direct "$probe" "$fat_bin" "$LOG_DIR/${base}_darwin_amd64.run.log" "darwin" "amd64" "$DARWIN_AMD64_REMOTE" "$DARWIN_AMD64_REMOTE_ROOT" "$DARWIN_AMD64_REMOTE_WRAPPER"
+      fi
+      if [ -n "$LINUX_AMD64_REMOTE" ]; then
+        remote_run_direct "$probe" "$fat_bin" "$LOG_DIR/${base}_linux_amd64.run.log" "linux" "amd64" "$LINUX_AMD64_REMOTE" "$LINUX_AMD64_REMOTE_ROOT" "$LINUX_AMD64_REMOTE_WRAPPER"
+      fi
+      if [ -n "$LINUX_ARM64_REMOTE" ]; then
+        remote_run_direct "$probe" "$fat_bin" "$LOG_DIR/${base}_linux_arm64.run.log" "linux" "arm64" "$LINUX_ARM64_REMOTE" "$LINUX_ARM64_REMOTE_ROOT" "$LINUX_ARM64_REMOTE_WRAPPER"
       fi
     fi
   else

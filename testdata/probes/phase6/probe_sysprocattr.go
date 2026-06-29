@@ -8,9 +8,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -43,6 +45,12 @@ func main() {
 			fmt.Printf("[%-25s] PASS\n", tc.name)
 			passes++
 		} else {
+			if isExpectedLinuxOutcome(tc.name, err) {
+				fmt.Printf("[%-25s] EXPECTED: %v\n", tc.name, err)
+				passes++
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
 			if tc.name == "Setpgid=true_Pgid=42" && isExpectedSetpgidPgidErr(err) {
 				fmt.Printf("[%-25s] EXPECTED: %v\n", tc.name, err)
 				passes++
@@ -73,6 +81,32 @@ func main() {
 		fmt.Println("\nNOTE: Some SysProcAttr features are intentionally blocked on Darwin APE.")
 		fmt.Println("This is expected because posix_spawnattr_setflags/setpgroup are not")
 		fmt.Println("exposed in the ape-m1 syslib surface.")
+	}
+}
+
+func hostIsLinux() bool {
+	var uts syscall.Utsname
+	if err := syscall.Uname(&uts); err != nil {
+		return false
+	}
+	return uts.Sysname[0] == 'L'
+}
+
+func isExpectedLinuxOutcome(name string, err error) bool {
+	if runtime.GOOS != "cosmo" || !hostIsLinux() || err == nil {
+		return false
+	}
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) {
+		return false
+	}
+	switch name {
+	case "Credential (Uid=0)", "Credential (Uid=501)", "Chroot=/tmp":
+		return errors.Is(pathErr.Err, syscall.EPERM)
+	case "Noctty":
+		return errors.Is(pathErr.Err, syscall.ENOTTY)
+	default:
+		return false
 	}
 }
 
