@@ -3,16 +3,34 @@
 #include "libc/dce.h"
 #include "ape/ape.h"
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#if defined(__APPLE__)
 #include <libkern/OSCacheControl.h>
+#endif
+#include <pthread.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <spawn.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/random.h>
+#include <sys/resource.h>
+#include <sys/select.h>
 #include <sys/uio.h>
+#include <time.h>
+#include <unistd.h>
 
 #ifdef __cplusplus
 #define EXTERN_C extern "C"
 #else
 #define EXTERN_C
 #endif
+
+#define ASM_STR1(x) #x
+#define ASM_STR(x) ASM_STR1(x)
+#define ASM_CSYM(name) ASM_STR(__USER_LABEL_PREFIX__) #name
 
 static int BuildTargetsAarch64(void) {
 #if defined(__aarch64__)
@@ -106,11 +124,27 @@ void InitSyslibFromFields(struct Syslib *syslib, const struct SyslibInit *init) 
 
 static struct Syslib g_syslib;
 
+static int LoaderIsSetugid(void) {
+#if defined(__APPLE__)
+  return issetugid();
+#else
+  return 0;
+#endif
+}
+
 #if defined(__aarch64__)
 __asm__(
 ".text\n"
-".globl _Launch\n"
-"_Launch:\n"
+".globl _start\n"
+"_start:\n"
+"  mov x0,#0\n"
+"  mov x1,sp\n"
+"  mov x2,#0\n"
+"  and sp,x1,#-16\n"
+"  mov x29,#0\n"
+"  b " ASM_CSYM(ApeLoader) "\n"
+".globl " ASM_CSYM(Launch) "\n"
+ASM_CSYM(Launch) ":\n"
 "  mov x16,x1\n"
 "  mov sp,x4\n"
 "  mov x1,#0\n"
@@ -140,8 +174,8 @@ __asm__(
 "  mov x29,#0\n"
 "  mov x30,#0\n"
 "  br x16\n"
-".globl _SystemCall\n"
-"_SystemCall:\n"
+".globl " ASM_CSYM(SystemCall) "\n"
+ASM_CSYM(SystemCall) ":\n"
 "  mov x8,x7\n"
 "  mov x9,#0\n"
 "  adds x9,x9,#0\n"
@@ -155,24 +189,31 @@ __asm__(
 #elif defined(__x86_64__)
 __asm__(
 ".text\n"
-".globl ____chkstk_darwin\n"
-"____chkstk_darwin:\n"
+".globl _start\n"
+"_start:\n"
+"  xor %edi,%edi\n"
+"  mov %rsp,%rsi\n"
+"  xor %edx,%edx\n"
+"  andq $-16,%rsp\n"
+"  call " ASM_CSYM(ApeLoader) "\n"
+".globl " ASM_CSYM(___chkstk_darwin) "\n"
+ASM_CSYM(___chkstk_darwin) ":\n"
 "  ret\n"
-".globl _XnuEntrypoint\n"
-".globl _ElfEntrypoint\n"
-"_XnuEntrypoint:\n"
+".globl " ASM_CSYM(XnuEntrypoint) "\n"
+".globl " ASM_CSYM(ElfEntrypoint) "\n"
+ASM_CSYM(XnuEntrypoint) ":\n"
 "  mov $8,%dl\n"
 "  leaq -8(%rsi), %rsi\n"
 "  movq %rdi, (%rsi)\n"
-"_ElfEntrypoint:\n"
+ASM_CSYM(ElfEntrypoint) ":\n"
 "  cmp $8,%dl\n"
 "  je 1f\n"
 "  mov %rsp,%rsi\n"
 "1:\n"
 "  andq $-16,%rsp\n"
-"  call _ApeLoader\n"
-".globl _Launch\n"
-"_Launch:\n"
+"  call " ASM_CSYM(ApeLoader) "\n"
+".globl " ASM_CSYM(Launch) "\n"
+ASM_CSYM(Launch) ":\n"
 "  mov %r8,%rsp\n"
 "  mov %r9,%r15\n"
 "  xor %r8d,%r8d\n"
@@ -188,8 +229,8 @@ __asm__(
 "  xor %ebx,%ebx\n"
 "  xor %eax,%eax\n"
 "  ret\n"
-".globl _SystemCall\n"
-"_SystemCall:\n"
+".globl " ASM_CSYM(SystemCall) "\n"
+ASM_CSYM(SystemCall) ":\n"
 "  mov %rcx,%r10\n"
 "  mov 16(%rsp),%eax\n"
 "  clc\n"
@@ -1460,7 +1501,7 @@ static void BuildDarwinAuxvImage(struct LoaderWorkspace *loader,
   auxv[22] = AT_HWCAP2;
   auxv[23] = 0x181;
   auxv[24] = AT_SECURE;
-  auxv[25] = issetugid();
+  auxv[25] = LoaderIsSetugid();
   auxv[26] = AT_RANDOM;
   auxv[27] = (long)loader->rando;
   auxv[28] = AT_EXECFN;
@@ -1491,6 +1532,7 @@ static void ExtractDarwinEntryState(struct LoaderEntry *ctx, int argc, char **ar
 }
 
 static int gosmo_posix_spawn(const struct GosmoSpawnReq *req) {
+#if defined(__APPLE__)
   int rc;
   size_t i;
   posix_spawn_file_actions_t actions;
@@ -1540,9 +1582,14 @@ done_attr:
 done:
   posix_spawn_file_actions_destroy(&actions);
   return rc;
+#else
+  (void)req;
+  return ENOSYS;
+#endif
 }
 
 /* Darwin Syslib contract: publish libSystem-backed hooks and Darwin-only helpers. */
+#if defined(__APPLE__)
 static void *StripFnPtrImpl(void *fn) {
 #if defined(__arm64e__) && __has_include(<ptrauth.h>)
   return __builtin_ptrauth_strip(fn, ptrauth_key_function_pointer);
@@ -2118,14 +2165,6 @@ __attribute__((__noreturn__)) static void DarwinArm64Handoff(
   JumpToPayload(ctx->sp, img->exe, entry, &g_syslib);
 }
 
-static void *HostSyslibPointer(const struct LoaderEntry *ctx) {
-  if (ctx->os == XNU) {
-    InitDarwinSyslib(&g_syslib);
-    return &g_syslib;
-  }
-  return 0;
-}
-
 static const struct ElfPipelineOps kDarwinArm64ElfPipeline = {
     .expect_machine = EM_AARCH64,
     .init_mapping = InitDarwinMapping,
@@ -2167,6 +2206,136 @@ int main(int argc, char **argv, char **envp) {
       __builtin_alloca(sizeof(union ElfEhdrBuf) + 15));
   RunLoaderEntry(&ctx, M, ebuf, &ops, &cfg);
 }
+#endif
+
+#if !defined(__APPLE__)
+__attribute__((__noreturn__)) static void LoaderPexit(int os, const char *c,
+                                                      long failed,
+                                                      const char *s) {
+  char ibuf[21];
+  ibuf[0] = 0;
+  if (failed)
+    Itoa(ibuf, -failed);
+  Write(2, "ape error: ", 11, os);
+  Write(2, c, StrLen(c), os);
+  Write(2, ": ", 2, os);
+  Write(2, s, StrLen(s), os);
+  if (failed)
+    Write(2, " failed w/ errno ", 17, os), Write(2, ibuf, StrLen(ibuf), os);
+  Write(2, "\n", 1, os);
+  Exit(127, os);
+}
+#endif
+
+static void *HostSyslibPointer(const struct LoaderEntry *ctx) {
+#if defined(__APPLE__)
+  if (ctx->os == XNU) {
+    InitDarwinSyslib(&g_syslib);
+    return &g_syslib;
+  }
+#endif
+  (void)ctx;
+  return 0;
+}
+
+#if !defined(__APPLE__)
+
+static long sys_openat(int fd, const char *path, int flags, int mode) {
+  long rc;
+  rc = (long)openat(fd, path, flags, mode);
+  if (rc == -1)
+    return -errno;
+  return rc;
+}
+
+static long sys_mmap(void *addr, size_t size, int prot, int flags, int fd,
+                     off_t off) {
+  void *rc;
+  rc = mmap(addr, size, prot, flags, fd, off);
+  if (rc == MAP_FAILED)
+    return -errno;
+  return (long)rc;
+}
+
+static long DispatchMapOp(const struct MappingOps *ops, void *addr,
+                          unsigned long size, int prot, int flags, int fd,
+                          long off) {
+  return LoaderMap(addr, size, prot, flags, fd, off, ops->os);
+}
+
+static long DispatchProtectOp(const struct MappingOps *ops, void *addr,
+                              unsigned long size, int prot) {
+  return LoaderProtect(addr, size, prot, ops->os);
+}
+
+static long DispatchPreadOp(const struct MappingOps *ops, int fd, void *data,
+                            unsigned long size, long off) {
+  return LoaderPread(fd, data, size, off, ops->os);
+}
+
+static long DispatchCloseOp(const struct MappingOps *ops, int fd) {
+  return LoaderClose(fd, ops->os);
+}
+
+static void DispatchMappingFail(const struct MappingOps *ops, const char *exe,
+                                long rc, const char *reason) {
+  LoaderPexit(ops->os, exe, rc, reason);
+}
+
+static void DispatchLoaderFail(int os, char *exe, long rc,
+                               const char *reason) {
+  LoaderPexit(os, exe, rc, reason);
+}
+
+static int LoaderClose(int fd, int os) {
+  if (!os)
+    return close(fd);
+  if (IsLinux())
+    return CallSystem(fd, 0, 0, 0, 0, 0, 0, BuildTargetsAarch64() ? 57 : 3, os);
+  return CallSystem(fd, 0, 0, 0, 0, 0, 0, 6, os);
+}
+
+static long LoaderPread(int fd, void *data, unsigned long size, long off, int os) {
+  if (!os)
+    return pread(fd, data, size, off);
+  if (IsLinux())
+    return SystemCall(fd, (long)data, size, off, off, 0, 0,
+                      BuildTargetsAarch64() ? 0x043 : 0x011);
+  if (IsXnu())
+    return SystemCall(fd, (long)data, size, off, off, 0, 0, 0x2000099);
+  if (IsFreebsd())
+    return SystemCall(fd, (long)data, size, off, off, 0, 0, 0x1db);
+  if (IsOpenbsd())
+    return SystemCall(fd, (long)data, size, off, off, 0, 0, 0x0a9);
+  return SystemCall(fd, (long)data, size, off, off, 0, 0, 0x0ad);
+}
+
+static int LoaderProtect(void *addr, unsigned long size, int prot, int os) {
+  if (!os)
+    return mprotect(addr, size, prot);
+  if (IsLinux())
+    return CallSystem((long)addr, size, prot, 0, 0, 0, 0,
+                      BuildTargetsAarch64() ? 226 : 10, os);
+  return CallSystem((long)addr, size, prot, 0, 0, 0, 0, 74, os);
+}
+
+static long LoaderMap(void *addr, unsigned long size, int prot, int flags, int fd,
+                      long off, int os) {
+  if (!os)
+    return (long)mmap(addr, size, prot, flags, fd, off);
+  if (IsLinux())
+    return SystemCall((long)addr, size, prot, flags, fd, off, off,
+                      BuildTargetsAarch64() ? 222 : 9);
+  if (IsXnu())
+    return SystemCall((long)addr, size, prot, flags, fd, off, off, 0x2000000 | 197);
+  if (IsFreebsd())
+    return SystemCall((long)addr, size, prot, flags, fd, off, off, 477);
+  if (IsOpenbsd())
+    return SystemCall((long)addr, size, prot, flags, fd, off, off, 49);
+  return SystemCall((long)addr, size, prot, flags, fd, off, off, 197);
+}
+
+#endif
 
 static void PrepareHostAuxv(struct LoaderWorkspace *loader, union ElfEhdrBuf *ebuf,
                             struct LoaderEntry *ctx) {
@@ -2187,7 +2356,7 @@ static void InitHostMapping(struct LoaderEntry *ctx, struct MappingOps *ops) {
 static void InitHostElfLoadPolicy(struct LoaderEntry *ctx, struct ElfLoadPolicy *cfg) {
   *cfg = (struct ElfLoadPolicy){
       .default_pagesz = 4096,
-      .reloc_type = R_X86_64_RELATIVE,
+      .reloc_type = BuildTargetsAarch64() ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE,
       .rela_ent = sizeof(struct Elf64_Rela),
       .forbid_wx = 0,
       .force_dyn = ctx->os == XNU,
@@ -2381,8 +2550,16 @@ __attribute__((__noreturn__)) static void HostElfHandoff(
   }
 }
 
-static const struct ElfPipelineOps kHostElfPipeline = {
+static const struct ElfPipelineOps kHostElfPipelineAmd64 = {
     .expect_machine = EM_NEXGEN32E,
+    .init_mapping = InitHostMapping,
+    .init_load = InitHostElfLoadPolicy,
+    .prepare_auxv = PrepareHostAuxv,
+    .handoff = HostElfHandoff,
+};
+
+static const struct ElfPipelineOps kHostElfPipelineArm64 = {
+    .expect_machine = EM_AARCH64,
     .init_mapping = InitHostMapping,
     .init_load = InitHostElfLoadPolicy,
     .prepare_auxv = PrepareHostAuxv,
@@ -2427,7 +2604,7 @@ EXTERN_C __attribute__((__noreturn__)) void ApeLoader(long di, long *sp,
       .is_assimilated = IsAssimilatedApe,
       .prepare_loader = HostPrepareLoader,
       .fail = DispatchLoaderFail,
-      .elf = &kHostElfPipeline,
+      .elf = BuildTargetsAarch64() ? &kHostElfPipelineArm64 : &kHostElfPipelineAmd64,
       .usage = "host-generic",
   };
 

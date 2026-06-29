@@ -54,17 +54,41 @@ func darwinFstatat(dirfd int, path *byte, buf *byte, flags int) int32
 func convertDarwinStat(st *Stat_t, raw *darwinStatT) {
 	st.Dev = uint64(raw.Dev)
 	st.Ino = raw.Ino
-	st.Nlink = uint64(raw.Nlink)
+	statSetNlink(st, raw.Nlink)
 	st.Mode = uint32(raw.Mode)
 	st.Uid = raw.Uid
 	st.Gid = raw.Gid
 	st.Rdev = uint64(raw.Rdev)
 	st.Size = raw.Size
-	st.Blksize = int64(raw.Blksize)
+	statSetBlksize(st, raw.Blksize)
 	st.Blocks = raw.Blocks
 	st.Atim = raw.Atimespec
 	st.Mtim = raw.Mtimespec
 	st.Ctim = raw.Ctimespec
+}
+
+func statSetNlink(st *Stat_t, n uint16) {
+	ptr := unsafe.Pointer(uintptr(unsafe.Pointer(st)) + unsafe.Offsetof(st.Nlink))
+	switch unsafe.Sizeof(st.Nlink) {
+	case 4:
+		*(*uint32)(ptr) = uint32(n)
+	case 8:
+		*(*uint64)(ptr) = uint64(n)
+	default:
+		panic("unexpected Stat_t.Nlink size")
+	}
+}
+
+func statSetBlksize(st *Stat_t, n int32) {
+	ptr := unsafe.Pointer(uintptr(unsafe.Pointer(st)) + unsafe.Offsetof(st.Blksize))
+	switch unsafe.Sizeof(st.Blksize) {
+	case 4:
+		*(*int32)(ptr) = n
+	case 8:
+		*(*int64)(ptr) = int64(n)
+	default:
+		panic("unexpected Stat_t.Blksize size")
+	}
 }
 
 //go:nosplit
@@ -155,11 +179,10 @@ func fstatat(dirfd int, path *byte, stat *Stat_t, flags int) (err error) {
 	if CosmoDarwinHost() {
 		return darwinErrnoResult(darwinRawFstatat(dirfd, path, stat, flags))
 	}
-	var raw darwinStatT
-	if e := darwinFstatat(dirfd, path, (*byte)(unsafe.Pointer(&raw)), flags); e != 0 {
-		return Errno(darwinErrnoToCosmo(Errno(e)))
+	_, _, e1 := Syscall6(SYS_NEWFSTATAT, uintptr(dirfd), uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(stat)), uintptr(flags), 0, 0)
+	if e1 != 0 {
+		return e1
 	}
-	convertDarwinStat(stat, &raw)
 	return nil
 }
 
@@ -167,11 +190,10 @@ func fstat(fd int, stat *Stat_t) (err error) {
 	if CosmoDarwinHost() {
 		return darwinErrnoResult(darwinRawFstat(fd, stat))
 	}
-	var raw darwinStatT
-	if e := darwinFstat(fd, (*byte)(unsafe.Pointer(&raw))); e != 0 {
-		return Errno(darwinErrnoToCosmo(Errno(e)))
+	_, _, e1 := Syscall(SYS_FSTAT, uintptr(fd), uintptr(unsafe.Pointer(stat)), 0)
+	if e1 != 0 {
+		return e1
 	}
-	convertDarwinStat(stat, &raw)
 	return nil
 }
 
@@ -183,12 +205,7 @@ func Stat(path string, stat *Stat_t) (err error) {
 	if CosmoDarwinHost() {
 		return darwinErrnoResult(darwinRawFstatat(_AT_FDCWD, p, stat, 0))
 	}
-	var raw darwinStatT
-	if e := darwinStat(p, (*byte)(unsafe.Pointer(&raw))); e != 0 {
-		return Errno(darwinErrnoToCosmo(Errno(e)))
-	}
-	convertDarwinStat(stat, &raw)
-	return nil
+	return fstatat(_AT_FDCWD, p, stat, 0)
 }
 
 func Lstat(path string, stat *Stat_t) (err error) {
@@ -199,10 +216,5 @@ func Lstat(path string, stat *Stat_t) (err error) {
 	if CosmoDarwinHost() {
 		return darwinErrnoResult(darwinRawFstatat(_AT_FDCWD, p, stat, _AT_SYMLINK_NOFOLLOW))
 	}
-	var raw darwinStatT
-	if e := darwinLstat(p, (*byte)(unsafe.Pointer(&raw))); e != 0 {
-		return Errno(darwinErrnoToCosmo(Errno(e)))
-	}
-	convertDarwinStat(stat, &raw)
-	return nil
+	return fstatat(_AT_FDCWD, p, stat, _AT_SYMLINK_NOFOLLOW)
 }

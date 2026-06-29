@@ -13,60 +13,7 @@ import (
 
 const darwinPOSIXSpawnSetpgroup = 0x0002
 
-func darwinHostCString(p *byte) string {
-	if p == nil {
-		return ""
-	}
-	n := 0
-	for *(*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(p)) + uintptr(n))) != 0 {
-		n++
-	}
-	return string(unsafe.Slice(p, n))
-}
-
-func darwinHostResolvePath(path *byte, dir *byte) string {
-	name := darwinHostCString(path)
-	if name == "" {
-		return ""
-	}
-	if len(name) > 0 && name[0] == '/' {
-		return name
-	}
-	base := darwinHostCString(dir)
-	if base == "" {
-		return name
-	}
-	if base[len(base)-1] == '/' {
-		return base + name
-	}
-	return base + "/" + name
-}
-
-func darwinHostIsAPE(path *byte, dir *byte) bool {
-	name := darwinHostResolvePath(path, dir)
-	if name == "" {
-		return false
-	}
-	fd, err := Open(name, O_RDONLY, 0)
-	if err != nil {
-		return false
-	}
-	defer Close(fd)
-
-	var hdr [8]byte
-	n, err := Read(fd, hdr[:])
-	if err != nil || n < len(hdr) {
-		return false
-	}
-	switch string(hdr[:]) {
-	case "MZqFpD='", "jartsr='", "APEDBG='":
-		return true
-	default:
-		return false
-	}
-}
-
-func darwinHostExecAPE(path *byte, argv, envv []*byte) error {
+func cosmoHostExecAPE(path *byte, argv, envv []*byte) error {
 	shPath, err := BytePtrFromString("/bin/sh")
 	if err != nil {
 		return err
@@ -80,10 +27,10 @@ func darwinHostExecAPE(path *byte, argv, envv []*byte) error {
 
 func init() {
 	execOverride = func(path *byte, argv, envv []*byte) error {
-		if !cosmoDarwinPosixSpawnAvailable() || !darwinHostIsAPE(path, nil) {
+		if !cosmoHostIsAPE(path, nil) {
 			return ENOEXEC
 		}
-		return darwinHostExecAPE(path, argv, envv)
+		return cosmoHostExecAPE(path, argv, envv)
 	}
 }
 
@@ -186,7 +133,7 @@ func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAt
 	}()
 	spawnPath := argv0
 	spawnArgv := argv
-	if darwinHostIsAPE(argv0, dir) {
+	if cosmoHostIsAPE(argv0, dir) {
 		// APE binaries on Darwin arm64 have an embedded loader in their
 		// shell script header. Use /bin/sh to run the shell script, which
 		// extracts and executes the embedded loader.

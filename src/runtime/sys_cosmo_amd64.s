@@ -743,7 +743,9 @@ TEXT runtime·clone(SB),NOSPLIT|NOFRAME,$0
 	CMPQ	R9, $0    // g
 	JEQ	nog1
 	LEAQ	m_tls(R13), R8
-	ADDQ	$8, R8	// ELF wants to use -8(FS)
+	// GOOS=cosmo's amd64 TLS references resolve against FS:0, so the new
+	// thread's TLS base must point at m_tls itself rather than the Linux
+	// -8(FS) convention used by native GOOS=linux binaries.
 	ORQ 	$0x00080000, DI //add flag CLONE_SETTLS(0x00080000) to call clone
 nog1:
 	MOVL	$SYS_clone, AX
@@ -861,7 +863,6 @@ TEXT runtime·settls(SB),NOSPLIT,$32
 	TESTL	$32, AX		// _HOSTFREEBSD = 32
 	JNZ	settls_ok
 	// Linux: use arch_prctl to set FS base
-	ADDQ	$8, DI	// ELF wants to use -8(FS)
 	MOVQ	DI, SI
 	MOVQ	$0x1002, DI	// ARCH_SET_FS
 	MOVQ	$SYS_arch_prctl, AX

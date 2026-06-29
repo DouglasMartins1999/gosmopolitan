@@ -16,6 +16,7 @@ TEXT runtime·load_g(SB),NOSPLIT,$0
 	MOVL	runtime·libc___hostos(SB), R11
 	CMPL	R11, $_HOSTXNU
 	JEQ	load_g_darwin
+	JMP	load_g_tls
 
 load_g_non_darwin:
 #endif
@@ -28,6 +29,7 @@ load_g_non_darwin:
 #endif
 #endif
 #endif
+load_g_tls:
 	MOVQ	TLS, BX
 	MOVQ	0(BX)(TLS*1), R14
 
@@ -45,6 +47,7 @@ TEXT runtime·save_g(SB),NOSPLIT,$0
 	MOVL	runtime·libc___hostos(SB), R11
 	CMPL	R11, $_HOSTXNU
 	JEQ	save_g_darwin
+	JMP	save_g_tls
 
 save_g_non_darwin:
 #endif
@@ -57,6 +60,7 @@ save_g_non_darwin:
 #endif
 #endif
 #endif
+save_g_tls:
 	MOVQ	TLS, BX
 	MOVQ	R14, 0(BX)(TLS*1)
 

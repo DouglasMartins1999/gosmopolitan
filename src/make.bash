@@ -286,6 +286,102 @@ build_ape_loader_x86_64() {
 	return 1
 }
 
+ape_linux_cc_for_arch() {
+	local arch="$1" var_name=""
+	case "$arch" in
+	amd64)
+		var_name="CC_FOR_linux_amd64"
+		;;
+	arm64)
+		var_name="CC_FOR_linux_arm64"
+		;;
+	*)
+		return 1
+		;;
+	esac
+	if [[ -n "${!var_name}" ]]; then
+		printf '%s\n' "${!var_name}"
+		return 0
+	fi
+	if [[ -n "$CC_FOR_TARGET" ]]; then
+		printf '%s\n' "$CC_FOR_TARGET"
+		return 0
+	fi
+	if [[ -n "$CC" ]]; then
+		printf '%s\n' "$CC"
+		return 0
+	fi
+	printf '%s\n' "cc"
+}
+
+validate_unix_ape_loader() {
+	local out="$1" arch="$2" hex machine=""
+	[[ -f "$out" ]] || return 1
+	hex="$(LC_ALL=C od -An -tx1 -N20 "$out" | tr -d ' \n')"
+	[[ "${hex:0:8}" == "7f454c46" ]] || return 1
+	[[ "${hex:8:2}" == "02" ]] || return 1
+	case "$arch" in
+	amd64)
+		machine="3e00"
+		;;
+	arm64)
+		machine="b700"
+		;;
+	*)
+		return 1
+		;;
+	esac
+	[[ "${hex:36:4}" == "$machine" ]]
+}
+
+build_unix_ape_loader() {
+	local out="$1" arch="$2" cc
+	[[ -f "$GOROOT/ape/loader_syslib.c" ]] || return 1
+	cc="$(ape_linux_cc_for_arch "$arch")" || return 1
+	command -v "${cc%% *}" >/dev/null 2>&1 || return 1
+	case "$arch" in
+	amd64|arm64)
+		;;
+	*)
+		return 1
+		;;
+	esac
+	# shellcheck disable=SC2086
+	$cc -O2 -nostartfiles -Wl,-e,_start -I"$GOROOT" -I"$GOROOT/ape" \
+		-o "$out" "$GOROOT/ape/loader_syslib.c" 2>/dev/null || return 1
+	validate_unix_ape_loader "$out" "$arch"
+}
+
+install_unix_ape_loader() {
+	local name="$1" arch="$2"
+	local tool_dir="$GOROOT/pkg/tool/linux_${arch}"
+	local fallback="$GOROOT/ape/${name}.gz"
+	local out="$tool_dir/$name"
+	local tmp_gz="$tool_dir/${name}.gz.tmp"
+	local installed_from=""
+
+	mkdir -p "$tool_dir"
+	rm -f "$out" "$tmp_gz"
+
+	echo "Building APE loader (${name}.gz) for linux/${arch}..."
+	if build_unix_ape_loader "$out" "$arch"; then
+		gzip -n -c "$out" > "$tmp_gz"
+		mv "$tmp_gz" "$tool_dir/${name}.gz"
+		installed_from="built"
+	else
+		if [[ ! -f "$fallback" ]]; then
+			echo "ERROR: failed to build Unix APE loader for linux/${arch}, and fallback is missing: $fallback" >&2
+			exit 1
+		fi
+		cp "$fallback" "$tmp_gz"
+		mv "$tmp_gz" "$tool_dir/${name}.gz"
+		installed_from="fallback"
+	fi
+
+	rm -f "$out" "$tmp_gz"
+	echo "APE loader (${name}.gz, ${installed_from}): $tool_dir/${name}.gz"
+}
+
 install_ape_loader() {
 	local name="$1" arch="$2" build_func="$3"
 	local ape_tool_dir="$GOROOT/pkg/tool/darwin_${arch}"
@@ -316,8 +412,10 @@ install_ape_loader() {
 	echo "APE loader (${name}.gz, ${installed_from}): $ape_tool_dir/${name}.gz"
 }
 
-install_ape_loader "ape-arm64" "arm64" build_ape_loader_m1
-install_ape_loader "ape-amd64" "amd64" build_ape_loader_x86_64
+install_ape_loader "ape-darwin-arm64" "arm64" build_ape_loader_m1
+install_ape_loader "ape-darwin-amd64" "amd64" build_ape_loader_x86_64
+install_unix_ape_loader "ape-unix-amd64" "amd64"
+install_unix_ape_loader "ape-unix-arm64" "arm64"
 
 # APE loader installation (above) is the last step of make.bash.
 # If additional host-specific post-bootstrap steps are needed, add them before

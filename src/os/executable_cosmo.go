@@ -15,15 +15,21 @@ func executable() (string, error) {
 	if runtime.GOOS != "cosmo" {
 		return "", ErrNotExist
 	}
-	path, err := Readlink("/proc/self/exe")
-	if err == nil {
-		return stringslite.TrimSuffix(path, " (deleted)"), nil
-	}
-
 	if len(Args) == 0 || Args[0] == "" {
+		path, err := Readlink("/proc/self/exe")
+		if err == nil {
+			return stringslite.TrimSuffix(path, " (deleted)"), nil
+		}
 		return "", ErrNotExist
 	}
 	if Args[0][0] == '/' {
+		if executableIsExecutable(Args[0]) == nil {
+			return Args[0], nil
+		}
+		path, err := Readlink("/proc/self/exe")
+		if err == nil {
+			return stringslite.TrimSuffix(path, " (deleted)"), nil
+		}
 		return Args[0], nil
 	}
 	for i := 1; i < len(Args[0]); i++ {
@@ -32,7 +38,11 @@ func executable() (string, error) {
 			if cwdErr != nil {
 				return "", cwdErr
 			}
-			return cwd + string(PathSeparator) + Args[0], nil
+			exePath := cwd + string(PathSeparator) + Args[0]
+			if executableIsExecutable(exePath) == nil {
+				return exePath, nil
+			}
+			break
 		}
 	}
 	for _, dir := range executablePathList(Getenv("PATH")) {
@@ -53,6 +63,10 @@ func executable() (string, error) {
 		case ErrPermission:
 			return "", ErrPermission
 		}
+	}
+	path, err := Readlink("/proc/self/exe")
+	if err == nil {
+		return stringslite.TrimSuffix(path, " (deleted)"), nil
 	}
 	return "", ErrNotExist
 }

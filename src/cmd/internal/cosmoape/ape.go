@@ -127,13 +127,48 @@ type DarwinLoaders struct {
 	AMD64 []byte
 }
 
+// UnixLoaders are gzip-compressed host-generic APE interpreters embedded in the
+// shell prologue for Unix-like hosts that execute APE via /bin/sh.
+type UnixLoaders struct {
+	ARM64 []byte
+	AMD64 []byte
+}
+
 // DefaultDarwinLoaders returns the gzip-compressed Darwin loader blobs installed
 // with this GOROOT, falling back to the committed loader blobs when needed.
 func DefaultDarwinLoaders() DarwinLoaders {
 	return DarwinLoaders{
-		ARM64: ReadDefaultLoader("darwin_arm64", "ape-arm64.gz"),
-		AMD64: ReadDefaultLoader("darwin_amd64", "ape-amd64.gz"),
+		ARM64: ReadDefaultLoader("darwin_arm64", "ape-darwin-arm64.gz"),
+		AMD64: ReadDefaultLoader("darwin_amd64", "ape-darwin-amd64.gz"),
 	}
+}
+
+// DefaultUnixLoaders returns the gzip-compressed host-generic Unix loader blobs.
+func DefaultUnixLoaders() UnixLoaders {
+	return UnixLoaders{
+		ARM64: ReadDefaultUnixLoader("linux_arm64", "ape-unix-arm64.gz"),
+		AMD64: ReadDefaultUnixLoader("linux_amd64", "ape-unix-amd64.gz"),
+	}
+}
+
+// ReadDefaultUnixLoader reads an installed or committed host-generic Unix loader blob.
+func ReadDefaultUnixLoader(toolDir, name string) []byte {
+	goroot := runtime.GOROOT()
+	if goroot == "" {
+		return nil
+	}
+	candidates := []string{
+		filepath.Join(goroot, "pkg", "tool", toolDir, name),
+		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", toolDir, name),
+		filepath.Join(goroot, "ape", name),
+		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", toolDir, name),
+	}
+	for _, candidate := range candidates {
+		if data, err := os.ReadFile(candidate); err == nil {
+			return data
+		}
+	}
+	return nil
 }
 
 // ReadDefaultLoader reads an installed APE loader blob by tool directory/name.
@@ -166,6 +201,7 @@ type SingleInput struct {
 	ELF     []byte
 	Arch    sys.ArchFamily
 	Loaders DarwinLoaders
+	Unix    UnixLoaders
 }
 
 // BuildSingle wraps one linker-produced ELF as an APE file.
@@ -176,6 +212,7 @@ func BuildSingle(in SingleInput) ([]byte, error) {
 			Arch: in.Arch,
 		}},
 		Loaders: in.Loaders,
+		Unix:    in.Unix,
 	})
 }
 
@@ -189,6 +226,7 @@ type Input struct {
 type BuildConfig struct {
 	Inputs      []Input
 	Loaders     DarwinLoaders
+	Unix        UnixLoaders
 	Assets      []ZipAsset
 	Support     SupportVector
 	Strategy    Strategy
@@ -231,7 +269,7 @@ func Build(cfg BuildConfig) ([]byte, error) {
 		return nil, fmt.Errorf("unknown APE strategy %d", int(strategy))
 	}
 
-	header, err := makeAPEHeader(payloads, cfg.Loaders, effectiveSupport, cfg.DebugMagic, cfg.CustomShell, peImages.eLfanew)
+	header, err := makeAPEHeader(payloads, cfg.Loaders, cfg.Unix, effectiveSupport, cfg.DebugMagic, cfg.CustomShell, peImages.eLfanew)
 	if err != nil {
 		return nil, err
 	}
@@ -318,9 +356,6 @@ func planLayout(inputs []Input, headerSize uint64, assets []ZipAsset) (layoutPla
 		if err := collectZipAssetsFromELF(&layout.Assets, elfData); err != nil {
 			return layoutPlan{}, err
 		}
-		if input.Arch == sys.AMD64 {
-			elfData = EmitDynRela(elfData)
-		}
 		p, err := analyzePayload(elfData, input.Arch)
 		if err != nil {
 			return layoutPlan{}, err
@@ -390,7 +425,14 @@ func analyzePayload(elfData []byte, arch sys.ArchFamily) (payload, error) {
 		return payload{}, fmt.Errorf("%s PT_LOAD file range overflows input", archName(arch))
 	}
 	if err := validateProgramHeaderImageRange(elfData, p.MinLoad, p.MaxLoad); err != nil {
-		return payload{}, err
+		// Linux execve validates the on-disk ELF layout, not just PT_LOAD ranges.
+		// If the linker leaves PHDR/INTERP outside PT_LOAD coverage, preserve the
+		// full file image in the extracted payload so the kernel sees a coherent ELF.
+		p.MinLoad = 0
+		p.MaxLoad = uint64(len(elfData))
+		if err := validateProgramHeaderImageRange(elfData, p.MinLoad, p.MaxLoad); err != nil {
+			return payload{}, err
+		}
 	}
 	p.Image = append([]byte(nil), elfData[p.MinLoad:p.MaxLoad]...)
 	offsetRelocs, err := elfOffsetRelocs(elfData, p.MinLoad, p.MaxLoad)
@@ -410,10 +452,10 @@ func analyzePayload(elfData []byte, arch sys.ArchFamily) (payload, error) {
 
 func validateProgramHeaderImageRange(elfData []byte, minLoad, maxLoad uint64) error {
 	elfPhoff := binary.LittleEndian.Uint64(elfData[32:40])
-	elfPhnum := uint64(binary.LittleEndian.Uint16(elfData[56:58]))
+	elfPhnum := binary.LittleEndian.Uint16(elfData[56:58])
 	phentsize := uint64(binary.LittleEndian.Uint16(elfData[54:56]))
-	phsize := elfPhnum * phentsize
-	if phentsize != 0 && phsize/phentsize != elfPhnum {
+	phsize := uint64(elfPhnum) * phentsize
+	if phentsize != 0 && phsize/phentsize != uint64(elfPhnum) {
 		return fmt.Errorf("ELF program header table size overflows")
 	}
 	if elfPhoff > elfPhoff+phsize {
@@ -421,6 +463,38 @@ func validateProgramHeaderImageRange(elfData []byte, minLoad, maxLoad uint64) er
 	}
 	if elfPhoff < minLoad || elfPhoff+phsize > maxLoad {
 		return fmt.Errorf("ELF program header table is outside PT_LOAD file image")
+	}
+	elfShoff := binary.LittleEndian.Uint64(elfData[40:48])
+	elfShentsize := uint64(binary.LittleEndian.Uint16(elfData[58:60]))
+	elfShnum := binary.LittleEndian.Uint16(elfData[60:62])
+	if elfShoff != 0 && elfShentsize != 0 && elfShnum != 0 {
+		shsize := uint64(elfShnum) * elfShentsize
+		if shsize/elfShentsize != uint64(elfShnum) {
+			return fmt.Errorf("ELF section header table size overflows")
+		}
+		if elfShoff > elfShoff+shsize {
+			return fmt.Errorf("ELF section header table overflows input")
+		}
+		if elfShoff < minLoad || elfShoff+shsize > maxLoad {
+			return fmt.Errorf("ELF section header table is outside PT_LOAD file image")
+		}
+	}
+	for i := 0; i < int(elfPhnum); i++ {
+		phoff := int(elfPhoff) + i*int(phentsize)
+		if phoff+56 > len(elfData) {
+			return fmt.Errorf("ELF program header table overflows input")
+		}
+		pOffset := binary.LittleEndian.Uint64(elfData[phoff+8 : phoff+16])
+		pFilesz := binary.LittleEndian.Uint64(elfData[phoff+32 : phoff+40])
+		if pFilesz == 0 {
+			continue
+		}
+		if pOffset > pOffset+pFilesz {
+			return fmt.Errorf("ELF program header file range overflows")
+		}
+		if pOffset < minLoad || pOffset+pFilesz > maxLoad {
+			return fmt.Errorf("ELF program header file range is outside PT_LOAD file image")
+		}
 	}
 	return nil
 }
@@ -695,6 +769,9 @@ func preparePortableExecutables(payloads []payload, support SupportVector, stric
 			return peImageSet{}, support, err
 		}
 		payloads[i].Image = append(payloads[i].Image[:0], payloads[i].ELF[payloads[i].MinLoad:payloads[i].MaxLoad]...)
+		if payloads[i].MinLoad == 0 && payloads[i].MaxLoad == uint64(len(payloads[i].ELF)) {
+			payloads[i].Image = append(payloads[i].Image[:0], payloads[i].ELF...)
+		}
 		effectiveSupport |= SupportWindows
 		if peImages.eLfanew == 0 {
 			peImages.eLfanew = uint32(payloads[i].Offset-payloads[i].MinLoad) + uint32(pe.offset)
@@ -1497,13 +1574,11 @@ func normalizeExtractedELFOffsets(elfData []byte, skew uint64) {
 		if off+56 > len(elfData) {
 			return
 		}
-		pType := binary.LittleEndian.Uint32(elfData[off : off+4])
-		if pType != 1 && pType != 2 { // PT_LOAD or PT_DYNAMIC
-			continue
-		}
 		pOffset := binary.LittleEndian.Uint64(elfData[off+8 : off+16])
-		if pOffset >= skew {
+		pFilesz := binary.LittleEndian.Uint64(elfData[off+32 : off+40])
+		if pFilesz != 0 && pOffset >= skew {
 			binary.LittleEndian.PutUint64(elfData[off+8:off+16], pOffset-skew)
+			pOffset -= skew
 		}
 	}
 }
@@ -1903,7 +1978,7 @@ func elfHasRelativeRelaDynamic(elfData []byte, ePhoff uint64, ePhnum uint16, ePh
 	return false
 }
 
-func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVector, debugMagic bool, customShell string, peHeaderOffset uint32) ([]byte, error) {
+func makeAPEHeader(payloads []payload, loaders DarwinLoaders, unix UnixLoaders, support SupportVector, debugMagic bool, customShell string, peHeaderOffset uint32) ([]byte, error) {
 	if err := validatePayloads(payloads); err != nil {
 		return nil, err
 	}
@@ -1914,7 +1989,7 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	}
 
 	scriptOffset := writeAPEPrefix(header, support, heredoc, debugMagic, peHeaderOffset)
-	scriptBytes := makeAPEShellScript(payloads, loaders, support, heredoc, customShell)
+	scriptBytes := makeAPEShellScript(payloads, loaders, unix, support, heredoc, customShell)
 	if len(scriptBytes) > HeaderSize-scriptOffset {
 		return nil, fmt.Errorf("APE shell script too large: %d bytes", len(scriptBytes))
 	}
@@ -1932,6 +2007,8 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, support SupportVec
 	loaderBlobs := []loaderBlob{
 		{placeholder: "LOADER_AMD64_OFFSET", data: loaders.AMD64},
 		{placeholder: "LOADER_ARM64_OFFSET", data: loaders.ARM64},
+		{placeholder: "LOADER_UNIX_AMD64_OFFSET", data: unix.AMD64},
+		{placeholder: "LOADER_UNIX_ARM64_OFFSET", data: unix.ARM64},
 	}
 	nextLoaderOffset := scriptEnd
 	for i := range loaderBlobs {
@@ -2012,20 +2089,20 @@ func inReservedRange(off int, reserved []reservedRange) bool {
 	return false
 }
 
-func makeAPEShellScript(payloads []payload, loaders DarwinLoaders, support SupportVector, heredoc, customShell string) []byte {
+func makeAPEShellScript(payloads []payload, loaders DarwinLoaders, unix UnixLoaders, support SupportVector, heredoc, customShell string) []byte {
 	var script shellBuilder
 	writeShellMarker(&script, heredoc)
 	writeCustomShell(&script, customShell)
-	writePrintfELFHeaderVariables(&script, payloads)
+	writePrintfELFHeaderVariables(&script, payloads, unix)
 	writeShellPreamble(&script, loaders)
 	if support&SupportUnix != 0 {
-		writeUnixPayloadDispatch(&script, payloads, "Linux*")
+		writeUnixPayloadDispatch(&script, payloads, unix, "Linux*")
 	}
 	if support&SupportXNU != 0 {
 		writeDarwinDispatch(&script, payloads, loaders)
 	}
 	if support&SupportUnix != 0 {
-		writeUnixPayloadDispatch(&script, payloads, "FreeBSD*|OpenBSD*|NetBSD*")
+		writeUnixPayloadDispatch(&script, payloads, unix, "FreeBSD*|OpenBSD*|NetBSD*")
 	}
 	writeShellFailure(&script)
 	return script.Bytes()
@@ -2050,7 +2127,7 @@ func writeCustomShell(script *shellBuilder, customShell string) {
 	}
 }
 
-func writePrintfELFHeaderVariables(script *shellBuilder, payloads []payload) {
+func writePrintfELFHeaderVariables(script *shellBuilder, payloads []payload, unix UnixLoaders) {
 	for _, p := range payloads {
 		fmt.Fprintf(script, "e_%s='", archName(p.Arch))
 		writePrintfELFHeaderOctal(script, p)
@@ -2058,7 +2135,18 @@ func writePrintfELFHeaderVariables(script *shellBuilder, payloads []payload) {
 		script.WriteString("printf '")
 		writePrintfELFHeaderOctal(script, p)
 		script.WriteString("' >/dev/null 2>&1\n")
+		if loader := unixLoaderForArch(unix, p.Arch); len(loader) != 0 {
+			fmt.Fprintf(script, "l_%s='%s'\n", archName(p.Arch), shellSingleQuote(loaderCacheName(archName(p.Arch), loader)))
+			fmt.Fprintf(script, "n_%s='%d'\n", archName(p.Arch), len(loader))
+		}
 	}
+}
+
+func unixLoaderForArch(loaders UnixLoaders, arch sys.ArchFamily) []byte {
+	if arch == sys.ARM64 {
+		return loaders.ARM64
+	}
+	return loaders.AMD64
 }
 
 func writeShellPreamble(script *shellBuilder, loaders DarwinLoaders) {
@@ -2075,14 +2163,12 @@ func writeShellPreamble(script *shellBuilder, loaders DarwinLoaders) {
 	}
 }
 
-func writeUnixPayloadDispatch(script *shellBuilder, payloads []payload, pattern string) {
+func writeUnixPayloadDispatch(script *shellBuilder, payloads []payload, unix UnixLoaders, pattern string) {
 	fmt.Fprintf(script, "case \"$k\" in\n%s)\n", pattern)
-	script.line("  t=\"${TMPDIR:-/tmp}/.ape.$$.$(id -u 2>/dev/null || echo 0)\"")
-	script.line("  trap 'rm -f \"$t\"' EXIT")
 	for _, p := range payloads {
 		writeMachineIf(script, p.Arch, "  ")
 		writeUnixAssimilate(script, p)
-		writeUnixExtract(script, p)
+		writeUnixExecViaLoader(script, p, unixLoaderForArch(unix, p.Arch))
 		script.line("  fi")
 	}
 	writeShellUnsupported(script, "  ", "this ape program lacks $m support for $k")
@@ -2099,10 +2185,18 @@ func writeUnixAssimilate(script *shellBuilder, p payload) {
 	script.line("    fi")
 }
 
-func writeUnixExtract(script *shellBuilder, p payload) {
-	fmt.Fprintf(script, "    dd if=\"$o\" of=\"$t\" bs=1 skip=%d count=%d 2>/dev/null || exit\n", p.Offset, p.Size)
-	script.line("    chmod +x \"$t\" || exit")
-	script.line("    exec \"$t\" \"$@\"")
+func writeUnixExecViaLoader(script *shellBuilder, p payload, loader []byte) {
+	if len(loader) == 0 {
+		writeShellUnsupported(script, "    ", "this ape program lacks a cached Unix loader for $m")
+		return
+	}
+	fmt.Fprintf(script, "    t=\"${TMPDIR:-/tmp}/$l_%s\"\n", archName(p.Arch))
+	script.line("    [ -x \"$t\" ] && exec \"$t\" \"$o\" \"$@\"")
+	script.line("    mkdir -p \"${t%/*}\" || exit")
+	fmt.Fprintf(script, "    dd if=\"$o\" bs=1 skip=LOADER_UNIX_%s_OFFSET count=$n_%s 2>/dev/null | gzip -dc >\"$t.$$\" || exit\n", strings.ToUpper(archName(p.Arch)), archName(p.Arch))
+	script.line("    chmod 755 \"$t.$$\" || exit")
+	script.line("    mv -f \"$t.$$\" \"$t\" || exit")
+	script.line("    exec \"$t\" \"$o\" \"$@\"")
 }
 
 func writeDarwinDispatch(script *shellBuilder, payloads []payload, loaders DarwinLoaders) {
@@ -2177,6 +2271,10 @@ func writePrintfELFHeaderOctal(script io.Writer, p payload) {
 	for _, b := range embeddedElf {
 		fmt.Fprintf(script, "\\%03o", b)
 	}
+}
+
+func shellSingleQuote(s string) string {
+	return strings.ReplaceAll(s, `'`, `'"'"'`)
 }
 
 func writeMachineIf(script *shellBuilder, arch sys.ArchFamily, indent string) {

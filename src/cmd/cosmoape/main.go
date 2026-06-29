@@ -104,9 +104,10 @@ func runBuild(args []string) {
 		}
 	}
 	loaders := cosmoape.DarwinLoaders{
-		AMD64: readLoader(loaderAMD64, "darwin_amd64", "ape-amd64.gz"),
-		ARM64: readLoader(loaderARM64, "darwin_arm64", "ape-arm64.gz"),
+		AMD64: readLoader(loaderAMD64, "darwin_amd64", "ape-darwin-amd64.gz"),
+		ARM64: readLoader(loaderARM64, "darwin_arm64", "ape-darwin-arm64.gz"),
 	}
+	unixLoaders := cosmoape.DefaultUnixLoaders()
 	support := cosmoape.DefaultSupport
 	if unixOnly {
 		support = cosmoape.SupportUnix | cosmoape.SupportXNU
@@ -118,6 +119,7 @@ func runBuild(args []string) {
 	ape, err := cosmoape.Build(cosmoape.BuildConfig{
 		Inputs:      inputs,
 		Loaders:     loaders,
+		Unix:        unixLoaders,
 		Assets:      assets,
 		Support:     support,
 		Strategy:    strategy,

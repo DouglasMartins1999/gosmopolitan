@@ -12,6 +12,8 @@
 // Linux-style syscall numbers and calling conventions.
 package cosmo
 
+import "internal/goarch"
+
 // Epoll constants
 const (
 	EPOLLIN       = 0x1
@@ -46,8 +48,25 @@ const (
 
 const AT_FDCWD = -0x64
 
-// EpollEvent is the epoll_event structure
 type EpollEvent struct {
 	Events uint32
-	Data   [8]byte // unaligned uintptr
+	Data   [8]byte
 }
+
+type epollEventLayout struct {
+	ArgSize    uintptr
+	DataOffset uintptr
+}
+
+var epollEventLayoutByArch = [...]epollEventLayout{
+	goarch.AMD64: {
+		ArgSize:    12,
+		DataOffset: 4,
+	},
+	goarch.ARM64: {
+		ArgSize:    16,
+		DataOffset: 8,
+	},
+}
+
+var selectedEpollEventLayout = epollEventLayoutByArch[goarch.ArchFamily]

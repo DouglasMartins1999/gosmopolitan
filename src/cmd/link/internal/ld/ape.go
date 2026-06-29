@@ -12,17 +12,17 @@ import (
 	"runtime"
 )
 
-// findAPEARM64Loader looks for the macOS ARM64 APE loader (ape-arm64.gz).
+// findAPEARM64Loader looks for the macOS ARM64 APE loader (ape-darwin-arm64.gz).
 func findAPEARM64Loader() []byte {
 	goroot := runtime.GOROOT()
 	if goroot == "" {
 		return nil
 	}
 	candidates := []string{
-		filepath.Join(goroot, "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-arm64.gz"),
-		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-arm64.gz"),
-		filepath.Join(goroot, "ape", "ape-arm64.gz"),
-		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-arm64.gz"),
+		filepath.Join(goroot, "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-darwin-arm64.gz"),
+		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-darwin-arm64.gz"),
+		filepath.Join(goroot, "ape", "ape-darwin-arm64.gz"),
+		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "ape-darwin-arm64.gz"),
 	}
 	for _, loaderPath := range candidates {
 		data, err := os.ReadFile(loaderPath)
@@ -33,17 +33,17 @@ func findAPEARM64Loader() []byte {
 	return nil
 }
 
-// findAPEAMD64Loader looks for the macOS amd64 APE loader (ape-amd64.gz).
+// findAPEAMD64Loader looks for the macOS amd64 APE loader (ape-darwin-amd64.gz).
 func findAPEAMD64Loader() []byte {
 	goroot := runtime.GOROOT()
 	if goroot == "" {
 		return nil
 	}
 	candidates := []string{
-		filepath.Join(goroot, "pkg", "tool", "darwin_amd64", "ape-amd64.gz"),
-		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", "darwin_amd64", "ape-amd64.gz"),
-		filepath.Join(goroot, "ape", "ape-amd64.gz"),
-		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", "darwin_amd64", "ape-amd64.gz"),
+		filepath.Join(goroot, "pkg", "tool", "darwin_amd64", "ape-darwin-amd64.gz"),
+		filepath.Join(goroot, "src", "gosmopolitan", "pkg", "tool", "darwin_amd64", "ape-darwin-amd64.gz"),
+		filepath.Join(goroot, "ape", "ape-darwin-amd64.gz"),
+		filepath.Join(goroot, "ape", "gosmopolitan", "pkg", "tool", "darwin_amd64", "ape-darwin-amd64.gz"),
 	}
 	for _, loaderPath := range candidates {
 		data, err := os.ReadFile(loaderPath)
@@ -52,6 +52,14 @@ func findAPEAMD64Loader() []byte {
 		}
 	}
 	return nil
+}
+
+func findAPEUnixAMD64Loader() []byte {
+	return cosmoape.ReadDefaultUnixLoader("linux_amd64", "ape-unix-amd64.gz")
+}
+
+func findAPEUnixARM64Loader() []byte {
+	return cosmoape.ReadDefaultUnixLoader("linux_arm64", "ape-unix-arm64.gz")
 }
 
 func (ctxt *Link) convertToAPE() {
@@ -75,6 +83,10 @@ func (ctxt *Link) convertToAPE() {
 		Loaders: cosmoape.DarwinLoaders{
 			ARM64: findAPEARM64Loader(),
 			AMD64: findAPEAMD64Loader(),
+		},
+		Unix: cosmoape.UnixLoaders{
+			ARM64: findAPEUnixARM64Loader(),
+			AMD64: findAPEUnixAMD64Loader(),
 		},
 	})
 	if err != nil {

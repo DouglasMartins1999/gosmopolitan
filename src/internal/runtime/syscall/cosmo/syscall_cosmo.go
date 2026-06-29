@@ -59,7 +59,7 @@ func DarwinSyscallTableAddr() uintptr
 func RawSyscallDarwin(num, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr)
 
 func EpollCreate1(flags int32) (fd int32, errno uintptr) {
-	r1, _, e := Syscall6(SYS_EPOLL_CREATE1, uintptr(flags), 0, 0, 0, 0, 0)
+	r1, _, e := Syscall6(sysEpollCreate1, uintptr(flags), 0, 0, 0, 0, 0)
 	return int32(r1), e
 }
 
@@ -67,22 +67,45 @@ var _zero uintptr
 
 func EpollWait(epfd int32, events []EpollEvent, maxev, waitms int32) (n int32, errno uintptr) {
 	var ev unsafe.Pointer
+	var raw [16 * 128]byte
+	var rawLen uintptr
 	if len(events) > 0 {
-		ev = unsafe.Pointer(&events[0])
+		ev = unsafe.Pointer(&raw[0])
+		rawLen = selectedEpollEventLayout.ArgSize * uintptr(maxev)
 	} else {
 		ev = unsafe.Pointer(&_zero)
 	}
-	r1, _, e := Syscall6(SYS_EPOLL_PWAIT, uintptr(epfd), uintptr(ev), uintptr(maxev), uintptr(waitms), 0, 0)
+	r1, _, e := Syscall6(sysEpollPwait, uintptr(epfd), uintptr(ev), uintptr(maxev), uintptr(waitms), 0, 0)
+	if e == 0 && len(events) > 0 {
+		stride := selectedEpollEventLayout.ArgSize
+		dataOff := selectedEpollEventLayout.DataOffset
+		if rawLen > uintptr(len(raw)) {
+			rawLen = uintptr(len(raw))
+		}
+		_ = rawLen
+		for i := 0; i < int(r1) && i < len(events); i++ {
+			base := uintptr(i) * stride
+			events[i].Events = *(*uint32)(unsafe.Pointer(&raw[base]))
+			copy(events[i].Data[:], raw[base+dataOff:base+dataOff+8])
+		}
+	}
 	return int32(r1), e
 }
 
 func EpollCtl(epfd, op, fd int32, event *EpollEvent) (errno uintptr) {
-	_, _, e := Syscall6(SYS_EPOLL_CTL, uintptr(epfd), uintptr(op), uintptr(fd), uintptr(unsafe.Pointer(event)), 0, 0)
+	var ptr uintptr
+	var raw [16]byte
+	if event != nil {
+		*(*uint32)(unsafe.Pointer(&raw[0])) = event.Events
+		copy(raw[selectedEpollEventLayout.DataOffset:selectedEpollEventLayout.DataOffset+8], event.Data[:])
+		ptr = uintptr(unsafe.Pointer(&raw[0]))
+	}
+	_, _, e := Syscall6(sysEpollCtl, uintptr(epfd), uintptr(op), uintptr(fd), ptr, 0, 0)
 	return e
 }
 
 func Eventfd(initval, flags int32) (fd int32, errno uintptr) {
-	r1, _, e := Syscall6(SYS_EVENTFD2, uintptr(initval), uintptr(flags), 0, 0, 0, 0)
+	r1, _, e := Syscall6(sysEventfd2, uintptr(initval), uintptr(flags), 0, 0, 0, 0)
 	return int32(r1), e
 }
 
@@ -96,7 +119,7 @@ func Open(path *byte, mode int, perm uint32) (fd int, errno uintptr) {
 		}
 		return -1, 22
 	}
-	r1, _, e := Syscall6(SYS_OPENAT, uintptr(dfd), uintptr(unsafe.Pointer(path)), uintptr(mode|O_LARGEFILE), uintptr(perm), 0, 0)
+	r1, _, e := Syscall6(sysOpenat, uintptr(dfd), uintptr(unsafe.Pointer(path)), uintptr(mode|O_LARGEFILE), uintptr(perm), 0, 0)
 	return int(r1), e
 }
 
@@ -121,7 +144,7 @@ func darwinOpenFlags(mode int) (int, bool) {
 }
 
 func Close(fd int) (errno uintptr) {
-	_, _, e := Syscall6(SYS_CLOSE, uintptr(fd), 0, 0, 0, 0, 0)
+	_, _, e := Syscall6(sysClose, uintptr(fd), 0, 0, 0, 0, 0)
 	return e
 }
 
@@ -132,7 +155,7 @@ func Read(fd int, p []byte) (n int, errno uintptr) {
 	} else {
 		p0 = unsafe.Pointer(&_zero)
 	}
-	r1, _, e := Syscall6(SYS_READ, uintptr(fd), uintptr(p0), uintptr(len(p)), 0, 0, 0)
+	r1, _, e := Syscall6(sysRead, uintptr(fd), uintptr(p0), uintptr(len(p)), 0, 0, 0)
 	return int(r1), e
 }
 
@@ -143,6 +166,6 @@ func Pread(fd int, p []byte, offset int64) (n int, errno uintptr) {
 	} else {
 		p0 = unsafe.Pointer(&_zero)
 	}
-	r1, _, e := Syscall6(SYS_PREAD64, uintptr(fd), uintptr(p0), uintptr(len(p)), uintptr(offset), 0, 0)
+	r1, _, e := Syscall6(sysPread64, uintptr(fd), uintptr(p0), uintptr(len(p)), uintptr(offset), 0, 0)
 	return int(r1), e
 }

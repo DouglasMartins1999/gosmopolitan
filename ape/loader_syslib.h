@@ -19,29 +19,8 @@
 #ifndef GOSMOPOLITAN_APE_LOADER_SYSLIB_H_
 #define GOSMOPOLITAN_APE_LOADER_SYSLIB_H_
 
-#if defined(__APPLE__)
-
-#include <dispatch/dispatch.h>
-#include <dlfcn.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <pthread.h>
-#include <semaphore.h>
-#include <signal.h>
-#include <spawn.h>
 #include <stdint.h>
-#include <sys/mman.h>
-#include <sys/random.h>
-#include <sys/resource.h>
-#include <sys/select.h>
-#include <sys/sysctl.h>
 #include <sys/types.h>
-#include <time.h>
-#include <unistd.h>
-
-extern int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *,
-                                                const char *)
-    __attribute__((weak_import));
 
 struct GosmoSpawnReq {
   pid_t *pid;
@@ -216,6 +195,28 @@ struct SyslibInit {
 };
 
 void InitSyslibFromFields(struct Syslib *syslib, const struct SyslibInit *init);
+
+#if defined(__APPLE__)
+
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/mman.h>
+#include <sys/random.h>
+#include <sys/resource.h>
+#include <sys/select.h>
+#include <sys/sysctl.h>
+#include <time.h>
+#include <unistd.h>
+
+extern int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *,
+                                                const char *)
+    __attribute__((weak_import));
 
 #endif /* __APPLE__ */
 

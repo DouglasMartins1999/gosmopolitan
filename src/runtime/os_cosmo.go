@@ -259,7 +259,7 @@ func sysargs(argc int32, argv **byte) {
 		// On some platforms, /proc might not be available.
 		// Try to detect page size using mincore.
 		const size = 256 << 10
-		p, err := mmap(nil, size, _PROT_READ|_PROT_WRITE, _MAP_ANON|_MAP_PRIVATE, -1, 0)
+		p, err := mmap(nil, size, _PROT_READ|_PROT_WRITE, cosmoMapAnonFlag()|_MAP_PRIVATE, -1, 0)
 		if err != 0 {
 			return
 		}
@@ -308,7 +308,7 @@ func sysauxv(auxv []uintptr) (pairs int) {
 	// Fall back to probing with mmap/mincore.
 	if physPageSize == 0 {
 		const size = 256 << 10
-		p, err := mmap(nil, size, _PROT_READ|_PROT_WRITE, _MAP_ANON|_MAP_PRIVATE, -1, 0)
+		p, err := mmap(nil, size, _PROT_READ|_PROT_WRITE, cosmoMapAnonFlag()|_MAP_PRIVATE, -1, 0)
 		if err == 0 {
 			var n uintptr
 			for n = 4 << 10; n < size; n <<= 1 {

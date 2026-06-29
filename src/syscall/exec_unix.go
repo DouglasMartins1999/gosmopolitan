@@ -154,6 +154,15 @@ func forkExec(argv0 string, argv []string, attr *ProcAttr) (pid int, err error) 
 		sys = &zeroSysProcAttr
 	}
 
+	if runtime.GOOS == "cosmo" && cosmoHostIsAPEPath(cosmoHostJoinPath(attr.Dir, argv0)) {
+		shArgv := make([]string, 0, len(argv)+1)
+		shArgv = append(shArgv, "/bin/sh", argv0)
+		if len(argv) > 1 {
+			shArgv = append(shArgv, argv[1:]...)
+		}
+		return forkExec("/bin/sh", shArgv, attr)
+	}
+
 	// Convert args to C form.
 	argv0p, err := BytePtrFromString(argv0)
 	if err != nil {
