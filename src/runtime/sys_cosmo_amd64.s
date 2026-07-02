@@ -92,15 +92,26 @@
 #define SYSLIB_DISPATCH_WALLTIME 136
 #define SYSLIB_DISPATCH_RELEASE 152
 #define SYSLIB_SIGACTION	272
+#define _HOSTWINDOWS		4
 
 TEXT runtime·exit(SB),NOSPLIT,$0-4
 	MOVL	runtime·libc___hostos(SB), CX
+	TESTL	$4, CX
+	JNZ	exit_windows
 	CMPL	CX, $_HOSTXNU
 	JEQ	exit_darwin
 	MOVL	code+0(FP), DI
 	MOVL	$SYS_exit_group, AX
 	SYSCALL
 	RET
+exit_windows:
+	MOVL	code+0(FP), CX
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	SUBQ	$32, SP
+	MOVQ	runtime·_ExitProcess(SB), AX
+	CALL	AX
+	INT	$3
 exit_darwin:
 	MOVL	code+0(FP), DI
 	MOVL	$SYS_darwin_exit, AX
@@ -113,6 +124,8 @@ TEXT runtime·exitThread(SB),NOSPLIT,$0-8
 	// We're done using the stack.
 	MOVL	$0, (AX)
 	MOVL	runtime·libc___hostos(SB), CX
+	TESTL	$4, CX
+	JNZ	exitThread_windows
 	CMPL	CX, $_HOSTXNU
 	JEQ	exitThread_darwin
 	MOVL	$0, DI	// exit code
@@ -121,6 +134,14 @@ TEXT runtime·exitThread(SB),NOSPLIT,$0-8
 	// We may not even have a stack any more.
 	INT	$3
 	JMP	0(PC)
+exitThread_windows:
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	SUBQ	$32, SP
+	XORL	CX, CX
+	MOVQ	runtime·_ExitThread(SB), AX
+	CALL	AX
+	INT	$3
 exitThread_darwin:
 	MOVL	$0, DI	// exit code
 	MOVL	$SYS_darwin_exit, AX
@@ -162,11 +183,32 @@ open_err:
 TEXT runtime·closefd(SB),NOSPLIT,$0-12
 	MOVL	fd+0(FP), DI
 	MOVL	runtime·libc___hostos(SB), CX
+	TESTL	$_HOSTWINDOWS, CX
+	JNZ	closefd_windows
 	CMPL	CX, $_HOSTXNU
 	JEQ	closefd_darwin
 	MOVL	$SYS_close, AX
 	SYSCALL
 	JMP	closefd_done
+closefd_windows:
+	CMPL	DI, $0
+	JLT	closefd_windows_handle
+	CMPL	DI, $2
+	JLE	closefd_windows_ok
+closefd_windows_handle:
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	SUBQ	$32, SP
+	MOVL	DI, CX
+	MOVQ	runtime·_CloseHandle(SB), AX
+	CALL	AX
+	MOVQ	BX, SP
+	TESTQ	AX, AX
+	JZ	closefd_err
+closefd_windows_ok:
+	MOVL	$0, AX
+	MOVL	AX, ret+8(FP)
+	RET
 closefd_darwin:
 	MOVL	$SYS_darwin_close, AX
 	SYSCALL
@@ -190,11 +232,54 @@ TEXT runtime·write1(SB),NOSPLIT,$0-28
 	MOVQ	p+8(FP), SI
 	MOVL	n+16(FP), DX
 	MOVL	runtime·libc___hostos(SB), CX
+	TESTL	$_HOSTWINDOWS, CX
+	JNZ	write1_windows
 	CMPL	CX, $_HOSTXNU
 	JEQ	write1_darwin
 	MOVL	$SYS_write, AX
 	SYSCALL
 	JMP	write1_done
+write1_windows:
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	SUBQ	$64, SP
+	MOVQ	SI, 48(SP)
+	MOVL	DX, 56(SP)
+	CMPQ	DI, $1
+	JEQ	write1_windows_stdout
+	CMPQ	DI, $2
+	JEQ	write1_windows_stderr
+	MOVQ	DI, AX
+	JMP	write1_windows_write
+write1_windows_stdout:
+	MOVQ	$-11, CX	// STD_OUTPUT_HANDLE
+	MOVQ	runtime·_GetStdHandle(SB), AX
+	CALL	AX
+	JMP	write1_windows_write
+write1_windows_stderr:
+	MOVQ	$-12, CX	// STD_ERROR_HANDLE
+	MOVQ	runtime·_GetStdHandle(SB), AX
+	CALL	AX
+write1_windows_write:
+	MOVQ	AX, CX
+	MOVQ	48(SP), DX
+	MOVL	56(SP), R8
+	LEAQ	40(SP), R9
+	MOVQ	$0, 32(SP)	// lpOverlapped
+	MOVL	$0, 40(SP)	// bytes written
+	MOVQ	runtime·_WriteFile(SB), AX
+	CALL	AX
+	TESTQ	AX, AX
+	JZ	write1_windows_err
+	MOVL	40(SP), AX
+	MOVQ	BX, SP
+	MOVL	AX, ret+24(FP)
+	RET
+write1_windows_err:
+	MOVQ	BX, SP
+	MOVL	$-1, AX
+	MOVL	AX, ret+24(FP)
+	RET
 write1_darwin:
 	MOVL	$SYS_darwin_write, AX
 	SYSCALL
@@ -279,6 +364,8 @@ TEXT runtime·usleep(SB),NOSPLIT,$56
 	MOVQ	AX, 8(SP)
 
 	MOVL	runtime·libc___hostos(SB), CX
+	TESTL	$_HOSTWINDOWS, CX
+	JNZ	usleep_windows
 	CMPL	CX, $_HOSTXNU
 	JEQ	usleep_darwin
 
@@ -299,6 +386,20 @@ usleep_darwin:
 	MOVQ	R8, 40(SP)
 	LEAQ	16(SP), DI
 	CALL	runtime·syslib_call2_trampoline(SB)
+	RET
+usleep_windows:
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	SUBQ	$32, SP
+	MOVL	usec+0(FP), AX
+	ADDL	$999, AX
+	MOVL	$1000, CX
+	XORL	DX, DX
+	DIVL	CX
+	MOVL	AX, CX
+	MOVQ	runtime·_Sleep(SB), AX
+	CALL	AX
+	MOVQ	BX, SP
 	RET
 
 TEXT runtime·gettid(SB),NOSPLIT,$0-4
@@ -455,6 +556,8 @@ noswitch:
 	ANDQ	$~15, SP	// Align for C code
 
 	MOVL	runtime·libc___hostos(SB), CX
+	TESTL	$_HOSTWINDOWS, CX
+	JNZ	windows_nanotime
 	CMPL	CX, $_HOSTXNU
 	JNE	linux_nanotime
 
@@ -484,6 +587,33 @@ nanotime_done:
 	// Convert sec*1e9 + nsec to nanoseconds.
 	IMULQ	$1000000000, AX
 	ADDQ	DX, AX
+	MOVQ	AX, ret+0(FP)
+	RET
+windows_nanotime:
+	SUBQ	$48, SP
+	LEAQ	32(SP), CX
+	MOVQ	runtime·_QueryPerformanceCounter(SB), AX
+	CALL	AX
+	LEAQ	40(SP), CX
+	MOVQ	runtime·_QueryPerformanceFrequency(SB), AX
+	CALL	AX
+	MOVQ	32(SP), AX
+	MOVQ	40(SP), R8
+	XORL	DX, DX
+	DIVQ	R8
+	IMULQ	$1000000000, AX
+	MOVQ	AX, R9
+	MOVQ	DX, AX
+	IMULQ	$1000000000, AX
+	XORL	DX, DX
+	DIVQ	R8
+	ADDQ	R9, AX
+	MOVQ	R12, SP		// Restore real SP
+	// Restore vdsoPC, vdsoSP
+	MOVQ	8(SP), CX
+	MOVQ	CX, m_vdsoSP(BX)
+	MOVQ	0(SP), CX
+	MOVQ	CX, m_vdsoPC(BX)
 	MOVQ	AX, ret+0(FP)
 	RET
 
@@ -672,6 +802,8 @@ munmap_crash:
 // func walltime() (sec int64, nsec int32)
 TEXT runtime·walltime(SB),NOSPLIT,$16-12
 	MOVL	runtime·libc___hostos(SB), CX
+	TESTL	$_HOSTWINDOWS, CX
+	JNZ	walltime_windows
 	CMPL	CX, $_HOSTXNU
 	JNE	walltime_linux
 	// macOS: clock_gettime via loader Syslib.
@@ -694,6 +826,25 @@ walltime_done:
 	MOVQ	AX, sec+0(FP)
 	MOVL	DX, nsec+8(FP)
 	RET
+walltime_windows:
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	SUBQ	$48, SP
+	LEAQ	40(SP), CX
+	MOVQ	runtime·_GetSystemTimeAsFileTime(SB), AX
+	CALL	AX
+	MOVL	40(SP), AX
+	MOVL	44(SP), DX
+	SHLQ	$32, DX
+	ORQ	DX, AX
+	MOVQ	$116444736000000000, CX
+	SUBQ	CX, AX
+	MOVQ	$10000000, CX
+	XORL	DX, DX
+	DIVQ	CX
+	IMULQ	$100, DX
+	MOVQ	BX, SP
+	JMP	walltime_done
 
 TEXT runtime·madvise(SB),NOSPLIT,$0
 	MOVQ	addr+0(FP), DI
@@ -860,6 +1011,11 @@ TEXT runtime·settls(SB),NOSPLIT,$32
 	MOVL	runtime·libc___hostos(SB), AX
 	TESTL	$8, AX		// _HOSTXNU = 8
 	JNZ	settls_darwin
+	TESTL	$4, AX		// _HOSTWINDOWS = 4
+	JNZ	settls_windows
+	MOVQ	runtime·tls_g(SB), CX
+	CMPQ	CX, $16
+	JNE	settls_windows
 	TESTL	$32, AX		// _HOSTFREEBSD = 32
 	JNZ	settls_ok
 	// Linux: use arch_prctl to set FS base
@@ -876,7 +1032,32 @@ settls_darwin:
 	// Darwin already provides the pthread TLS block for this thread.
 	// Cosmo/amd64 uses Darwin's reserved Go slot in the pthread block.
 	RET
+settls_windows:
+	MOVQ	runtime·tls_g(SB), CX
+	MOVQ	DI, 0(CX)(GS)
+	RET
 settls_ok:
+	RET
+
+TEXT runtime·wintls(SB),NOSPLIT,$0
+	MOVQ	SP, AX
+	ANDQ	$~15, SP
+	SUBQ	$48, SP
+	MOVQ	AX, 32(SP)
+	MOVQ	runtime·_TlsAlloc(SB), AX
+	CALL	AX
+	MOVQ	32(SP), SP
+
+	MOVQ	AX, CX
+	CMPQ	CX, $64
+	JB	wintls_ok
+	MOVQ	$0x28, CX	// TEB_ArbitraryPtr
+	JMP	wintls_set
+wintls_ok:
+	SHLQ	$3, CX
+	ADDQ	$0x1480, CX	// TEB_TlsSlots
+wintls_set:
+	MOVQ	CX, runtime·tls_g(SB)
 	RET
 
 TEXT runtime·osyield(SB),NOSPLIT,$0
@@ -1353,4 +1534,89 @@ TEXT runtime·dispatch_walltime(SB),NOSPLIT|NOFRAME,$0-16
 	CALL	R8
 	MOVQ	BX, SP
 	MOVQ	AX, ret+8(FP)
+	RET
+
+// func cosmoStdcall(call *cosmoHostCall)
+TEXT runtime·cosmoStdcall(SB),NOSPLIT,$16-8
+	MOVQ	call+0(FP), CX
+	MOVQ	SP, AX
+	ANDQ	$~15, SP
+	MOVQ	AX, 8(SP)
+	MOVQ	CX, 0(SP)
+
+	MOVQ	cosmoHostCall_Fn(CX), AX
+	MOVQ	cosmoHostCall_Args(CX), SI
+	MOVQ	cosmoHostCall_N(CX), CX
+
+	SUBQ	$(42*8), SP
+
+	CMPL	CX, $0
+	JE	cosmo_0args
+	CMPL	CX, $1
+	JE	cosmo_1args
+	CMPL	CX, $2
+	JE	cosmo_2args
+	CMPL	CX, $3
+	JE	cosmo_3args
+	CMPL	CX, $4
+	JE	cosmo_4args
+
+	CMPL	CX, $42
+	JLE	2(PC)
+	INT	$3
+
+	MOVQ	SP, DI
+	CLD
+	REP; MOVSQ
+	MOVQ	SP, SI
+
+cosmo_4args:
+	MOVQ	24(SI), R9
+cosmo_3args:
+	MOVQ	16(SI), R8
+cosmo_2args:
+	MOVQ	8(SI), DX
+cosmo_1args:
+	MOVQ	0(SI), CX
+cosmo_0args:
+	CALL	AX
+	ADDQ	$(42*8), SP
+	MOVQ	0(SP), CX
+	MOVQ	8(SP), SP
+	MOVQ	AX, cosmoHostCall_R1(CX)
+	RET
+
+// func cosmoHostThreadStart() uintptr
+TEXT runtime·cosmoHostThreadStart(SB),NOSPLIT|NOFRAME,$0-8
+	MOVQ	$runtime·tstart_stdcall(SB), AX
+	MOVQ	AX, ret+0(FP)
+	RET
+
+// uint32 tstart_stdcall(M *newm);
+TEXT runtime·tstart_stdcall(SB),NOSPLIT|NOFRAME,$0
+	PUSH_REGS_HOST_TO_ABI0()
+	MOVQ	m_g0(CX), DX
+	MOVQ	SP, AX
+	MOVQ	AX, (g_stack+stack_hi)(DX)
+	SUBQ	$(64*1024), AX
+	MOVQ	AX, (g_stack+stack_lo)(DX)
+	ADDQ	$const_stackGuard, AX
+	MOVQ	AX, g_stackguard0(DX)
+	MOVQ	AX, g_stackguard1(DX)
+	LEAQ	m_tls(CX), DI
+	MOVQ	CX, g_m(DX)
+	MOVL	runtime·libc___hostos(SB), AX
+	TESTL	$_HOSTWINDOWS, AX
+	JNZ	tstart_windows_tls
+	MOVQ	DX, g(DI)
+	CALL	runtime·settls(SB)
+	JMP	tstart_tls_done
+tstart_windows_tls:
+	MOVQ	DX, R14
+	CALL	runtime·save_g(SB)
+tstart_tls_done:
+	CALL	runtime·stackcheck(SB)
+	CALL	runtime·mstart(SB)
+	POP_REGS_HOST_TO_ABI0()
+	XORL	AX, AX
 	RET

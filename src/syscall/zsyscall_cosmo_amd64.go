@@ -1073,6 +1073,12 @@ func write(fd int, p []byte) (n int, err error) {
 	} else {
 		_p0 = unsafe.Pointer(&_zero)
 	}
+	if n, errno, ok := cosmoHostWrite(fd, _p0, len(p)); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return n, err
+	}
 	r0, _, e1 := Syscall(SYS_WRITE, uintptr(fd), uintptr(_p0), uintptr(len(p)))
 	n = int(r0)
 	if e1 != 0 {

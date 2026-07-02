@@ -18,6 +18,7 @@ import (
 	"cmd/internal/obj"
 	"cmd/internal/obj/x86"
 	"internal/abi"
+	"internal/buildcfg"
 )
 
 // ssaMarkMoves marks any MOVXconst ops that need to avoid clobbering flags.
@@ -189,6 +190,17 @@ func memIdx(a *obj.Addr, v *ssa.Value) {
 }
 
 func getgFromTLS(s *ssagen.State, r int16) {
+	if buildcfg.GOOS == "cosmo" {
+		if r != x86.REG_R14 {
+			base.Fatalf("cosmo amd64 getgFromTLS supports only the G register, got %v", r)
+		}
+		p := s.Prog(obj.ACALL)
+		p.To.Type = obj.TYPE_MEM
+		p.To.Name = obj.NAME_EXTERN
+		p.To.Sym = base.Ctxt.Lookup("runtime.load_g")
+		return
+	}
+
 	// See the comments in cmd/internal/obj/x86/obj6.go
 	// near CanUse1InsnTLS for a detailed explanation of these instructions.
 	if x86.CanUse1InsnTLS(base.Ctxt) {

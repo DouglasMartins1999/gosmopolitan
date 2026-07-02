@@ -12,6 +12,7 @@ import "unsafe"
 
 // Host OS bit flags — must match runtime/cosmo_hostos.go.
 const (
+	HOSTWINDOWS     = 4
 	HOSTXNU         = 8
 	darwinSYSOpenat = 463
 	darwinOCreat    = 0x200

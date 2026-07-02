@@ -171,7 +171,7 @@ func Flushplist(ctxt *Link, plist *Plist, newprog ProgAlloc) {
 		}
 		linkpcln(ctxt, s)
 		ctxt.populateDWARF(plist.Curfn, s)
-		if ctxt.Headtype == objabi.Hwindows && ctxt.Arch.SEH != nil {
+		if (ctxt.Headtype == objabi.Hwindows || ctxt.Headtype == objabi.Hcosmo) && ctxt.Arch.SEH != nil {
 			s.Func().sehUnwindInfoSym = ctxt.Arch.SEH(ctxt, s)
 		}
 	}

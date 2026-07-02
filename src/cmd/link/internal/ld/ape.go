@@ -7,6 +7,7 @@ package ld
 import (
 	"cmd/internal/cosmoape"
 	"cmd/internal/objabi"
+	"cmd/internal/sys"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -75,6 +76,24 @@ func (ctxt *Link) convertToAPE() {
 	elfData, err := os.ReadFile(outfile)
 	if err != nil {
 		Exitf("cannot read output file for APE conversion: %v", err)
+	}
+	if cfg, ok := peTargetConfigForArch(ctxt.Arch.Family); ok && cfg.Arch == sys.AMD64 {
+		peData, err := buildEmbeddedPE(ctxt, cfg, elfData)
+		if err != nil {
+			Exitf("cannot build embedded ape_pe: %v", err)
+		}
+		sym, ok, err := locateELFSymbol(elfData, apePESymbolName)
+		if err != nil {
+			Exitf("cannot locate ape_pe symbol: %v", err)
+		}
+		if ok {
+			sec, err := pePlaceholderSection(elfData, sym.section)
+			if err != nil {
+				Exitf("cannot locate ape_pe section: %v", err)
+			}
+			fileOff := sec.offset + (sym.value - sec.addr)
+			copy(elfData[fileOff:fileOff+uint64(len(peData))], peData)
+		}
 	}
 
 	apeData, err := cosmoape.BuildSingle(cosmoape.SingleInput{

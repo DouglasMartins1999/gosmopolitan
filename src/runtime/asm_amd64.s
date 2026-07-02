@@ -281,6 +281,10 @@ needtls:
 	JZ	needtls_non_darwin
 	JMP	ok
 needtls_non_darwin:
+	TESTL	$4, AX		// _HOSTWINDOWS = 4
+	JZ	cosmo_settls
+	CALL	runtime·wintls(SB)
+cosmo_settls:
 #endif
 
 #ifdef GOOS_windows
@@ -297,6 +301,8 @@ needtls_non_darwin:
 	MOVL	runtime·libc___hostos(SB), AX
 	TESTL	$8, AX		// _HOSTXNU = 8
 	JNZ	ok		// Darwin: skip TLS verification
+	TESTL	$4, AX		// _HOSTWINDOWS = 4
+	JNZ	ok		// Windows: verification needs the Windows TLS path
 #endif
 
 	// store through it, to make sure it works
@@ -2146,6 +2152,9 @@ TEXT runtime·panicBounds<ABIInternal>(SB),NOSPLIT,$144-0
 // Use the free TLS_SLOT_APP slot #2 on Android Q.
 // Earlier androids are set up in gcc_android.c.
 DATA runtime·tls_g+0(SB)/8, $16
+GLOBL runtime·tls_g+0(SB), NOPTR, $8
+#endif
+#ifdef GOOS_cosmo
 GLOBL runtime·tls_g+0(SB), NOPTR, $8
 #endif
 #ifdef GOOS_windows

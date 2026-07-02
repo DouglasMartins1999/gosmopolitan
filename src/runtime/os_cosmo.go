@@ -66,6 +66,9 @@ type mOS struct {
 //
 //go:nosplit
 func futexsleep(addr *uint32, val uint32, ns int64) {
+	if cosmoHostFutexSleep(addr, val, ns) {
+		return
+	}
 	if cosmoIsDarwin() {
 		if *addr != val {
 			return
@@ -89,6 +92,9 @@ func futexsleep(addr *uint32, val uint32, ns int64) {
 //
 //go:nosplit
 func futexwakeup(addr *uint32, cnt uint32) {
+	if cosmoHostFutexWake(addr, cnt) {
+		return
+	}
 	if cosmoIsDarwin() {
 		flags := uint32(darwinULCompareAndWait)
 		if cnt != 1 {
@@ -110,6 +116,9 @@ func futexwakeup(addr *uint32, cnt uint32) {
 }
 
 func getCPUCount() int32 {
+	if n, ok := cosmoHostCPUCount(); ok {
+		return n
+	}
 	if cosmoIsDarwin() {
 		if n := cosmoDarwinCPUCount(); n > 0 {
 			return n
@@ -152,6 +161,9 @@ func clone(flags int32, stk, mp, gp, fn unsafe.Pointer) int32
 //
 //go:nowritebarrier
 func newosproc(mp *m) {
+	if cosmoHostNewOSProc(mp) {
+		return
+	}
 	if cosmoIsDarwin() {
 		newosprocDarwin(mp)
 		return
@@ -236,6 +248,10 @@ func mincore(addr unsafe.Pointer, n uintptr, dst *byte) int32
 var auxvreadbuf [128]uintptr
 
 func sysargs(argc int32, argv **byte) {
+	if cosmoIsWindows() {
+		auxv = nil
+		return
+	}
 	n := argc + 1
 
 	// skip over argv, envp to get to auxv
@@ -331,6 +347,10 @@ func sysauxv(auxv []uintptr) (pairs int) {
 func osinit() {
 	cosmo.SetHostOS(cosmoHostOS())
 	cosmopkg.SetHostOS(cosmoHostOS())
+	cosmoHostInitOptionalSymbols()
+	if pageSize, ok := cosmoHostPageSize(); ok {
+		physPageSize = pageSize
+	}
 	if cosmoIsDarwin() && goarch.GOARCH == "amd64" {
 		debug.asyncpreemptoff = 1
 	}
@@ -344,6 +364,9 @@ func osinit() {
 var urandom_dev = []byte("/dev/urandom\x00")
 
 func readRandom(r []byte) int {
+	if n, ok := cosmoHostReadRandom(r); ok {
+		return n
+	}
 	fd := open(&urandom_dev[0], 0 /* O_RDONLY */, 0)
 	n := read(fd, unsafe.Pointer(&r[0]), int32(len(r)))
 	closefd(fd)
@@ -351,6 +374,9 @@ func readRandom(r []byte) int {
 }
 
 func goenvs() {
+	if cosmoHostGoenvs() {
+		return
+	}
 	goenvs_unix()
 }
 
@@ -374,6 +400,9 @@ func mpreinit(mp *m) {
 // Called to initialize a new m (including the bootstrap m).
 // Called on the new thread, cannot allocate memory.
 func minit() {
+	if cosmoHostMInit() {
+		return
+	}
 	if cosmoIsDarwin() {
 		minitSignalStack()
 		minitSignalMaskCosmo()
@@ -387,6 +416,10 @@ func minit() {
 func gettid() uint32
 
 func unminit() {
+	if cosmoIsWindows() {
+		getg().m.procid = 0
+		return
+	}
 	unminitSignals()
 	getg().m.procid = 0
 }
@@ -532,6 +565,12 @@ func (c *sigctxt) fixsigcode(sig uint32) {
 //
 //go:nosplit
 func sysSigaction(sig uint32, new, old *sigactiont) {
+	if cosmoIsWindows() {
+		if old != nil {
+			*old = sigactiont{}
+		}
+		return
+	}
 	if cosmoIsDarwin() {
 		dsig, ok := sigToDarwinHost(sig)
 		if !ok {

@@ -71,6 +71,9 @@ func args(c int32, v **byte) {
 }
 
 func goargs() {
+	if GOOS == "cosmo" && cosmoHostGoargs() {
+		return
+	}
 	if GOOS == "windows" {
 		return
 	}

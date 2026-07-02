@@ -7,6 +7,9 @@
 package runtime
 
 func netpollinit() {
+	if cosmoIsWindows() {
+		return
+	}
 	if cosmoIsDarwin() {
 		netpollinitKqueue()
 		return
@@ -15,6 +18,9 @@ func netpollinit() {
 }
 
 func netpollIsPollDescriptor(fd uintptr) bool {
+	if cosmoIsWindows() {
+		return false
+	}
 	if cosmoIsDarwin() {
 		return netpollIsPollDescriptorKqueue(fd)
 	}
@@ -22,6 +28,9 @@ func netpollIsPollDescriptor(fd uintptr) bool {
 }
 
 func netpollopen(fd uintptr, pd *pollDesc) uintptr {
+	if cosmoIsWindows() {
+		return 0
+	}
 	if cosmoIsDarwin() {
 		return netpollopenKqueue(fd, pd)
 	}
@@ -29,6 +38,9 @@ func netpollopen(fd uintptr, pd *pollDesc) uintptr {
 }
 
 func netpollclose(fd uintptr) uintptr {
+	if cosmoIsWindows() {
+		return 0
+	}
 	if cosmoIsDarwin() {
 		return netpollcloseKqueue(fd)
 	}
@@ -37,6 +49,9 @@ func netpollclose(fd uintptr) uintptr {
 
 //go:nowritebarrierrec
 func netpollBreak() {
+	if cosmoIsWindows() {
+		return
+	}
 	if cosmoIsDarwin() {
 		netpollBreakKqueue()
 		return
@@ -46,6 +61,19 @@ func netpollBreak() {
 
 //go:nowritebarrierrec
 func netpoll(delay int64) (gList, int32) {
+	if cosmoIsWindows() {
+		if delay > 0 {
+			if delay < 1e6 {
+				usleep(1000)
+			} else if delay < 1e15 {
+				usleep(uint32(delay / 1e3))
+			} else {
+				usleep(1e6)
+			}
+			osyield()
+		}
+		return gList{}, 0
+	}
 	if cosmoIsDarwin() {
 		return netpollKqueue(delay)
 	}

@@ -1483,3 +1483,9 @@ TEXT runtime·callCgoMmap(SB),NOSPLIT,$0
 TEXT runtime·callCgoMunmap(SB),NOSPLIT,$0
 	BRK
 	RET
+
+// func cosmoHostThreadStart() uintptr
+TEXT runtime·cosmoHostThreadStart(SB),NOSPLIT|NOFRAME,$0-8
+	MOVD	$0, R0
+	MOVD	R0, ret+0(FP)
+	RET

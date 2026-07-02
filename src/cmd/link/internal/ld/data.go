@@ -322,7 +322,7 @@ func (st *relocSymState) relocsym(s loader.Sym, P []byte) {
 				o = 8 + ldr.SymValue(rs)
 			} else if target.IsElf() || target.IsPlan9() || target.IsDarwin() {
 				o = int64(syms.Tlsoffset) + r.Add()
-			} else if target.IsWindows() {
+			} else if target.UsesPE() {
 				o = r.Add()
 			} else {
 				log.Fatalf("unexpected R_TLS_LE relocation for %v", target.HeadType)
@@ -380,7 +380,7 @@ func (st *relocSymState) relocsym(s loader.Sym, P []byte) {
 						// See also machoreloc1.
 						o += ldr.SymValue(rs)
 					}
-				} else if target.IsWindows() {
+				} else if target.UsesPE() {
 					// nothing to do
 				} else if target.IsAIX() {
 					o = ldr.SymValue(rs) + xadd
@@ -949,7 +949,7 @@ func windynrelocsym(ctxt *Link, rel *loader.SymbolBuilder, s loader.Sym) error {
 // windynrelocsyms generates jump table to C library functions that will be
 // added later. windynrelocsyms writes the table into .rel symbol.
 func (ctxt *Link) windynrelocsyms() {
-	if !(ctxt.IsWindows() && iscgo && ctxt.IsInternal()) {
+	if !(ctxt.Target.UsesPE() && iscgo && ctxt.IsInternal()) {
 		return
 	}
 

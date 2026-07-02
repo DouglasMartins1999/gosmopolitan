@@ -156,6 +156,11 @@ func (t *Target) IsWindows() bool {
 	return t.HeadType == objabi.Hwindows
 }
 
+func (t *Target) UsesPE() bool {
+	t.mustSetHeadType()
+	return t.HeadType == objabi.Hwindows || t.HeadType == objabi.Hcosmo
+}
+
 func (t *Target) IsPlan9() bool {
 	t.mustSetHeadType()
 	return t.HeadType == objabi.Hplan9

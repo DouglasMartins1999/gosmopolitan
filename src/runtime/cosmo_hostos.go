@@ -80,7 +80,7 @@ const (
 // __hostos is a global int set by Cosmopolitan at startup.
 // When building standalone Go binaries (CGO_ENABLED=0), the APE loader
 // sets this via register x3 before jumping to the Go entry point.
-var libc___hostos uint32
+var libc___hostos uint32 = _HOSTLINUX
 
 // __syslib points at the Apple Silicon APE loader's Syslib table when
 // running on Darwin. Other hosts leave it nil.

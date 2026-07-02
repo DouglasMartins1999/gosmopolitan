@@ -687,7 +687,8 @@ func (ctxt *Link) loadlib() {
 
 	loadfips(ctxt)
 
-	// We've loaded all the code now.
+	// Reserve linker-owned placeholders before layout.
+	ctxt.ensurePortableExecutablePlaceholder()
 	ctxt.Loaded = true
 
 	strictDupMsgCount = ctxt.loader.NStrictDupMsgs()
@@ -820,6 +821,8 @@ func (ctxt *Link) linksetup() {
 	// Recalculate pe parameters now that we have ctxt.LinkMode set.
 	if ctxt.HeadType == objabi.Hwindows {
 		Peinit(ctxt)
+	} else if ctxt.HeadType == objabi.Hcosmo {
+		ctxt.initCosmoPELayout()
 	}
 
 	if ctxt.LinkMode == LinkExternal {

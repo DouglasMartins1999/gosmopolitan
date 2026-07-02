@@ -9,6 +9,7 @@
 #ifdef GOOS_cosmo
 // Host OS bit flags — must match runtime/cosmo_hostos.go and cosmo.HOSTXNU.
 #define _HOSTXNU 8
+#define _HOSTWINDOWS 4
 #endif
 
 TEXT runtime·load_g(SB),NOSPLIT,$0
@@ -16,6 +17,11 @@ TEXT runtime·load_g(SB),NOSPLIT,$0
 	MOVL	runtime·libc___hostos(SB), R11
 	CMPL	R11, $_HOSTXNU
 	JEQ	load_g_darwin
+	CMPL	R11, $_HOSTWINDOWS
+	JEQ	load_g_windows
+	MOVQ	runtime·tls_g(SB), CX
+	CMPQ	CX, $16
+	JNE	load_g_windows
 	JMP	load_g_tls
 
 load_g_non_darwin:
@@ -40,6 +46,11 @@ nocgo:
 load_g_darwin:
 	MOVQ	0x30(GS), R14
 	RET
+
+load_g_windows:
+	MOVQ	runtime·tls_g(SB), CX
+	MOVQ	0(CX)(GS*1), R14
+	RET
 #endif
 
 TEXT runtime·save_g(SB),NOSPLIT,$0
@@ -47,6 +58,11 @@ TEXT runtime·save_g(SB),NOSPLIT,$0
 	MOVL	runtime·libc___hostos(SB), R11
 	CMPL	R11, $_HOSTXNU
 	JEQ	save_g_darwin
+	CMPL	R11, $_HOSTWINDOWS
+	JEQ	save_g_windows
+	MOVQ	runtime·tls_g(SB), CX
+	CMPQ	CX, $16
+	JNE	save_g_windows
 	JMP	save_g_tls
 
 save_g_non_darwin:
@@ -70,5 +86,10 @@ savenocgo:
 #ifdef GOOS_cosmo
 save_g_darwin:
 	MOVQ	R14, 0x30(GS)
+	RET
+
+save_g_windows:
+	MOVQ	runtime·tls_g(SB), CX
+	MOVQ	R14, 0(CX)(GS*1)
 	RET
 #endif

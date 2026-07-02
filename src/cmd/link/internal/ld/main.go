@@ -401,11 +401,13 @@ func Main(arch *sys.Arch, theArch Arch) {
 		bench.Start("domacho")
 		ctxt.domacho()
 	}
-	if ctxt.IsWindows() {
+	if ctxt.IsWindows() || ctxt.cosmoSupportsEmbeddedPE() {
 		bench.Start("dope")
 		ctxt.dope()
-		bench.Start("windynrelocsyms")
-		ctxt.windynrelocsyms()
+		if ctxt.Target.UsesPE() {
+			bench.Start("windynrelocsyms")
+			ctxt.windynrelocsyms()
+		}
 	}
 	if ctxt.IsAIX() {
 		bench.Start("doxcoff")

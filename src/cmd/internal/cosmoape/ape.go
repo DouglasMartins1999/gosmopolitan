@@ -269,7 +269,7 @@ func Build(cfg BuildConfig) ([]byte, error) {
 		return nil, fmt.Errorf("unknown APE strategy %d", int(strategy))
 	}
 
-	header, err := makeAPEHeader(payloads, cfg.Loaders, cfg.Unix, effectiveSupport, cfg.DebugMagic, cfg.CustomShell, peImages.eLfanew)
+	header, err := makeAPEHeader(payloads, cfg.Loaders, cfg.Unix, effectiveSupport, cfg.DebugMagic, cfg.CustomShell, peImages)
 	if err != nil {
 		return nil, err
 	}
@@ -441,10 +441,22 @@ func analyzePayload(elfData []byte, arch sys.ArchFamily) (payload, error) {
 	}
 	p.OffsetRelocs = offsetRelocs
 	if arch == sys.AMD64 {
-		if _, ok, err := findPortableExecutable(&p); err != nil {
+		if pe, ok, err := findPortableExecutable(&p); err != nil {
 			return payload{}, err
 		} else if ok {
 			p.NeedsPEAlign = true
+			if pe.maxRawEnd > p.MaxLoad {
+				if pe.maxRawEnd > uint64(len(elfData)) {
+					return payload{}, fmt.Errorf("portable executable raw data overflows %s input", archName(arch))
+				}
+				p.MaxLoad = pe.maxRawEnd
+				p.Image = append(p.Image[:0], elfData[p.MinLoad:p.MaxLoad]...)
+				offsetRelocs, err = elfOffsetRelocs(elfData, p.MinLoad, p.MaxLoad)
+				if err != nil {
+					return payload{}, err
+				}
+				p.OffsetRelocs = offsetRelocs
+			}
 		}
 	}
 	return p, nil
@@ -576,6 +588,7 @@ type ZipAsset struct {
 
 type peImageSet struct {
 	eLfanew uint32
+	header  []byte
 }
 
 type loaderBlob struct {
@@ -774,7 +787,12 @@ func preparePortableExecutables(payloads []payload, support SupportVector, stric
 		}
 		effectiveSupport |= SupportWindows
 		if peImages.eLfanew == 0 {
-			peImages.eLfanew = uint32(payloads[i].Offset-payloads[i].MinLoad) + uint32(pe.offset)
+			headerSize := 24 + uint64(pe.sizeOfOptionalHeader) + uint64(pe.numberOfSections)*40
+			if headerSize > uint64(len(payloads[i].Image)) || pe.offset > uint64(len(payloads[i].Image)) || pe.offset+headerSize > uint64(len(payloads[i].Image)) {
+				return peImageSet{}, support, fmt.Errorf("portable executable header overflows %s payload image", archName(payloads[i].Arch))
+			}
+			peImages.eLfanew = dosPEHeaderOffset
+			peImages.header = append(peImages.header[:0], payloads[i].Image[pe.offset:pe.offset+headerSize]...)
 		}
 	}
 	if effectiveSupport&SupportWindows == 0 {
@@ -788,6 +806,7 @@ func preparePortableExecutables(payloads []payload, support SupportVector, stric
 
 type portableExecutable struct {
 	offset               uint64
+	maxRawEnd            uint64
 	sizeOfHeaders        uint32
 	sizeOfImage          uint32
 	sectionAlignment     uint32
@@ -916,6 +935,7 @@ func validatePortableExecutable(image []byte, off uint64, arch sys.ArchFamily) (
 	}
 	info := portableExecutable{
 		offset:               off,
+		maxRawEnd:            off + uint64(sizeOfHeaders),
 		sizeOfHeaders:        sizeOfHeaders,
 		sizeOfImage:          sizeOfImage,
 		sectionAlignment:     sectionAlignment,
@@ -940,6 +960,9 @@ func validatePortableExecutable(image []byte, off uint64, arch sys.ArchFamily) (
 		if uint64(pointerToRawData) >= uint64(len(image)) || uint64(pointerToRawData)+uint64(sizeOfRawData) > uint64(len(image)) {
 			return portableExecutable{}, fmt.Errorf("PE section raw data points outside image")
 		}
+		if end := uint64(pointerToRawData) + uint64(sizeOfRawData); end > info.maxRawEnd {
+			info.maxRawEnd = end
+		}
 		if virtualAddress == 0 || virtualAddress%sectionAlignment != 0 {
 			return portableExecutable{}, fmt.Errorf("PE section VirtualAddress must be nonzero and aligned")
 		}
@@ -948,15 +971,18 @@ func validatePortableExecutable(image []byte, off uint64, arch sys.ArchFamily) (
 				return portableExecutable{}, fmt.Errorf("PE pure BSS section must not have raw data")
 			}
 		}
-		wantVA := align32(sizeOfHeaders, sectionAlignment)
-		if i > 0 {
+		if i == 0 {
+			if virtualAddress < align32(sizeOfHeaders, sectionAlignment) {
+				return portableExecutable{}, fmt.Errorf("PE first section must start at or after SizeOfHeaders")
+			}
+		} else {
 			prev := image[sectionsOffset+uint64(i-1)*40:]
 			prevVA := binary.LittleEndian.Uint32(prev[12:])
 			prevVS := binary.LittleEndian.Uint32(prev[8:])
-			wantVA = prevVA + align32(prevVS, sectionAlignment)
-		}
-		if virtualAddress != wantVA {
-			return portableExecutable{}, fmt.Errorf("PE sections must be adjacent after SectionAlignment rounding")
+			prevEnd := prevVA + align32(prevVS, sectionAlignment)
+			if virtualAddress < prevEnd {
+				return portableExecutable{}, fmt.Errorf("PE sections must not overlap after SectionAlignment rounding")
+			}
 		}
 	}
 	return info, nil
@@ -995,12 +1021,46 @@ func fixupPortableExecutable(image []byte, pe portableExecutable, fileSkew uint6
 	if err := fixupPEImports(image, pe, fileSkew); err != nil {
 		return err
 	}
+	if err := fixupPEExceptions(image, pe, fileSkew); err != nil {
+		return err
+	}
+	if err := fixupPEDataDirectories(image, pe, fileSkew); err != nil {
+		return err
+	}
 	for i := 0; i < int(pe.numberOfSections); i++ {
 		sect := pe.sectionsOffset + uint64(i)*40
 		if err := add32(sect+12, fileSkew, "section VirtualAddress"); err != nil {
 			return err
 		}
 		if err := add32(sect+20, fileSkew, "section PointerToRawData"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func fixupPEDataDirectories(image []byte, pe portableExecutable, rvaSkew uint64) error {
+	addRVA := func(off uint64, what string) error {
+		old := binary.LittleEndian.Uint32(image[off:])
+		if old == 0 {
+			return nil
+		}
+		if uint64(old)+rvaSkew > uint64(^uint32(0)) {
+			return fmt.Errorf("skewing PE %s overflowed", what)
+		}
+		binary.LittleEndian.PutUint32(image[off:], old+uint32(rvaSkew))
+		return nil
+	}
+	base := pe.offset + 24 + 112
+	limit := int(pe.numberOfRvaAndSizes)
+	if limit > 16 {
+		limit = 16
+	}
+	for i := 0; i < limit; i++ {
+		if i == peImportDirectoryIndex || i == 4 {
+			continue
+		}
+		if err := addRVA(base+uint64(i*8), fmt.Sprintf("data directory %d RVA", i)); err != nil {
 			return err
 		}
 	}
@@ -1068,6 +1128,55 @@ func fixupPEImports(image []byte, pe portableExecutable, rvaSkew uint64) error {
 		}
 	}
 	return addRVA(dir, "IMAGE_DIRECTORY_ENTRY_IMPORT RVA")
+}
+
+func fixupPEExceptions(image []byte, pe portableExecutable, rvaSkew uint64) error {
+	const (
+		peExceptionDirectoryIndex = 3
+		runtimeFunctionSize       = 12
+	)
+	if pe.numberOfRvaAndSizes <= peExceptionDirectoryIndex {
+		return nil
+	}
+	dir := pe.offset + 24 + 112 + peExceptionDirectoryIndex*8
+	virtualAddress := binary.LittleEndian.Uint32(image[dir:])
+	size := binary.LittleEndian.Uint32(image[dir+4:])
+	if size == 0 {
+		return nil
+	}
+	if size%runtimeFunctionSize != 0 {
+		return fmt.Errorf("PE Exception Directory size %d is not a multiple of %d", size, runtimeFunctionSize)
+	}
+	tableOff, ok := peRVA(image, pe, virtualAddress)
+	if !ok {
+		return fmt.Errorf("couldn't resolve PE Exception Directory RVA")
+	}
+	addRVA := func(off uint64, what string) error {
+		old := binary.LittleEndian.Uint32(image[off:])
+		if old == 0 {
+			return nil
+		}
+		if uint64(old)+rvaSkew > uint64(^uint32(0)) {
+			return fmt.Errorf("skewing PE %s overflowed", what)
+		}
+		binary.LittleEndian.PutUint32(image[off:], old+uint32(rvaSkew))
+		return nil
+	}
+	for item := tableOff; item < tableOff+uint64(size); item += runtimeFunctionSize {
+		if item+runtimeFunctionSize > uint64(len(image)) {
+			return fmt.Errorf("PE Exception Directory overflows image")
+		}
+		if err := addRVA(item, "RUNTIME_FUNCTION.BeginAddress RVA"); err != nil {
+			return err
+		}
+		if err := addRVA(item+4, "RUNTIME_FUNCTION.EndAddress RVA"); err != nil {
+			return err
+		}
+		if err := addRVA(item+8, "RUNTIME_FUNCTION.UnwindInfoAddress RVA"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func peRVA(image []byte, pe portableExecutable, rva uint32) (uint64, bool) {
@@ -1978,7 +2087,7 @@ func elfHasRelativeRelaDynamic(elfData []byte, ePhoff uint64, ePhnum uint16, ePh
 	return false
 }
 
-func makeAPEHeader(payloads []payload, loaders DarwinLoaders, unix UnixLoaders, support SupportVector, debugMagic bool, customShell string, peHeaderOffset uint32) ([]byte, error) {
+func makeAPEHeader(payloads []payload, loaders DarwinLoaders, unix UnixLoaders, support SupportVector, debugMagic bool, customShell string, peImage peImageSet) ([]byte, error) {
 	if err := validatePayloads(payloads); err != nil {
 		return nil, err
 	}
@@ -1988,7 +2097,7 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, unix UnixLoaders, 
 		return nil, err
 	}
 
-	scriptOffset := writeAPEPrefix(header, support, heredoc, debugMagic, peHeaderOffset)
+	scriptOffset := writeAPEPrefix(header, support, heredoc, debugMagic, peImage.eLfanew)
 	scriptBytes := makeAPEShellScript(payloads, loaders, unix, support, heredoc, customShell)
 	if len(scriptBytes) > HeaderSize-scriptOffset {
 		return nil, fmt.Errorf("APE shell script too large: %d bytes", len(scriptBytes))
@@ -2028,6 +2137,15 @@ func makeAPEHeader(payloads []payload, loaders DarwinLoaders, unix UnixLoaders, 
 		if len(blob.data) != 0 {
 			patchDecimalPlaceholder(header[scriptOffset:scriptEnd], blob.placeholder, blob.offset)
 		}
+	}
+	if len(peImage.header) != 0 {
+		if peImage.eLfanew == 0 {
+			return nil, fmt.Errorf("missing e_lfanew for cloned PE header")
+		}
+		if int(peImage.eLfanew)+len(peImage.header) > len(header) {
+			return nil, fmt.Errorf("cloned PE header exceeds reserved APE header")
+		}
+		copy(header[peImage.eLfanew:], peImage.header)
 	}
 	if scriptOffset > 0 {
 		header[scriptOffset-1] = '\n'

@@ -21,6 +21,9 @@ const (
 //
 //go:nosplit
 func sysAllocOS(n uintptr, vmaName string) unsafe.Pointer {
+	if p := cosmoHostSysAllocOS(n); p != nil {
+		return p
+	}
 	p, err := mmap(nil, n, _PROT_READ|_PROT_WRITE, cosmoMapAnonFlag()|_MAP_PRIVATE, -1, 0)
 	if err != 0 {
 		if err == _EACCES {
@@ -48,6 +51,9 @@ func cosmoMapAnonFlag() int32 {
 }
 
 func sysUnusedOS(v unsafe.Pointer, n uintptr) {
+	if cosmoHostSysUnusedOS(v, n) {
+		return
+	}
 	if uintptr(v)&(physPageSize-1) != 0 || n&(physPageSize-1) != 0 {
 		// madvise will round this to any physical page
 		// *covered* by this range, so an unaligned madvise
@@ -89,6 +95,9 @@ func sysUnusedOS(v unsafe.Pointer, n uintptr) {
 }
 
 func sysUsedOS(v unsafe.Pointer, n uintptr) {
+	if cosmoHostSysUsedOS(v, n) {
+		return
+	}
 	if debug.harddecommit > 0 {
 		p, err := mmap(v, n, _PROT_READ|_PROT_WRITE, cosmoMapAnonFlag()|_MAP_FIXED|_MAP_PRIVATE, -1, 0)
 		if err == _ENOMEM {
@@ -136,15 +145,24 @@ func sysHugePageCollapseOS(v unsafe.Pointer, n uintptr) {
 //
 //go:nosplit
 func sysFreeOS(v unsafe.Pointer, n uintptr) {
+	if cosmoHostSysFreeOS(v, n) {
+		return
+	}
 	munmap(v, n)
 }
 
 func sysFaultOS(v unsafe.Pointer, n uintptr) {
+	if cosmoHostSysFaultOS(v, n) {
+		return
+	}
 	mprotect(v, n, _PROT_NONE)
 	madvise(v, n, _MADV_DONTNEED)
 }
 
 func sysReserveOS(v unsafe.Pointer, n uintptr, vmaName string) unsafe.Pointer {
+	if p, ok := cosmoHostSysReserveOS(v, n); ok {
+		return p
+	}
 	p, err := mmap(v, n, _PROT_NONE, cosmoMapAnonFlag()|_MAP_PRIVATE, -1, 0)
 	if err != 0 {
 		return nil
@@ -153,6 +171,9 @@ func sysReserveOS(v unsafe.Pointer, n uintptr, vmaName string) unsafe.Pointer {
 }
 
 func sysMapOS(v unsafe.Pointer, n uintptr, vmaName string) {
+	if cosmoHostSysMapOS(v, n) {
+		return
+	}
 	p, err := mmap(v, n, _PROT_READ|_PROT_WRITE, cosmoMapAnonFlag()|_MAP_FIXED|_MAP_PRIVATE, -1, 0)
 	if err == _ENOMEM {
 		throw("runtime: out of memory")

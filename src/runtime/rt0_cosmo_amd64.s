@@ -7,6 +7,7 @@
 #include "textflag.h"
 
 #define _HOSTLINUX 1
+#define _HOSTWINDOWS 4
 #define _HOSTXNU 8
 
 TEXT _rt0_amd64_cosmo(SB),NOSPLIT,$-8
@@ -31,3 +32,19 @@ linux_hostos:
 
 TEXT _rt0_amd64_cosmo_lib(SB),NOSPLIT,$0
 	JMP	_rt0_amd64_lib(SB)
+
+TEXT _rt0_amd64_cosmo_windows(SB),NOSPLIT,$0
+	JMP	runtime·rt0_cosmo_windows_amd64(SB)
+
+TEXT runtime·rt0_cosmo_windows_amd64<ABI0>(SB),NOSPLIT,$0
+	MOVL	$_HOSTWINDOWS, runtime·libc___hostos(SB)
+	MOVQ	$0, runtime·libc___syslib(SB)
+	SUBQ	$32, SP
+	MOVQ	$0x6570616f6d736f67, AX
+	MOVQ	AX, 16(SP)
+	LEAQ	16(SP), AX
+	MOVQ	AX, 0(SP)
+	MOVQ	$0, 8(SP)
+	MOVQ	$1, DI
+	LEAQ	0(SP), SI
+	JMP	runtime·rt0_go(SB)
