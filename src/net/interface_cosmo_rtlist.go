@@ -270,13 +270,21 @@ func parseNewAddr(data []byte) *parsedAddrs {
 // darwinParseAddrs walks the sockaddr list indicated by bitmask.
 func darwinParseAddrs(addrsBitmask int32, data []byte) []unsafe.Pointer {
 	var addrs [darwinRTAX_MAX]unsafe.Pointer
+	if len(data) == 0 {
+		return addrs[:]
+	}
 	bitmask := uint32(addrsBitmask)
-	p := unsafe.Pointer(&data[0])
+	base := uintptr(unsafe.Pointer(&data[0]))
+	off := 0
 	for i := 0; i < darwinRTAX_MAX; i++ {
 		if bitmask&(1<<i) == 0 {
 			continue
 		}
-		lenField := *(*uint8)(p)
+		if off >= len(data) {
+			break
+		}
+		p := unsafe.Pointer(base + uintptr(off))
+		lenField := data[off]
 		addrs[i] = p
 		// RTM_NEWADDR sockaddrs are rounded up to 4-byte boundaries.
 		// This matches Darwin's routing dump layout for compact IPv4 masks
@@ -287,7 +295,7 @@ func darwinParseAddrs(addrsBitmask int32, data []byte) []unsafe.Pointer {
 		} else if sz%4 != 0 {
 			sz += 4 - sz%4
 		}
-		p = unsafe.Pointer(uintptr(p) + uintptr(sz))
+		off += sz
 	}
 	return addrs[:]
 }

@@ -51,6 +51,9 @@ func lookupProtocol(_ context.Context, name string) (int, error) {
 }
 
 func (r *Resolver) lookupHost(ctx context.Context, host string) (addrs []string, err error) {
+	if addrs, ok, err := r.lookupHostCosmoWindows(ctx, host); ok {
+		return addrs, err
+	}
 	order, conf := systemConf().hostLookupOrder(r, host)
 	if order == hostLookupCgo {
 		return cgoLookupHost(ctx, host)
@@ -59,6 +62,9 @@ func (r *Resolver) lookupHost(ctx context.Context, host string) (addrs []string,
 }
 
 func (r *Resolver) lookupIP(ctx context.Context, network, host string) (addrs []IPAddr, err error) {
+	if addrs, ok, err := r.lookupIPCosmoWindows(ctx, network, host); ok {
+		return addrs, err
+	}
 	order, conf := systemConf().hostLookupOrder(r, host)
 	if order == hostLookupCgo {
 		return cgoLookupIP(ctx, network, host)

@@ -46,7 +46,7 @@ func main() {
 		checkf("uname/version", version != "", "got empty version")
 		checkf("uname/machine", machine != "", "got empty machine")
 
-		checkf("uname/sysname_host", sysname == "Darwin" || sysname == "Linux", "got sysname=%q want Darwin or Linux", sysname)
+		checkf("uname/sysname_host", sysname == "Darwin" || sysname == "Linux" || sysname == "Windows", "got sysname=%q want Darwin, Linux, or Windows", sysname)
 	}
 
 	if len(failures) > 0 {

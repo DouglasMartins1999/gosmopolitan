@@ -4,18 +4,18 @@
 // Validates three regressions that previously made gdu's test suite
 // (and gdu-cosmo.com --help) misbehave on the Darwin host:
 //
-//   1. AT_EACCESS divergence between the syscall and internal/syscall/unix
-//      layers. Caused exec.LookPath to reject every binary in $PATH.
+//  1. AT_EACCESS divergence between the syscall and internal/syscall/unix
+//     layers. Caused exec.LookPath to reject every binary in $PATH.
 //
-//   2. sysctlbynameInt32DarwinHost frame layout overlap. The local
-//      size_t nout and the int32 out shared the same 4 bytes, so
-//      runtime.NumCPU() always returned 0 on the Darwin host and the
-//      runtime fell back to "1 cores available".
+//  2. sysctlbynameInt32DarwinHost frame layout overlap. The local
+//     size_t nout and the int32 out shared the same 4 bytes, so
+//     runtime.NumCPU() always returned 0 on the Darwin host and the
+//     runtime fell back to "1 cores available".
 //
-//   3. SYS_STATFS not being handled in the Darwin host path. The Linux
-//      gdu pkg/device loop called unix.Statfs on synthetic mountpoints
-//      and the call either hung or returned garbage, hanging the
-//      pkg/device test suite.
+//  3. SYS_STATFS not being handled in the Darwin host path. The Linux
+//     gdu pkg/device loop called unix.Statfs on synthetic mountpoints
+//     and the call either hung or returned garbage, hanging the
+//     pkg/device test suite.
 //
 // The probe intentionally checks only stable, externally observable
 // behavior. It avoids any assumption about private layouts.
@@ -50,8 +50,13 @@ func checkf(name string, ok bool, format string, args ...any) {
 }
 
 func testLookPathBasicBinary() {
-	path, err := exec.LookPath("/bin/sh")
-	checkf("LookPath/shell", err == nil && path != "", "got path=%q err=%v", path, err)
+	exe, err := os.Executable()
+	check("LookPath/executablePath", err)
+	if err != nil {
+		return
+	}
+	path, err := exec.LookPath(exe)
+	checkf("LookPath/executable", err == nil && path == exe, "got path=%q exe=%q err=%v", path, exe, err)
 }
 
 func testLookPathRelative() {
@@ -62,8 +67,18 @@ func testLookPathRelative() {
 	}
 	defer os.RemoveAll(tmp)
 
+	exe, err := os.Executable()
+	check("LookPath/sourceExecutable", err)
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(exe)
+	check("LookPath/readExecutable", err)
+	if err != nil {
+		return
+	}
 	bin := filepath.Join(tmp, "mybin")
-	check("LookPath/writeBin", os.WriteFile(bin, []byte("#!/bin/sh\necho ok\n"), 0o755))
+	check("LookPath/writeBin", os.WriteFile(bin, data, 0o755))
 	check("LookPath/chmod", os.Chmod(bin, 0o755))
 
 	oldPath := os.Getenv("PATH")

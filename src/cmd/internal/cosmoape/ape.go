@@ -218,8 +218,10 @@ func BuildSingle(in SingleInput) ([]byte, error) {
 
 // Input is one architecture-specific ELF payload to include in an APE file.
 type Input struct {
-	ELF  []byte
-	Arch sys.ArchFamily
+	ELF      []byte
+	Arch     sys.ArchFamily
+	PEHeader []byte
+	PELfanew uint32
 }
 
 // BuildConfig configures APE generation.
@@ -367,6 +369,8 @@ func planLayout(inputs []Input, headerSize uint64, assets []ZipAsset) (layoutPla
 			ELF:          p.ELF,
 			Image:        p.Image,
 			Arch:         p.Arch,
+			PEHeader:     append([]byte(nil), input.PEHeader...),
+			PELfanew:     input.PELfanew,
 			Offset:       p.Offset,
 			Size:         p.Size,
 			MinLoad:      p.MinLoad,
@@ -563,6 +567,8 @@ type payload struct {
 	ELF          []byte
 	Image        []byte
 	Arch         sys.ArchFamily
+	PEHeader     []byte
+	PELfanew     uint32
 	Offset       uint64
 	Size         uint64
 	MinLoad      uint64
@@ -793,6 +799,17 @@ func preparePortableExecutables(payloads []payload, support SupportVector, stric
 			}
 			peImages.eLfanew = dosPEHeaderOffset
 			peImages.header = append(peImages.header[:0], payloads[i].Image[pe.offset:pe.offset+headerSize]...)
+		}
+	}
+	if effectiveSupport&SupportWindows == 0 {
+		for i := range payloads {
+			if payloads[i].Arch != sys.AMD64 || len(payloads[i].PEHeader) == 0 || payloads[i].PELfanew == 0 {
+				continue
+			}
+			peImages.eLfanew = payloads[i].PELfanew
+			peImages.header = append(peImages.header[:0], payloads[i].PEHeader...)
+			effectiveSupport |= SupportWindows
+			break
 		}
 	}
 	if effectiveSupport&SupportWindows == 0 {
@@ -1598,12 +1615,40 @@ func InputsFromAPE(image []byte) ([]Input, error) {
 		seen[start] = true
 		elfData := append([]byte(nil), image[start:end]...)
 		normalizeExtractedELFOffsets(elfData, start)
-		inputs = append(inputs, Input{
+		input := Input{
 			ELF:  elfData,
 			Arch: arch,
-		})
+		}
+		if arch == sys.AMD64 {
+			input.PELfanew, input.PEHeader, _ = clonedPEHeaderFromAPE(image)
+		}
+		inputs = append(inputs, input)
 	}
 	return inputs, nil
+}
+
+func clonedPEHeaderFromAPE(image []byte) (uint32, []byte, error) {
+	if len(image) < dosELfanewOffset+4 || !bytes.HasPrefix(image, []byte("MZ")) {
+		return 0, nil, nil
+	}
+	eLfanew := binary.LittleEndian.Uint32(image[dosELfanewOffset:])
+	if eLfanew == 0 || uint64(eLfanew) > uint64(len(image)) || uint64(len(image))-uint64(eLfanew) < 24+112 {
+		return 0, nil, nil
+	}
+	pe := image[eLfanew:]
+	if !bytes.Equal(pe[:4], []byte{'P', 'E', 0, 0}) {
+		return 0, nil, nil
+	}
+	if binary.LittleEndian.Uint16(pe[4:]) != peMachineAMD64 {
+		return 0, nil, nil
+	}
+	numberOfSections := binary.LittleEndian.Uint16(pe[6:])
+	sizeOfOptionalHeader := binary.LittleEndian.Uint16(pe[20:])
+	headerSize := 24 + uint64(sizeOfOptionalHeader) + uint64(numberOfSections)*40
+	if headerSize < 24+112 || uint64(eLfanew)+headerSize > uint64(len(image)) {
+		return 0, nil, fmt.Errorf("APE PE header overflows image")
+	}
+	return eLfanew, append([]byte(nil), image[eLfanew:uint64(eLfanew)+headerSize]...), nil
 }
 
 func archFromELFMachine(machine uint16) (sys.ArchFamily, error) {

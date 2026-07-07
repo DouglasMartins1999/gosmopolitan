@@ -22,6 +22,16 @@ func executable() (string, error) {
 		}
 		return "", ErrNotExist
 	}
+	if executableIsWindowsAbsPath(Args[0]) {
+		if executableIsExecutable(Args[0]) == nil {
+			return Args[0], nil
+		}
+		path, err := Readlink("/proc/self/exe")
+		if err == nil {
+			return stringslite.TrimSuffix(path, " (deleted)"), nil
+		}
+		return Args[0], nil
+	}
 	if Args[0][0] == '/' {
 		if executableIsExecutable(Args[0]) == nil {
 			return Args[0], nil
@@ -33,7 +43,7 @@ func executable() (string, error) {
 		return Args[0], nil
 	}
 	for i := 1; i < len(Args[0]); i++ {
-		if IsPathSeparator(Args[0][i]) {
+		if IsPathSeparator(Args[0][i]) || Args[0][i] == '\\' {
 			cwd, cwdErr := Getwd()
 			if cwdErr != nil {
 				return "", cwdErr
@@ -71,6 +81,10 @@ func executable() (string, error) {
 	return "", ErrNotExist
 }
 
+func executableIsWindowsAbsPath(path string) bool {
+	return len(path) >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/')
+}
+
 func executablePathList(pathList string) []string {
 	if pathList == "" {
 		return nil
@@ -103,6 +117,9 @@ func executableIsExecutable(path string) error {
 	mode := stat.Mode()
 	if !mode.IsRegular() {
 		return ErrPermission
+	}
+	if executableIsWindowsAbsPath(path) {
+		return nil
 	}
 	if (mode & 0111) == 0 {
 		return ErrPermission

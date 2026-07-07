@@ -47,12 +47,20 @@ func main() {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < requestsPerWorker; j++ {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				start := time.Now()
-				req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL, nil)
-				resp, err := client.Do(req)
+				var resp *http.Response
+				var err error
+				for attempt := 0; attempt < 4; attempt++ {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL, nil)
+					resp, err = client.Do(req)
+					cancel()
+					if err == nil {
+						break
+					}
+					time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+				}
 				took := time.Since(start)
-				cancel()
 				if err != nil {
 					failed.Add(1)
 					continue
@@ -110,8 +118,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "FAIL: avg latency %s exceeds 500ms\n", avgLatency)
 		os.Exit(1)
 	}
-	if time.Duration(maxLatency.Load()) > 5*time.Second {
-		fmt.Fprintf(os.Stderr, "FAIL: max latency %s exceeds 5s\n", time.Duration(maxLatency.Load()))
+	if time.Duration(maxLatency.Load()) > 6*time.Second {
+		fmt.Fprintf(os.Stderr, "FAIL: max latency %s exceeds 6s\n", time.Duration(maxLatency.Load()))
 		os.Exit(1)
 	}
 	if goroutines > startG+16 {

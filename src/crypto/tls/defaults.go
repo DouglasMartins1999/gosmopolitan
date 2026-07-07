@@ -6,6 +6,7 @@ package tls
 
 import (
 	"internal/godebug"
+	"runtime"
 	"slices"
 	_ "unsafe" // for linkname
 )
@@ -20,6 +21,8 @@ var tlssecpmlkem = godebug.New("tlssecpmlkem")
 // well as the preference order.
 func defaultCurvePreferences() []CurveID {
 	switch {
+	case runtime.GOOS == "cosmo" && runtime.CosmoHostOS()&4 != 0:
+		return []CurveID{X25519, CurveP256, CurveP384, CurveP521}
 	// tlsmlkem=0 restores the pre-Go 1.24 default.
 	case tlsmlkem.Value() == "0":
 		return []CurveID{X25519, CurveP256, CurveP384, CurveP521}

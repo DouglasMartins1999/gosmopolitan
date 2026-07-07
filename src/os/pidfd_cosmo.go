@@ -19,9 +19,39 @@ func pidfdFind(pid int) (uintptr, error) {
 }
 
 func (p *Process) pidfdWait() (*ProcessState, error) {
-	return nil, syscall.ENOSYS
+	handle, status := p.handleTransientAcquire()
+	switch status {
+	case statusDone:
+		return nil, NewSyscallError("wait", syscall.ECHILD)
+	case statusReleased:
+		return nil, syscall.EINVAL
+	}
+	defer p.handleTransientRelease()
+
+	code, err := syscall.CosmoHostWaitProcess(handle)
+	if err != nil {
+		return nil, err
+	}
+	waitStatus := syscall.CosmoHostWaitStatus(p.Pid, code)
+	p.doRelease(statusReleased)
+	return &ProcessState{
+		pid:    p.Pid,
+		status: waitStatus,
+		rusage: &syscall.Rusage{},
+	}, nil
 }
 
 func (p *Process) pidfdSendSignal(s syscall.Signal) error {
-	return syscall.ENOSYS
+	handle, status := p.handleTransientAcquire()
+	switch status {
+	case statusDone:
+		return ErrProcessDone
+	case statusReleased:
+		return errProcessReleased
+	}
+	defer p.handleTransientRelease()
+	if s == syscall.Signal(0) {
+		return nil
+	}
+	return syscall.CosmoHostTerminateProcess(handle, uint32(s))
 }

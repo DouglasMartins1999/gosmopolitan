@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -27,6 +28,9 @@ func findExecutable(file string) error {
 	m := d.Mode()
 	if m.IsDir() {
 		return syscall.EISDIR
+	}
+	if runtime.GOOS == "cosmo" && isWindowsAbsPath(file) {
+		return nil
 	}
 	err = unix.Eaccess(file, unix.X_OK)
 	// ENOSYS means Eaccess is not available or not implemented.
@@ -50,12 +54,18 @@ func lookPath(file string) (string, error) {
 		return "", &Error{file, err}
 	}
 
-	if strings.Contains(file, "/") {
+	if strings.Contains(file, "/") || runtime.GOOS == "cosmo" && (isWindowsAbsPath(file) || strings.Contains(file, `\`)) {
 		err := findExecutable(file)
 		if err == nil {
 			return file, nil
 		}
 		return "", &Error{file, err}
+	}
+	if runtime.GOOS == "cosmo" && syscall.CosmoHostWindows() {
+		path := filepath.Join(".", file)
+		if err := findExecutable(path); err == nil {
+			return path, nil
+		}
 	}
 	path := os.Getenv("PATH")
 	for _, dir := range filepath.SplitList(path) {
@@ -75,6 +85,10 @@ func lookPath(file string) (string, error) {
 		}
 	}
 	return "", &Error{file, ErrNotFound}
+}
+
+func isWindowsAbsPath(path string) bool {
+	return len(path) >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/')
 }
 
 // lookExtensions is a no-op on non-Windows platforms, since

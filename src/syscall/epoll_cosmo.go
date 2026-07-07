@@ -93,7 +93,7 @@ func epollCloseFD(fd int) (uintptr, uintptr, Errno) {
 
 //go:nosplit
 func handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6 uintptr) (uintptr, uintptr, Errno) {
-	if !CosmoDarwinHost() {
+	if !CosmoDarwinHost() && !cosmoHostWindows() {
 		return 0, 0, ENOSYS
 	}
 	if trap == SYS_EPOLL_CREATE1 {
@@ -186,6 +186,9 @@ func emulatedEpollWait(epfd int, eventsPtr uintptr, maxEvents int, timeoutMs int
 	if eventsPtr == 0 || maxEvents <= 0 {
 		return 0, 0, EINVAL
 	}
+	if cosmoHostWindows() {
+		return emulatedEpollWaitWindows(inst, eventsPtr, maxEvents, timeoutMs)
+	}
 
 	inst.mu.Lock()
 	watches := make(map[int]epollWatch, len(inst.watches))
@@ -268,6 +271,67 @@ func emulatedEpollWait(epfd int, eventsPtr uintptr, maxEvents int, timeoutMs int
 		}
 
 		if errno := darwinHostSleepNs(sleepNs); errno != 0 {
+			return 0, 0, errno
+		}
+	}
+}
+
+func emulatedEpollWaitWindows(inst *epollInstance, eventsPtr uintptr, maxEvents int, timeoutMs int) (uintptr, uintptr, Errno) {
+	remainingNs := int64(timeoutMs) * 1_000_000
+	for {
+		if atomic.LoadUint32(&inst.closed) != 0 {
+			return 0, 0, EBADF
+		}
+		inst.mu.Lock()
+		watches := make(map[int]epollWatch, len(inst.watches))
+		for fd, watch := range inst.watches {
+			watches[fd] = watch
+		}
+		inst.mu.Unlock()
+
+		out := unsafe.Slice((*EpollEvent)(unsafe.Pointer(eventsPtr)), maxEvents)
+		n := 0
+		for fd, watch := range watches {
+			if n >= maxEvents {
+				break
+			}
+			var revents uint32
+			if watch.events&EPOLLIN != 0 {
+				if ready, errno, ok := cosmoHostPipeReadable(fd); ok {
+					if errno != 0 {
+						return 0, 0, errno
+					}
+					if ready {
+						revents |= EPOLLIN
+					}
+				}
+			}
+			if watch.events&EPOLLOUT != 0 {
+				revents |= EPOLLOUT
+			}
+			if revents == 0 {
+				continue
+			}
+			out[n] = EpollEvent{Events: revents, Fd: watch.data}
+			n++
+		}
+		if n > 0 {
+			return uintptr(n), 0, 0
+		}
+		if timeoutMs == 0 {
+			return 0, 0, 0
+		}
+		sleepNs := int64(epollPollInterval)
+		if timeoutMs > 0 {
+			if remainingNs <= 0 {
+				return 0, 0, 0
+			}
+			if remainingNs < sleepNs {
+				sleepNs = remainingNs
+			}
+			remainingNs -= sleepNs
+		}
+		if errno := cosmoHostSleepNs(sleepNs); errno != 0 {
 			return 0, 0, errno
 		}
 	}

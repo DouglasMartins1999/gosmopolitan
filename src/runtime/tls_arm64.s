@@ -18,8 +18,8 @@
 TEXT runtime·load_g(SB),NOSPLIT,$0
 #ifdef GOOS_cosmo
 	MOVW	runtime·libc___hostos(SB), R1
-	CMP	$_HOSTXNU, R1
-	BNE	load_g_non_darwin
+	ANDS	$_HOSTXNU, R1, ZR
+	BEQ	load_g_non_darwin
 
 	MRS_TPIDRRO_EL0_R0
 	AND	$0xfffffffffffffff8, R0
@@ -52,8 +52,8 @@ nocgo:
 TEXT runtime·save_g(SB),NOSPLIT,$0
 #ifdef GOOS_cosmo
 	MOVW	runtime·libc___hostos(SB), R1
-	CMP	$_HOSTXNU, R1
-	BNE	save_g_non_darwin
+	ANDS	$_HOSTXNU, R1, ZR
+	BEQ	save_g_non_darwin
 
 	MRS_TPIDRRO_EL0_R0
 	AND	$0xfffffffffffffff8, R0

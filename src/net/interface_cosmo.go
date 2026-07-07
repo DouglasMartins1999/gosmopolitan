@@ -20,6 +20,13 @@ func interfaceTable(ifindex int) ([]Interface, error) {
 	if cosmo.IsLinux() {
 		return interfaceTableLinux(ifindex)
 	}
+	if cosmo.IsWindows() {
+		ift, err := interfaceTableWindows(ifindex)
+		if err == nil && len(ift) > 0 {
+			return ift, nil
+		}
+		return interfaceTableFallback(ifindex)
+	}
 	// Try sysctl NET_RT_IFLIST on non-Linux platforms (macOS, BSD).
 	// This avoids getifaddrs/dlsym which requires a codesigned APE loader.
 	ift, err := interfaceTableDarwin(ifindex)
@@ -83,6 +90,13 @@ func interfaceTableFallback(ifindex int) ([]Interface, error) {
 func interfaceAddrTable(ifi *Interface) ([]Addr, error) {
 	if cosmo.IsLinux() {
 		return interfaceAddrTableLinux(ifi)
+	}
+	if cosmo.IsWindows() {
+		ifat, err := interfaceAddrTableWindows(ifi)
+		if err == nil && len(ifat) > 0 {
+			return ifat, nil
+		}
+		return interfaceAddrTableFallback(ifi)
 	}
 	ifat, err := interfaceAddrTableDarwin(ifi)
 	if err == nil && len(ifat) > 0 {
@@ -166,6 +180,75 @@ func interfaceAddrTableFallback(ifi *Interface) ([]Addr, error) {
 		&IPNet{IP: IPv4(127, 0, 0, 1), Mask: CIDRMask(8, 32)},
 		&IPNet{IP: IPv6loopback, Mask: CIDRMask(128, 128)},
 	}, nil
+}
+
+func interfaceTableWindows(ifindex int) ([]Interface, error) {
+	hostIfs, err := syscall.CosmoHostInterfaces()
+	if err != nil {
+		return nil, err
+	}
+	var ift []Interface
+	for _, hostIf := range hostIfs {
+		if ifindex != 0 && ifindex != hostIf.Index {
+			continue
+		}
+		ifi := Interface{
+			Index:        hostIf.Index,
+			Name:         hostIf.Name,
+			MTU:          hostIf.MTU,
+			HardwareAddr: HardwareAddr(hostIf.HardwareAddr),
+			Flags:        windowsInterfaceFlags(hostIf.Flags),
+		}
+		ift = append(ift, ifi)
+		if ifindex == ifi.Index {
+			break
+		}
+	}
+	return ift, nil
+}
+
+func interfaceAddrTableWindows(ifi *Interface) ([]Addr, error) {
+	hostIfs, err := syscall.CosmoHostInterfaces()
+	if err != nil {
+		return nil, err
+	}
+	var ifat []Addr
+	for _, hostIf := range hostIfs {
+		if ifi != nil && ifi.Index != hostIf.Index {
+			continue
+		}
+		for _, a := range hostIf.Addrs {
+			switch a.IPLen {
+			case IPv4len:
+				ifat = append(ifat, &IPNet{IP: IPv4(a.IP[12], a.IP[13], a.IP[14], a.IP[15]), Mask: CIDRMask(a.Prefix, 8*IPv4len)})
+			case IPv6len:
+				ip := make(IP, IPv6len)
+				copy(ip, a.IP[:])
+				ifat = append(ifat, &IPNet{IP: ip, Mask: CIDRMask(a.Prefix, 8*IPv6len)})
+			}
+		}
+	}
+	return ifat, nil
+}
+
+func windowsInterfaceFlags(raw int) Flags {
+	var f Flags
+	if raw&syscall.CosmoHostIfFlagUp != 0 {
+		f |= FlagUp | FlagRunning
+	}
+	if raw&syscall.CosmoHostIfFlagBroadcast != 0 {
+		f |= FlagBroadcast
+	}
+	if raw&syscall.CosmoHostIfFlagLoopback != 0 {
+		f |= FlagLoopback
+	}
+	if raw&syscall.CosmoHostIfFlagPointToPoint != 0 {
+		f |= FlagPointToPoint
+	}
+	if raw&syscall.CosmoHostIfFlagMulticast != 0 {
+		f |= FlagMulticast
+	}
+	return f
 }
 
 // linkFlags converts raw interface flags to Go Flags.

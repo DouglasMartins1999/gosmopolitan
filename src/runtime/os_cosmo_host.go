@@ -18,6 +18,7 @@ import (
 
 //go:cgo_import_dynamic runtime._CloseHandle CloseHandle%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._CommandLineToArgvW CommandLineToArgvW%2 "shell32.dll"
+//go:cgo_import_dynamic runtime._CreateIoCompletionPort CreateIoCompletionPort%4 "kernel32.dll"
 //go:cgo_import_dynamic runtime._CreateThread CreateThread%6 "kernel32.dll"
 //go:cgo_import_dynamic runtime._ExitProcess ExitProcess%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._ExitThread ExitThread%1 "kernel32.dll"
@@ -25,13 +26,16 @@ import (
 //go:cgo_import_dynamic runtime._GetCommandLineW GetCommandLineW%0 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetCurrentThreadId GetCurrentThreadId%0 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetEnvironmentStringsW GetEnvironmentStringsW%0 "kernel32.dll"
+//go:cgo_import_dynamic runtime._GetLastError GetLastError%0 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetProcAddress GetProcAddress%2 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetProcessAffinityMask GetProcessAffinityMask%3 "kernel32.dll"
+//go:cgo_import_dynamic runtime._GetQueuedCompletionStatusEx GetQueuedCompletionStatusEx%6 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetSystemTimeAsFileTime GetSystemTimeAsFileTime%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetSystemInfo GetSystemInfo%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetStdHandle GetStdHandle%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._LoadLibraryExW LoadLibraryExW%3 "kernel32.dll"
 //go:cgo_import_dynamic runtime._LocalFree LocalFree%1 "kernel32.dll"
+//go:cgo_import_dynamic runtime._PostQueuedCompletionStatus PostQueuedCompletionStatus%4 "kernel32.dll"
 //go:cgo_import_dynamic runtime._ProcessPrng ProcessPrng%2 "bcryptprimitives.dll"
 //go:cgo_import_dynamic runtime._QueryPerformanceCounter QueryPerformanceCounter%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._QueryPerformanceFrequency QueryPerformanceFrequency%1 "kernel32.dll"
@@ -70,43 +74,44 @@ type cosmoHostSystemInfo struct {
 const cosmoHostCurrentProcess = ^uintptr(0)
 
 var (
-	_CloseHandle               stdFunction
-	_CreateThread              stdFunction
-	_ExitProcess               stdFunction
-	_ExitThread                stdFunction
-	_FreeEnvironmentStringsW   stdFunction
-	_GetCommandLineW           stdFunction
-	_GetCurrentThreadId        stdFunction
-	_GetEnvironmentStringsW    stdFunction
-	_GetProcAddress            stdFunction
-	_GetProcessAffinityMask    stdFunction
-	_GetSystemTimeAsFileTime   stdFunction
-	_GetSystemInfo             stdFunction
-	_GetStdHandle              stdFunction
-	_LoadLibraryExW            stdFunction
-	_LocalFree                 stdFunction
-	_ProcessPrng               stdFunction
-	_QueryPerformanceCounter   stdFunction
-	_QueryPerformanceFrequency stdFunction
-	_Sleep                     stdFunction
-	_SwitchToThread            stdFunction
-	_TlsAlloc                  stdFunction
-	_VirtualAlloc              stdFunction
-	_VirtualFree               stdFunction
-	_WriteFile                 stdFunction
-	_CommandLineToArgvW        stdFunction
+	_CloseHandle                 stdFunction
+	_CreateIoCompletionPort      stdFunction
+	_CreateThread                stdFunction
+	_ExitProcess                 stdFunction
+	_ExitThread                  stdFunction
+	_FreeEnvironmentStringsW     stdFunction
+	_GetCommandLineW             stdFunction
+	_GetCurrentThreadId          stdFunction
+	_GetEnvironmentStringsW      stdFunction
+	_GetLastError                stdFunction
+	_GetProcAddress              stdFunction
+	_GetProcessAffinityMask      stdFunction
+	_GetQueuedCompletionStatusEx stdFunction
+	_GetSystemTimeAsFileTime     stdFunction
+	_GetSystemInfo               stdFunction
+	_GetStdHandle                stdFunction
+	_LoadLibraryExW              stdFunction
+	_LocalFree                   stdFunction
+	_PostQueuedCompletionStatus  stdFunction
+	_ProcessPrng                 stdFunction
+	_QueryPerformanceCounter     stdFunction
+	_QueryPerformanceFrequency   stdFunction
+	_Sleep                       stdFunction
+	_SwitchToThread              stdFunction
+	_TlsAlloc                    stdFunction
+	_VirtualAlloc                stdFunction
+	_VirtualFree                 stdFunction
+	_WriteFile                   stdFunction
+	_CommandLineToArgvW          stdFunction
 )
-
-//go:noescape
-func cosmoStdcall(call *cosmoHostCall)
 
 //go:nosplit
 //go:nowritebarrierrec
 func cosmoStdcallNoG(fn stdFunction, args ...uintptr) uintptr {
-	if len(args) > 8 {
+	if len(args) > 16 {
 		throw("too many arguments to cosmoStdcallNoG")
 	}
-	var argv [8]uintptr
+	var argv [16]uintptr
 	for i := range args {
 		argv[i] = args[i]
 	}
@@ -117,8 +122,136 @@ func cosmoStdcallNoG(fn stdFunction, args ...uintptr) uintptr {
 	if len(args) > 0 {
 		call.Args = uintptr(abi.NoEscape(unsafe.Pointer(&argv[0])))
 	}
-	cosmoStdcall(&call)
+	systemstack(func() {
+		cosmoStdcall(&call)
+	})
 	return call.R1
+}
+
+//go:linkname syscall_runtimeCosmoStdcallNoG syscall.runtimeCosmoStdcallNoG
+func syscall_runtimeCosmoStdcallNoG(fn stdFunction, args ...uintptr) uintptr {
+	return cosmoStdcallNoG(fn, args...)
+}
+
+//go:nosplit
+//go:linkname syscall_runtimeCosmoStdcall1NoG syscall.runtimeCosmoStdcall1NoG
+func syscall_runtimeCosmoStdcall1NoG(fn stdFunction, a0 uintptr) uintptr {
+	argv := [1]uintptr{a0}
+	call := cosmoHostCall{
+		Fn:   uintptr(unsafe.Pointer(fn)),
+		N:    1,
+		Args: uintptr(unsafe.Pointer(&argv[0])),
+	}
+	systemstack(func() {
+		cosmoStdcall(&call)
+	})
+	return call.R1
+}
+
+//go:nosplit
+//go:linkname syscall_runtimeCosmoStdcall3NoG syscall.runtimeCosmoStdcall3NoG
+func syscall_runtimeCosmoStdcall3NoG(fn stdFunction, a0, a1, a2 uintptr) uintptr {
+	argv := [3]uintptr{a0, a1, a2}
+	call := cosmoHostCall{
+		Fn:   uintptr(unsafe.Pointer(fn)),
+		N:    3,
+		Args: uintptr(unsafe.Pointer(&argv[0])),
+	}
+	systemstack(func() {
+		cosmoStdcall(&call)
+	})
+	return call.R1
+}
+
+//go:nosplit
+//go:linkname syscall_runtimeCosmoStdcall5NoG syscall.runtimeCosmoStdcall5NoG
+func syscall_runtimeCosmoStdcall5NoG(fn stdFunction, a0, a1, a2, a3, a4 uintptr) uintptr {
+	argv := [5]uintptr{a0, a1, a2, a3, a4}
+	call := cosmoHostCall{
+		Fn:   uintptr(unsafe.Pointer(fn)),
+		N:    5,
+		Args: uintptr(unsafe.Pointer(&argv[0])),
+	}
+	systemstack(func() {
+		cosmoStdcall(&call)
+	})
+	return call.R1
+}
+
+//go:nosplit
+//go:linkname syscall_runtimeCosmoStdcall10NoG syscall.runtimeCosmoStdcall10NoG
+func syscall_runtimeCosmoStdcall10NoG(fn stdFunction, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9 uintptr) uintptr {
+	argv := [10]uintptr{a0, a1, a2, a3, a4, a5, a6, a7, a8, a9}
+	call := cosmoHostCall{
+		Fn:   uintptr(unsafe.Pointer(fn)),
+		N:    10,
+		Args: uintptr(unsafe.Pointer(&argv[0])),
+	}
+	systemstack(func() {
+		cosmoStdcall(&call)
+	})
+	return call.R1
+}
+
+//go:linkname syscall_runtimeCosmoLoadSystemLibraryProc syscall.runtimeCosmoLoadSystemLibraryProc
+func syscall_runtimeCosmoLoadSystemLibraryProc(lib *uint16, name *byte) uintptr {
+	if goarch.ArchFamily != goarch.AMD64 {
+		return 0
+	}
+	h := cosmoStdcallNoG(_LoadLibraryExW, uintptr(unsafe.Pointer(lib)), 0, _loadLibrarySearchSystem32)
+	if h == 0 {
+		return 0
+	}
+	return cosmoStdcallNoG(_GetProcAddress, h, uintptr(unsafe.Pointer(name)))
+}
+
+//go:linkname internal_nt_runtimeCosmoLoadSystemLibrary internal/nt.runtimeCosmoLoadSystemLibrary
+func internal_nt_runtimeCosmoLoadSystemLibrary(lib *uint16) uintptr {
+	if goarch.ArchFamily != goarch.AMD64 {
+		return 0
+	}
+	return cosmoStdcallNoG(_LoadLibraryExW, uintptr(unsafe.Pointer(lib)), 0, _loadLibrarySearchSystem32)
+}
+
+//go:linkname internal_nt_runtimeCosmoGetProcAddress internal/nt.runtimeCosmoGetProcAddress
+func internal_nt_runtimeCosmoGetProcAddress(h uintptr, name *byte) uintptr {
+	if goarch.ArchFamily != goarch.AMD64 {
+		return 0
+	}
+	return cosmoStdcallNoG(_GetProcAddress, h, uintptr(unsafe.Pointer(name)))
+}
+
+//go:linkname internal_nt_runtimeCosmoStdcallNoG internal/nt.runtimeCosmoStdcallNoG
+func internal_nt_runtimeCosmoStdcallNoG(fn stdFunction, args ...uintptr) uintptr {
+	return cosmoStdcallNoG(fn, args...)
+}
+
+//go:linkname internal_nt_runtimeCosmoDarwinDlsym internal/nt.runtimeCosmoDarwinDlsym
+func internal_nt_runtimeCosmoDarwinDlsym(name *byte) uintptr {
+	return cosmoDarwinResolveSymbol(name)
+}
+
+//go:linkname internal_nt_runtimeCosmoDarwinCall internal/nt.runtimeCosmoDarwinCall
+func internal_nt_runtimeCosmoDarwinCall(fn uintptr, args ...uintptr) uintptr {
+	switch len(args) {
+	case 0:
+		return syslibCall2(fn, 0, 0)
+	case 1:
+		return syslibCall2(fn, args[0], 0)
+	case 2:
+		return syslibCall2(fn, args[0], args[1])
+	case 3:
+		return syslibCall3(fn, args[0], args[1], args[2])
+	case 4:
+		return syslibCall6(fn, args[0], args[1], args[2], args[3], 0, 0)
+	case 5:
+		return syslibCall6(fn, args[0], args[1], args[2], args[3], args[4], 0)
+	case 6:
+		return syslibCall6(fn, args[0], args[1], args[2], args[3], args[4], args[5])
+	default:
+		throw("too many arguments to runtimeCosmoDarwinCall")
+	}
+	return 0
 }
 
 const (
@@ -130,36 +263,52 @@ const (
 	_pageNoAccess  = 0x0001
 	_pageReadWrite = 0x0004
 
+	_errorNotEnoughMemory = 8
+	_errorCommitmentLimit = 1455
+
 	_loadLibrarySearchSystem32 = 0x00000800
 )
 
 var (
-	kernel32dll              = [...]uint16{'k', 'e', 'r', 'n', 'e', 'l', '3', '2', '.', 'd', 'l', 'l', 0}
-	waitOnAddressName        = [...]byte{'W', 'a', 'i', 't', 'O', 'n', 'A', 'd', 'd', 'r', 'e', 's', 's', 0}
-	wakeByAddressSingleName  = [...]byte{'W', 'a', 'k', 'e', 'B', 'y', 'A', 'd', 'd', 'r', 'e', 's', 's', 'S', 'i', 'n', 'g', 'l', 'e', 0}
-	wakeByAddressAllName     = [...]byte{'W', 'a', 'k', 'e', 'B', 'y', 'A', 'd', 'd', 'r', 'e', 's', 's', 'A', 'l', 'l', 0}
-	cosmoHostWaitOnAddress   stdFunction
-	cosmoHostWakeAddressOne  stdFunction
-	cosmoHostWakeAddressAll  stdFunction
+	kernel32dll             = [...]uint16{'k', 'e', 'r', 'n', 'e', 'l', '3', '2', '.', 'd', 'l', 'l', 0}
+	kernelbasedll           = [...]uint16{'K', 'e', 'r', 'n', 'e', 'l', 'B', 'a', 's', 'e', '.', 'd', 'l', 'l', 0}
+	waitOnAddressName       = [...]byte{'W', 'a', 'i', 't', 'O', 'n', 'A', 'd', 'd', 'r', 'e', 's', 's', 0}
+	wakeByAddressSingleName = [...]byte{'W', 'a', 'k', 'e', 'B', 'y', 'A', 'd', 'd', 'r', 'e', 's', 's', 'S', 'i', 'n', 'g', 'l', 'e', 0}
+	wakeByAddressAllName    = [...]byte{'W', 'a', 'k', 'e', 'B', 'y', 'A', 'd', 'd', 'r', 'e', 's', 's', 'A', 'l', 'l', 0}
+	cosmoHostWaitOnAddress  stdFunction
+	cosmoHostWakeAddressOne stdFunction
+	cosmoHostWakeAddressAll stdFunction
 )
 
 func cosmoHostInitOptionalSymbols() {
 	if !cosmoHostABIAvailable() || !cosmoIsWindows() {
 		return
 	}
-	lib := cosmoStdcallNoG(_LoadLibraryExW, uintptr(unsafe.Pointer(&kernel32dll[0])), 0, _loadLibrarySearchSystem32)
-	if lib == 0 {
-		return
+	libs := [...]uintptr{
+		uintptr(unsafe.Pointer(&kernel32dll[0])),
+		uintptr(unsafe.Pointer(&kernelbasedll[0])),
 	}
-	wait := cosmoStdcallNoG(_GetProcAddress, lib, uintptr(unsafe.Pointer(&waitOnAddressName[0])))
-	wakeOne := cosmoStdcallNoG(_GetProcAddress, lib, uintptr(unsafe.Pointer(&wakeByAddressSingleName[0])))
-	wakeAll := cosmoStdcallNoG(_GetProcAddress, lib, uintptr(unsafe.Pointer(&wakeByAddressAllName[0])))
-	if wait == 0 || wakeOne == 0 || wakeAll == 0 {
-		return
+	var wait, wakeOne, wakeAll uintptr
+	for _, name := range libs {
+		lib := cosmoStdcallNoG(_LoadLibraryExW, name, 0, _loadLibrarySearchSystem32)
+		if lib == 0 {
+			continue
+		}
+		wait = cosmoStdcallNoG(_GetProcAddress, lib, uintptr(unsafe.Pointer(&waitOnAddressName[0])))
+		wakeOne = cosmoStdcallNoG(_GetProcAddress, lib, uintptr(unsafe.Pointer(&wakeByAddressSingleName[0])))
+		wakeAll = cosmoStdcallNoG(_GetProcAddress, lib, uintptr(unsafe.Pointer(&wakeByAddressAllName[0])))
+		if wait != 0 && wakeOne != 0 && wakeAll != 0 {
+			break
+		}
+		wait = 0
+		wakeOne = 0
+		wakeAll = 0
 	}
-	cosmoHostWaitOnAddress = stdFunction(unsafe.Pointer(wait))
-	cosmoHostWakeAddressOne = stdFunction(unsafe.Pointer(wakeOne))
-	cosmoHostWakeAddressAll = stdFunction(unsafe.Pointer(wakeAll))
+	if wait != 0 && wakeOne != 0 && wakeAll != 0 {
+		cosmoHostWaitOnAddress = stdFunction(unsafe.Pointer(wait))
+		cosmoHostWakeAddressOne = stdFunction(unsafe.Pointer(wakeOne))
+		cosmoHostWakeAddressAll = stdFunction(unsafe.Pointer(wakeAll))
+	}
 }
 
 //go:nosplit
@@ -171,7 +320,7 @@ func cosmoHostFutexSleepFallback(addr *uint32, val uint32, ns int64) {
 		tries = uintptr(ns/1e6) + 1
 	}
 	for *addr == val {
-		cosmoStdcallNoG(_SwitchToThread)
+		cosmoStdcallNoG(_Sleep, 1)
 		tries--
 		if tries == 0 {
 			return
@@ -190,8 +339,22 @@ func cosmoHostSysUnusedOS(v unsafe.Pointer, n uintptr) bool {
 	if !cosmoHostABIAvailable() || !cosmoIsWindows() {
 		return false
 	}
-	if cosmoStdcallNoG(_VirtualFree, uintptr(v), n, _memDecommit) == 0 {
-		throw("runtime: failed to decommit pages")
+	if cosmoStdcallNoG(_VirtualFree, uintptr(v), n, _memDecommit) != 0 {
+		return true
+	}
+
+	for n > 0 {
+		small := n
+		for small >= 4096 && cosmoStdcallNoG(_VirtualFree, uintptr(v), small, _memDecommit) == 0 {
+			small /= 2
+			small &^= 4096 - 1
+		}
+		if small < 4096 {
+			print("runtime: VirtualFree of ", small, " bytes failed with errno=", cosmoHostGetLastError(), "\n")
+			throw("runtime: failed to decommit pages")
+		}
+		v = add(v, small)
+		n -= small
 	}
 	return true
 }
@@ -201,8 +364,30 @@ func cosmoHostSysUsedOS(v unsafe.Pointer, n uintptr) bool {
 		return false
 	}
 	p := cosmoStdcallNoG(_VirtualAlloc, uintptr(v), n, _memCommit, _pageReadWrite)
-	if p != uintptr(v) {
-		throw("runtime: failed to commit pages")
+	if p == uintptr(v) {
+		return true
+	}
+
+	k := n
+	for k > 0 {
+		small := k
+		for small >= 4096 && cosmoStdcallNoG(_VirtualAlloc, uintptr(v), small, _memCommit, _pageReadWrite) == 0 {
+			small /= 2
+			small &^= 4096 - 1
+		}
+		if small < 4096 {
+			errno := cosmoHostGetLastError()
+			switch errno {
+			case _errorNotEnoughMemory, _errorCommitmentLimit:
+				print("runtime: VirtualAlloc of ", n, " bytes failed with errno=", errno, "\n")
+				throw("out of memory")
+			default:
+				print("runtime: VirtualAlloc of ", small, " bytes failed with errno=", errno, "\n")
+				throw("runtime: failed to commit pages")
+			}
+		}
+		v = add(v, small)
+		k -= small
 	}
 	return true
 }
@@ -215,6 +400,14 @@ func cosmoHostSysFreeOS(v unsafe.Pointer, n uintptr) bool {
 		throw("runtime: failed to release pages")
 	}
 	return true
+}
+
+//go:nosplit
+func cosmoHostGetLastError() uint32 {
+	if _GetLastError == nil {
+		return 0
+	}
+	return uint32(cosmoStdcallNoG(_GetLastError))
 }
 
 func cosmoHostSysFaultOS(v unsafe.Pointer, n uintptr) bool {

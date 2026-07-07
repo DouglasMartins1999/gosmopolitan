@@ -2,10 +2,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build cosmo && amd64
+//go:build cosmo
 
-// Package nt provides access to Windows NT API functions via
-// Cosmopolitan Libc's Windows emulation layer.
+// Package nt provides access to host dynamic library functions used by
+// GOOS=cosmo support packages.
 package nt
 
 import (
@@ -14,36 +14,44 @@ import (
 	"unsafe"
 )
 
-// ntIsWindows is 1 if running on Windows, 0 otherwise.
-// Set by init() and readable from assembly.
-var ntIsWindows uint32
+type stdFunction unsafe.Pointer
 
-func init() {
-	if cosmo.IsWindows() {
-		ntIsWindows = 1
-	}
-	resolveWindowsAPIs()
-}
+//go:linkname runtimeCosmoLoadSystemLibrary
+func runtimeCosmoLoadSystemLibrary(lib *uint16) uintptr
+
+//go:linkname runtimeCosmoGetProcAddress
+func runtimeCosmoGetProcAddress(h uintptr, name *byte) uintptr
+
+//go:linkname runtimeCosmoStdcallNoG
+func runtimeCosmoStdcallNoG(fn stdFunction, args ...uintptr) uintptr
+
+//go:linkname runtimeCosmoDarwinDlsym
+func runtimeCosmoDarwinDlsym(name *byte) uintptr
+
+//go:linkname runtimeCosmoDarwinCall
+func runtimeCosmoDarwinCall(fn uintptr, args ...uintptr) uintptr
 
 // LoadLibrary loads a DLL into the process address space.
 func LoadLibrary(name string) (uintptr, error) {
-	p, err := BytePtrFromString(name)
-	if err != nil {
-		return 0, err
+	if cosmo.IsWindows() {
+		p, err := UTF16PtrFromString(name)
+		if err != nil {
+			return 0, err
+		}
+		h := runtimeCosmoLoadSystemLibrary(p)
+		if h == 0 {
+			return 0, fmt.Errorf("nt: LoadLibraryExW(%q) failed", name)
+		}
+		return h, nil
 	}
-	h, _, _ := loadlibrary(unsafe.Pointer(p))
-	if h == 0 {
-		return 0, errno()
+	if cosmo.IsDarwin() {
+		return 1, nil
 	}
-	return h, nil
+	return 0, fmt.Errorf("nt: host dynamic loading is unavailable")
 }
 
 // FreeLibrary frees a loaded DLL.
 func FreeLibrary(h uintptr) error {
-	r, _, _ := freelibrary(h)
-	if r == 0 {
-		return errno()
-	}
 	return nil
 }
 
@@ -53,35 +61,33 @@ func GetProcAddress(h uintptr, name string) (uintptr, error) {
 	if err != nil {
 		return 0, err
 	}
-	addr, _, _ := getprocaddress(h, unsafe.Pointer(p))
+	var addr uintptr
+	if cosmo.IsWindows() {
+		addr = runtimeCosmoGetProcAddress(h, p)
+	} else if cosmo.IsDarwin() {
+		addr = runtimeCosmoDarwinDlsym(p)
+	}
 	if addr == 0 {
-		return 0, errno()
+		return 0, fmt.Errorf("nt: GetProcAddress(%q) failed", name)
 	}
 	return addr, nil
 }
 
 // SyscallN calls a function with the given arguments.
 func SyscallN(trap uintptr, args ...uintptr) (r1, r2 uintptr, err error) {
-	// This is a simplified implementation that handles up to 6 arguments.
-	switch len(args) {
-	case 0:
-		r1, r2, _ = syscalln0(trap)
-	case 1:
-		r1, r2, _ = syscalln1(trap, args[0])
-	case 2:
-		r1, r2, _ = syscalln2(trap, args[0], args[1])
-	case 3:
-		r1, r2, _ = syscalln3(trap, args[0], args[1], args[2])
-	case 4:
-		r1, r2, _ = syscalln4(trap, args[0], args[1], args[2], args[3])
-	case 5:
-		r1, r2, _ = syscalln5(trap, args[0], args[1], args[2], args[3], args[4])
-	case 6:
-		r1, r2, _ = syscalln6(trap, args[0], args[1], args[2], args[3], args[4], args[5])
-	default:
-		return 0, 0, errno()
+	if len(args) > 8 {
+		return 0, 0, fmt.Errorf("nt: too many syscall arguments")
 	}
-	return r1, r2, nil
+	if cosmo.IsDarwin() {
+		if len(args) > 6 {
+			return 0, 0, fmt.Errorf("nt: too many darwin syscall arguments")
+		}
+		return runtimeCosmoDarwinCall(trap, args...), 0, nil
+	}
+	if !cosmo.IsWindows() {
+		return 0, 0, fmt.Errorf("nt: host syscall is unavailable")
+	}
+	return runtimeCosmoStdcallNoG(stdFunction(unsafe.Pointer(trap)), args...), 0, nil
 }
 
 // UTF16PtrFromString converts a Go string to a UTF-16 pointer.
@@ -101,49 +107,8 @@ func BytePtrFromString(s string) (*byte, error) {
 	return &buf[0], nil
 }
 
-func errno() error {
-	code := getLastError()
-	if code == 0 {
-		return fmt.Errorf("nt: syscall failed (no error code)")
-	}
-	return fmt.Errorf("nt: syscall failed (GetLastError=%d)", code)
-}
-
 // GetLastError returns the last Windows error code.
 // On non-Windows hosts, returns 0.
 func GetLastError() uint32 {
-	return getLastError()
+	return 0
 }
-
-//go:nosplit
-func loadlibrary(name unsafe.Pointer) (uintptr, uintptr, uintptr)
-
-//go:nosplit
-func freelibrary(h uintptr) (uintptr, uintptr, uintptr)
-
-//go:nosplit
-func getprocaddress(h uintptr, name unsafe.Pointer) (uintptr, uintptr, uintptr)
-
-//go:nosplit
-func syscalln0(trap uintptr) (uintptr, uintptr, uintptr)
-
-//go:nosplit
-func syscalln1(trap, a1 uintptr) (uintptr, uintptr, uintptr)
-
-//go:nosplit
-func syscalln2(trap, a1, a2 uintptr) (uintptr, uintptr, uintptr)
-
-//go:nosplit
-func syscalln3(trap, a1, a2, a3 uintptr) (uintptr, uintptr, uintptr)
-
-//go:nosplit
-func syscalln4(trap, a1, a2, a3, a4 uintptr) (uintptr, uintptr, uintptr)
-
-//go:nosplit
-func syscalln5(trap, a1, a2, a3, a4, a5 uintptr) (uintptr, uintptr, uintptr)
-
-//go:nosplit
-func syscalln6(trap, a1, a2, a3, a4, a5, a6 uintptr) (uintptr, uintptr, uintptr)
-
-//go:nosplit
-func getLastError() uint32

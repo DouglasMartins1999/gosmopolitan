@@ -351,7 +351,7 @@ func osinit() {
 	if pageSize, ok := cosmoHostPageSize(); ok {
 		physPageSize = pageSize
 	}
-	if cosmoIsDarwin() && goarch.GOARCH == "amd64" {
+	if (cosmoIsDarwin() || cosmoIsWindows()) && goarch.GOARCH == "amd64" {
 		debug.asyncpreemptoff = 1
 	}
 	if cosmoIsDarwin() {

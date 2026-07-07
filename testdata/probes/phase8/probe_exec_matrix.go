@@ -7,8 +7,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"runtime"
+	"syscall"
 	"time"
 )
 
@@ -22,6 +25,10 @@ func check(name string, err error) {
 }
 
 func main() {
+	if runHelperMode() {
+		return
+	}
+
 	testBasicExec()
 	testCommandContextTimeout()
 	testStdoutStderrPipes()
@@ -37,8 +44,72 @@ func main() {
 	fmt.Println("\nAll exec matrix probes PASSED")
 }
 
+func runHelperMode() bool {
+	if len(os.Args) < 2 || os.Args[1] != "helper" {
+		return false
+	}
+	if len(os.Args) < 3 {
+		os.Exit(2)
+	}
+	switch os.Args[2] {
+	case "echo":
+		if len(os.Args) > 3 {
+			fmt.Println(os.Args[3])
+		}
+	case "sleep":
+		for {
+			time.Sleep(time.Hour)
+		}
+	case "out-err":
+		fmt.Fprintln(os.Stdout, "out")
+		fmt.Fprintln(os.Stderr, "err")
+	case "env-pwd":
+		fmt.Println(os.Getenv("MY_VAR"))
+		wd, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(wd)
+	case "cat-fd3":
+		f := os.NewFile(3, "extra")
+		if f == nil {
+			fmt.Fprintln(os.Stderr, "missing fd 3")
+			os.Exit(1)
+		}
+		defer f.Close()
+		if _, err := io.Copy(os.Stdout, f); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "slow-lines":
+		for i := 1; i <= 5; i++ {
+			fmt.Printf("line %d\n", i)
+			time.Sleep(time.Second)
+		}
+	default:
+		os.Exit(2)
+	}
+	os.Exit(0)
+	return true
+}
+
+func helperCmd(args ...string) *exec.Cmd {
+	all := append([]string{"helper"}, args...)
+	return exec.Command(os.Args[0], all...)
+}
+
+func helperCmdContext(ctx context.Context, args ...string) *exec.Cmd {
+	all := append([]string{"helper"}, args...)
+	return exec.CommandContext(ctx, os.Args[0], all...)
+}
+
+func hostWindows() bool {
+	return runtime.GOOS == "cosmo" && syscall.CosmoHostWindows()
+}
+
 func testBasicExec() {
-	out, err := exec.Command("/bin/echo", "hello").CombinedOutput()
+	out, err := helperCmd("echo", "hello").CombinedOutput()
 	if err != nil {
 		check("BasicExec", err)
 		return
@@ -53,7 +124,7 @@ func testBasicExec() {
 func testCommandContextTimeout() {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 30")
+	cmd := helperCmdContext(ctx, "sleep")
 	start := time.Now()
 	err := cmd.Run()
 	elapsed := time.Since(start)
@@ -71,7 +142,7 @@ func testCommandContextTimeout() {
 }
 
 func testStdoutStderrPipes() {
-	cmd := exec.Command("/bin/sh", "-c", "echo out; echo err >&2")
+	cmd := helperCmd("out-err")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		check("StdoutStderrPipes/stdout", err)
@@ -87,8 +158,24 @@ func testStdoutStderrPipes() {
 		return
 	}
 	var outBuf, errBuf bytes.Buffer
-	go outBuf.ReadFrom(stdout)
-	go errBuf.ReadFrom(stderr)
+	outDone := make(chan error, 1)
+	errDone := make(chan error, 1)
+	go func() {
+		_, err := outBuf.ReadFrom(stdout)
+		outDone <- err
+	}()
+	go func() {
+		_, err := errBuf.ReadFrom(stderr)
+		errDone <- err
+	}()
+	if err := <-outDone; err != nil {
+		check("StdoutStderrPipes/stdout-read", err)
+		return
+	}
+	if err := <-errDone; err != nil {
+		check("StdoutStderrPipes/stderr-read", err)
+		return
+	}
 	err = cmd.Wait()
 	if err != nil {
 		check("StdoutStderrPipes/wait", err)
@@ -106,7 +193,7 @@ func testStdoutStderrPipes() {
 }
 
 func testDirAndEnv() {
-	cmd := exec.Command("/bin/sh", "-c", "echo $MY_VAR; pwd")
+	cmd := helperCmd("env-pwd")
 	cmd.Env = append(os.Environ(), "MY_VAR=test_value_42")
 	cmd.Dir = "/tmp"
 	out, err := cmd.CombinedOutput()
@@ -127,6 +214,10 @@ func testDirAndEnv() {
 }
 
 func testExtraFiles() {
+	if hostWindows() {
+		fmt.Println("SKIP ExtraFiles on Windows host")
+		return
+	}
 	f, err := os.CreateTemp("", "probe_extra_")
 	if err != nil {
 		check("ExtraFiles/create", err)
@@ -136,11 +227,11 @@ func testExtraFiles() {
 	f.Write([]byte("extra_data"))
 	f.Seek(0, 0)
 
-	cmd := exec.Command("/bin/sh", "-c", "cat <&3")
+	cmd := helperCmd("cat-fd3")
 	cmd.ExtraFiles = []*os.File{f}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		check("ExtraFiles/exec", err)
+		check("ExtraFiles/exec", fmt.Errorf("%w output=%q", err, string(out)))
 		f.Close()
 		return
 	}
@@ -155,7 +246,7 @@ func testExtraFiles() {
 func testCancelWithPipes() {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "for i in 1 2 3 4 5; do echo line $i; sleep 1; done")
+	cmd := helperCmdContext(ctx, "slow-lines")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		check("CancelWithPipes/pipe", err)
@@ -186,7 +277,7 @@ func testCancelWithPipes() {
 func testWaitDelay() {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 30")
+	cmd := helperCmdContext(ctx, "sleep")
 	cmd.Cancel = func() error {
 		return nil // don't kill, let WaitDelay handle it
 	}

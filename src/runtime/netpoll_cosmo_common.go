@@ -8,6 +8,7 @@ package runtime
 
 import (
 	"internal/runtime/atomic"
+	_ "unsafe" // for go:linkname
 )
 
 var (
@@ -17,6 +18,11 @@ var (
 	netpollWakeSig atomic.Uint32      // used to avoid duplicate calls of netpollBreak
 )
 
+//go:linkname syscall_runtimeCosmoNetpollArm syscall.runtimeCosmoNetpollArm
+func syscall_runtimeCosmoNetpollArm(fd uintptr, mode int32)
+
 func netpollarm(pd *pollDesc, mode int) {
-	throw("runtime: unused")
+	if cosmoIsWindows() {
+		syscall_runtimeCosmoNetpollArm(pd.fd, int32(mode))
+	}
 }

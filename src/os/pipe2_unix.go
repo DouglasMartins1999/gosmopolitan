@@ -6,7 +6,10 @@
 
 package os
 
-import "syscall"
+import (
+	"runtime"
+	"syscall"
+)
 
 // Pipe returns a connected pair of Files; reads from r return bytes written to w.
 // It returns the files and an error, if any.
@@ -18,5 +21,8 @@ func Pipe() (r *File, w *File, err error) {
 		return nil, nil, NewSyscallError("pipe2", e)
 	}
 
+	if runtime.GOOS == "cosmo" && syscall.CosmoHostWindows() {
+		return newFile(p[0], "|0", kindNoPoll, false), newFile(p[1], "|1", kindNoPoll, false), nil
+	}
 	return newFile(p[0], "|0", kindPipe, false), newFile(p[1], "|1", kindPipe, false), nil
 }

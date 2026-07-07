@@ -102,6 +102,13 @@ func linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flags in
 }
 
 func openat(dirfd int, path string, flags int, mode uint32) (fd int, err error) {
+	if h, errno, ok := cosmoHostOpenat(dirfd, path, flags, mode); ok {
+		fd = h
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	var _p0 *byte
 	_p0, err = BytePtrFromString(path)
 	if err != nil {
@@ -255,6 +262,12 @@ func fchownat(dirfd int, path string, uid int, gid int, flags int) (err error) {
 }
 
 func Renameat(olddirfd int, oldpath string, newdirfd int, newpath string) (err error) {
+	if errno, ok := cosmoHostRenameat(olddirfd, oldpath, newdirfd, newpath); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	var _p0 *byte
 	_p0, err = BytePtrFromString(oldpath)
 	if err != nil {
@@ -289,6 +302,12 @@ func sendfile(outfd int, infd int, offset *int64, count int) (written int, err e
 }
 
 func Fstatfs(fd int, buf *Statfs_t) (err error) {
+	if errno, ok := cosmoHostFstatfs(fd, buf); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	_, _, e1 := Syscall(SYS_FSTATFS, uintptr(fd), uintptr(unsafe.Pointer(buf)), 0)
 	if e1 != 0 {
 		err = errnoErr(e1)
@@ -297,6 +316,12 @@ func Fstatfs(fd int, buf *Statfs_t) (err error) {
 }
 
 func Statfs(path string, buf *Statfs_t) (err error) {
+	if errno, ok := cosmoHostStatfs(path, buf); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	var _p0 *byte
 	_p0, err = BytePtrFromString(path)
 	if err != nil {
@@ -454,6 +479,12 @@ func Getegid() (egid int) {
 }
 
 func Chdir(path string) (err error) {
+	if errno, ok := cosmoHostChdir(path); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	var _p0 *byte
 	_p0, err = BytePtrFromString(path)
 	if err != nil {
@@ -480,6 +511,12 @@ func Chroot(path string) (err error) {
 }
 
 func Close(fd int) (err error) {
+	if errno, ok := cosmoHostClose(fd); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	_, _, e1 := Syscall(SYS_CLOSE, uintptr(fd), 0, 0)
 	if e1 != 0 {
 		err = errnoErr(e1)
@@ -496,6 +533,12 @@ func Fchdir(fd int) (err error) {
 }
 
 func Fchmod(fd int, mode uint32) (err error) {
+	if errno, ok := cosmoHostFchmod(fd, mode); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	_, _, e1 := Syscall(SYS_FCHMOD, uintptr(fd), uintptr(mode), 0)
 	if e1 != 0 {
 		err = errnoErr(e1)
@@ -520,6 +563,12 @@ func Fdatasync(fd int) (err error) {
 }
 
 func Fsync(fd int) (err error) {
+	if errno, ok := cosmoHostFsync(fd); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	_, _, e1 := Syscall(SYS_FSYNC, uintptr(fd), 0, 0)
 	if e1 != 0 {
 		err = errnoErr(e1)
@@ -528,6 +577,12 @@ func Fsync(fd int) (err error) {
 }
 
 func Ftruncate(fd int, length int64) (err error) {
+	if errno, ok := cosmoHostFtruncate(fd, length); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	_, _, e1 := Syscall(SYS_FTRUNCATE, uintptr(fd), uintptr(length), 0)
 	if e1 != 0 {
 		err = errnoErr(e1)
@@ -536,6 +591,13 @@ func Ftruncate(fd int, length int64) (err error) {
 }
 
 func Getpgid(pid int) (pgid int, err error) {
+	if hpgid, errno, ok := cosmoHostGetpgid(pid); ok {
+		pgid = hpgid
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if CosmoDarwinHost() {
 		hostPGID, errno := darwinHostGetpgid(pid)
 		if errno != 0 {
@@ -554,6 +616,10 @@ func Getpgid(pid int) (pgid int, err error) {
 }
 
 func Getpgrp() (pid int) {
+	if cosmoHostWindows() {
+		pid, _, _ = cosmoHostGetpgid(0)
+		return
+	}
 	if CosmoDarwinHost() {
 		pid, _ = darwinHostGetpgrp()
 		return
@@ -564,6 +630,12 @@ func Getpgrp() (pid int) {
 }
 
 func Kill(pid int, sig Signal) (err error) {
+	if errno, ok := cosmoHostKill(pid, sig); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if CosmoDarwinHost() {
 		sig = darwinSignalFromCosmo(sig)
 		if errno := darwinHostKill(pid, sig); errno != 0 {
@@ -596,6 +668,13 @@ func readlen(fd int, p *byte, np int) (n int, err error) {
 }
 
 func Seek(fd int, offset int64, whence int) (off int64, err error) {
+	if hoff, errno, ok := cosmoHostSeek(fd, offset, whence); ok {
+		off = hoff
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	r0, _, e1 := Syscall(SYS_LSEEK, uintptr(fd), uintptr(offset), uintptr(whence))
 	off = int64(r0)
 	if e1 != 0 {
@@ -621,6 +700,12 @@ func Setfsuid(uid int) (err error) {
 }
 
 func Setpgid(pid int, pgid int) (err error) {
+	if errno, ok := cosmoHostSetpgid(pid, pgid); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if CosmoDarwinHost() {
 		if errno := darwinHostSetpgid(pid, pgid); errno != 0 {
 			err = errnoErr(errno)
@@ -769,6 +854,12 @@ func fcntl(fd int, cmd int, arg int) (val int, err error) {
 }
 
 func bind(s int, addr unsafe.Pointer, addrlen _Socklen) (err error) {
+	if errno, ok := cosmoHostBind(s, addr, addrlen); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_BIND, uintptr(s), uintptr(addr), uintptr(addrlen), 0, 0, 0)
 		if e1 != 0 {
@@ -784,6 +875,12 @@ func bind(s int, addr unsafe.Pointer, addrlen _Socklen) (err error) {
 }
 
 func connect(s int, addr unsafe.Pointer, addrlen _Socklen) (err error) {
+	if errno, ok := cosmoHostConnect(s, addr, addrlen); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_CONNECT, uintptr(s), uintptr(addr), uintptr(addrlen), 0, 0, 0)
 		if e1 != 0 {
@@ -799,6 +896,12 @@ func connect(s int, addr unsafe.Pointer, addrlen _Socklen) (err error) {
 }
 
 func listen(s int, backlog int) (err error) {
+	if errno, ok := cosmoHostListen(s, backlog); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_LISTEN, uintptr(s), uintptr(backlog), 0, 0, 0, 0)
 		if e1 != 0 {
@@ -814,6 +917,13 @@ func listen(s int, backlog int) (err error) {
 }
 
 func accept4(s int, rsa *RawSockaddrAny, addrlen *_Socklen, flags int) (fd int, err error) {
+	if hfd, errno, ok := cosmoHostAccept4(s, rsa, addrlen, flags); ok {
+		fd = hfd
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		_, nonblock, cloexec, ferr := darwinSocketType(SOCK_STREAM | flags)
 		if ferr != 0 {
@@ -840,6 +950,12 @@ func accept4(s int, rsa *RawSockaddrAny, addrlen *_Socklen, flags int) (fd int, 
 }
 
 func getsockopt(s int, level int, name int, val unsafe.Pointer, vallen *_Socklen) (err error) {
+	if errno, ok := cosmoHostGetsockopt(s, level, name, val, vallen); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		darwinLevel, ferr := darwinSockoptLevel(level)
 		if ferr != 0 {
@@ -865,6 +981,12 @@ func getsockopt(s int, level int, name int, val unsafe.Pointer, vallen *_Socklen
 }
 
 func setsockopt(s int, level int, name int, val unsafe.Pointer, vallen uintptr) (err error) {
+	if errno, ok := cosmoHostSetsockopt(s, level, name, val, vallen); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		darwinLevel, ferr := darwinSockoptLevel(level)
 		if ferr != 0 {
@@ -890,6 +1012,13 @@ func setsockopt(s int, level int, name int, val unsafe.Pointer, vallen uintptr) 
 }
 
 func recvfrom(fd int, p []byte, flags int, from *RawSockaddrAny, fromlen *_Socklen) (n int, err error) {
+	if hn, errno, ok := cosmoHostRecvfrom(fd, p, flags, from, fromlen); ok {
+		n = hn
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	var _p0 unsafe.Pointer
 	if len(p) > 0 {
 		_p0 = unsafe.Pointer(&p[0])
@@ -913,6 +1042,12 @@ func recvfrom(fd int, p []byte, flags int, from *RawSockaddrAny, fromlen *_Sockl
 }
 
 func sendto(s int, buf []byte, flags int, to unsafe.Pointer, addrlen _Socklen) (err error) {
+	if errno, ok := cosmoHostSendto(s, buf, flags, to, addrlen); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	var _p0 unsafe.Pointer
 	if len(buf) > 0 {
 		_p0 = unsafe.Pointer(&buf[0])
@@ -934,6 +1069,12 @@ func sendto(s int, buf []byte, flags int, to unsafe.Pointer, addrlen _Socklen) (
 }
 
 func shutdown(s int, how int) (err error) {
+	if errno, ok := cosmoHostShutdown(s, how); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_SHUTDOWN, uintptr(s), uintptr(how), 0, 0, 0, 0)
 		if e1 != 0 {
@@ -949,6 +1090,13 @@ func shutdown(s int, how int) (err error) {
 }
 
 func recvmsg(s int, msg *Msghdr, flags int) (n int, err error) {
+	if hn, errno, ok := cosmoHostRecvmsg(s, msg, flags); ok {
+		n = hn
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		initDarwinHostOptionalSymbols()
 		if darwinHostSymbolUsable(darwinRecvmsgFn) {
@@ -968,6 +1116,13 @@ func recvmsg(s int, msg *Msghdr, flags int) (n int, err error) {
 }
 
 func sendmsg(s int, msg *Msghdr, flags int) (n int, err error) {
+	if hn, errno, ok := cosmoHostSendmsg(s, msg, flags); ok {
+		n = hn
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		initDarwinHostOptionalSymbols()
 		if darwinHostSymbolUsable(darwinSendmsgFn) {
@@ -987,6 +1142,12 @@ func sendmsg(s int, msg *Msghdr, flags int) (n int, err error) {
 }
 
 func getpeername(fd int, rsa *RawSockaddrAny, addrlen *_Socklen) (err error) {
+	if errno, ok := cosmoHostGetpeername(fd, rsa, addrlen); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		initDarwinHostOptionalSymbols()
 		if darwinHostSymbolUsable(darwinGetpeernameFn) {
@@ -1004,6 +1165,12 @@ func getpeername(fd int, rsa *RawSockaddrAny, addrlen *_Socklen) (err error) {
 }
 
 func getsockname(fd int, rsa *RawSockaddrAny, addrlen *_Socklen) (err error) {
+	if errno, ok := cosmoHostGetsockname(fd, rsa, addrlen); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		initDarwinHostOptionalSymbols()
 		if darwinHostSymbolUsable(darwinGetsocknameFn) {
@@ -1052,6 +1219,20 @@ func prlimit1(pid int, resource int, newlimit *Rlimit, old *Rlimit) (err error) 
 }
 
 func read(fd int, p []byte) (n int, err error) {
+	if hn, errno, ok := cosmoHostReadSocket(fd, p); ok {
+		n = hn
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
+	if hn, errno, ok := cosmoHostReadFile(fd, p); ok {
+		n = hn
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	var _p0 unsafe.Pointer
 	if len(p) > 0 {
 		_p0 = unsafe.Pointer(&p[0])
@@ -1059,14 +1240,33 @@ func read(fd int, p []byte) (n int, err error) {
 		_p0 = unsafe.Pointer(&_zero)
 	}
 	r0, _, e1 := Syscall(SYS_READ, uintptr(fd), uintptr(_p0), uintptr(len(p)))
-	n = int(r0)
 	if e1 != 0 {
 		err = errnoErr(e1)
+		return
 	}
+	if cosmoHostWindows() && r0 > uintptr(len(p)) {
+		err = errnoErr(EIO)
+		return
+	}
+	n = int(r0)
 	return
 }
 
 func write(fd int, p []byte) (n int, err error) {
+	if hn, errno, ok := cosmoHostWriteSocket(fd, p); ok {
+		n = hn
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
+	if hn, errno, ok := cosmoHostWriteFile(fd, p); ok {
+		n = hn
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	var _p0 unsafe.Pointer
 	if len(p) > 0 {
 		_p0 = unsafe.Pointer(&p[0])
@@ -1080,14 +1280,26 @@ func write(fd int, p []byte) (n int, err error) {
 		return n, err
 	}
 	r0, _, e1 := Syscall(SYS_WRITE, uintptr(fd), uintptr(_p0), uintptr(len(p)))
-	n = int(r0)
 	if e1 != 0 {
 		err = errnoErr(e1)
+		return
 	}
+	if cosmoHostWindows() && r0 > uintptr(len(p)) {
+		err = errnoErr(EIO)
+		return
+	}
+	n = int(r0)
 	return
 }
 
 func pread(fd int, p []byte, offset int64) (n int, err error) {
+	if hn, errno, ok := cosmoHostPreadFile(fd, p, offset); ok {
+		n = hn
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	var _p0 unsafe.Pointer
 	if len(p) > 0 {
 		_p0 = unsafe.Pointer(&p[0])
@@ -1103,6 +1315,13 @@ func pread(fd int, p []byte, offset int64) (n int, err error) {
 }
 
 func pwrite(fd int, p []byte, offset int64) (n int, err error) {
+	if hn, errno, ok := cosmoHostPwriteFile(fd, p, offset); ok {
+		n = hn
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	var _p0 unsafe.Pointer
 	if len(p) > 0 {
 		_p0 = unsafe.Pointer(&p[0])
@@ -1118,6 +1337,13 @@ func pwrite(fd int, p []byte, offset int64) (n int, err error) {
 }
 
 func socket(domain int, typ int, proto int) (fd int, err error) {
+	if hfd, errno, ok := cosmoHostSocket(domain, typ, proto); ok {
+		fd = hfd
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		darwinDomain, ferr := darwinSocketDomain(domain)
 		if ferr != 0 {
@@ -1161,6 +1387,12 @@ func socket(domain int, typ int, proto int) (fd int, err error) {
 }
 
 func socketpair(domain int, typ int, proto int, fd *[2]int32) (err error) {
+	if errno, ok := cosmoHostSocketpair(domain, typ, proto, fd); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		darwinDomain, ferr := darwinSocketDomain(domain)
 		if ferr != 0 {

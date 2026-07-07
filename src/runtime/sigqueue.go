@@ -59,6 +59,8 @@ var sig struct {
 	inuse      bool
 }
 
+var sigsendWake uint32
+
 const (
 	sigIdle = iota
 	sigReceiving
@@ -73,6 +75,7 @@ func sigsend(s uint32) bool {
 	if s >= uint32(32*len(sig.wanted)) {
 		return false
 	}
+	atomic.Xadd(&sigsendWake, 1)
 
 	sig.delivering.Add(1)
 	// We are running in the signal handler; defer is not available.
@@ -121,6 +124,11 @@ Send:
 
 	sig.delivering.Add(-1)
 	return true
+}
+
+//go:linkname runtimeCosmoSignalSend syscall.runtimeCosmoSignalSend
+func runtimeCosmoSignalSend(s uint32) bool {
+	return sigsend(s)
 }
 
 // Called to receive the next queued signal.

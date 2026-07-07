@@ -791,6 +791,9 @@ func cgoIsGoPointer(p unsafe.Pointer) bool {
 	if p == nil {
 		return false
 	}
+	if GOOS == "cosmo" && uintptr(p)>>32 == 0 {
+		return false
+	}
 
 	if inHeapOrStack(uintptr(p)) {
 		return true

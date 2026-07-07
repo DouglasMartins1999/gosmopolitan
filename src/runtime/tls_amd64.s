@@ -15,10 +15,10 @@
 TEXT runtime·load_g(SB),NOSPLIT,$0
 #ifdef GOOS_cosmo
 	MOVL	runtime·libc___hostos(SB), R11
-	CMPL	R11, $_HOSTXNU
-	JEQ	load_g_darwin
-	CMPL	R11, $_HOSTWINDOWS
-	JEQ	load_g_windows
+	TESTL	$_HOSTXNU, R11
+	JNZ	load_g_darwin
+	TESTL	$_HOSTWINDOWS, R11
+	JNZ	load_g_windows
 	MOVQ	runtime·tls_g(SB), CX
 	CMPQ	CX, $16
 	JNE	load_g_windows
@@ -56,10 +56,10 @@ load_g_windows:
 TEXT runtime·save_g(SB),NOSPLIT,$0
 #ifdef GOOS_cosmo
 	MOVL	runtime·libc___hostos(SB), R11
-	CMPL	R11, $_HOSTXNU
-	JEQ	save_g_darwin
-	CMPL	R11, $_HOSTWINDOWS
-	JEQ	save_g_windows
+	TESTL	$_HOSTXNU, R11
+	JNZ	save_g_darwin
+	TESTL	$_HOSTWINDOWS, R11
+	JNZ	save_g_windows
 	MOVQ	runtime·tls_g(SB), CX
 	CMPQ	CX, $16
 	JNE	save_g_windows

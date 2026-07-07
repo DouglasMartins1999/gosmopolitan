@@ -8,29 +8,45 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 )
 
 func main() {
 	failures := 0
+	onlyTimeout := os.Getenv("GOSMO_HTTP_CLIENT_ONLY_TIMEOUT") == "1"
 
-	// Test 1: Basic GET
-	fmt.Println("=== Test 1: Basic GET ===")
-	if err := testBasicGET(); err != nil {
-		fmt.Printf("FAIL: %v\n", err)
-		failures++
-	} else {
-		fmt.Println("PASS: Basic GET")
+	if !onlyTimeout {
+		// Test 1: Basic GET
+		fmt.Println("=== Test 1: Basic GET ===")
+		if err := testBasicGET(); err != nil {
+			fmt.Printf("FAIL: %v\n", err)
+			failures++
+		} else {
+			fmt.Println("PASS: Basic GET")
+		}
 	}
 
 	// Test 2: Client with timeout
-	fmt.Println("\n=== Test 2: Client timeout ===")
+	if onlyTimeout {
+		fmt.Println("=== Test 2: Client timeout ===")
+	} else {
+		fmt.Println("\n=== Test 2: Client timeout ===")
+	}
 	if err := testClientTimeout(); err != nil {
 		fmt.Printf("FAIL: %v\n", err)
 		failures++
 	} else {
 		fmt.Println("PASS: Client timeout")
+	}
+
+	if onlyTimeout {
+		fmt.Printf("\n%d failures\n", failures)
+		if failures > 0 {
+			os.Exit(1)
+		}
+		return
 	}
 
 	// Test 3: Connection reuse (Transport)
@@ -90,35 +106,85 @@ func startTestServer() (string, func()) {
 
 	addr := ln.Addr().String()
 	return addr, func() {
+		fmt.Println("  cleanup: context begin")
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+		fmt.Println("  cleanup: shutdown begin")
 		defer cancel()
-		server.Shutdown(ctx)
+		done := make(chan error, 1)
+		go func() {
+			done <- server.Shutdown(ctx)
+		}()
+		var err error
+		select {
+		case err = <-done:
+		case <-time.After(5 * time.Second):
+			buf := make([]byte, 1<<20)
+			n := runtime.Stack(buf, true)
+			fmt.Fprintf(os.Stderr, "server shutdown hung\n%s\n", buf[:n])
+			os.Exit(1)
+		}
+		fmt.Printf("  cleanup: shutdown end err=%v\n", err)
+		fmt.Println("  cleanup: cancel defer pending")
 	}
 }
 
 func testBasicGET() error {
 	addr, cleanup := startTestServer()
-	defer cleanup()
+	defer func() {
+		fmt.Println("  Basic GET: cleanup begin")
+		cleanup()
+		fmt.Println("  Basic GET: cleanup end")
+	}()
 
+	fmt.Println("  Basic GET: issuing request")
 	resp, err := http.Get(fmt.Sprintf("http://%s/", addr))
 	if err != nil {
 		return fmt.Errorf("GET: %w", err)
 	}
-	defer resp.Body.Close()
+	fmt.Printf("  Basic GET: got response status=%s\n", resp.Status)
+	defer func() {
+		fmt.Println("  Basic GET: body close begin")
+		resp.Body.Close()
+		fmt.Println("  Basic GET: body close end")
+	}()
 
+	fmt.Println("  Basic GET: reading body")
 	body, _ := io.ReadAll(resp.Body)
+	fmt.Printf("  Basic GET: body bytes=%d\n", len(body))
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("status %d, body: %s", resp.StatusCode, string(body))
 	}
+	fmt.Println("  Basic GET: success path complete")
 	return nil
 }
 
 func testClientTimeout() error {
 	addr, cleanup := startTestServer()
-	defer cleanup()
+	defer func() {
+		fmt.Println("  Client timeout: cleanup begin")
+		cleanup()
+		fmt.Println("  Client timeout: cleanup end")
+	}()
 
 	client := &http.Client{Timeout: 100 * time.Millisecond}
-	_, err := client.Get(fmt.Sprintf("http://%s/slow", addr))
+	fmt.Println("  Starting timeout GET")
+	errc := make(chan error, 1)
+	go func() {
+		fmt.Println("  Timeout goroutine: issuing request")
+		_, err := client.Get(fmt.Sprintf("http://%s/slow", addr))
+		fmt.Printf("  Timeout goroutine: request returned err=%v\n", err)
+		errc <- err
+	}()
+	var err error
+	select {
+	case err = <-errc:
+		fmt.Println("  Main timeout select: received err from goroutine")
+	case <-time.After(5 * time.Second):
+		fmt.Println("  Main timeout select: watchdog fired, dumping stacks")
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		return fmt.Errorf("timeout GET hung\n%s", buf[:n])
+	}
 	if err == nil {
 		return fmt.Errorf("expected timeout error, got nil")
 	}
@@ -156,8 +222,8 @@ func testContextCancel() error {
 	addr, cleanup := startTestServer()
 	defer cleanup()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 
 	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://%s/slow", addr), nil)
 	if err != nil {

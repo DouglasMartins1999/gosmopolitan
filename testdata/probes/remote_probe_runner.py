@@ -53,6 +53,7 @@ def main() -> int:
                     )
                 else:
                     raise
+            sys.stderr.write(f"EXIT:{proc.returncode}\n")
             return proc.returncode
         except subprocess.TimeoutExpired:
             sys.stderr.write(f"TIMEOUT after {timeout_s}s\n")

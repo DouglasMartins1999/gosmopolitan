@@ -23,8 +23,13 @@ import (
 //go:linkname runtime_entersyscall runtime.entersyscall
 func runtime_entersyscall()
 
+//go:linkname runtime_entersyscallblock runtime.entersyscallblock
+func runtime_entersyscallblock()
+
 //go:linkname runtime_exitsyscall runtime.exitsyscall
 func runtime_exitsyscall()
+
+func runtimeCosmoSignalSend(sig uint32) bool
 
 // _cosmo_hostOS is the host OS bitmask, mirrored from cosmo.HostOS().
 // Accessed by rawSyscallNoError in assembly.
@@ -86,6 +91,8 @@ func darwinLookupHostMapping(addr uintptr) (darwinHostMapping, bool) {
 }
 
 const (
+	linuxGetcwdTrapAMD64Compat = 17
+
 	darwinAF_UNIX              = 0x1
 	darwinAF_INET              = 0x2
 	darwinAF_INET6             = 0x1e
@@ -240,6 +247,17 @@ func darwinKillSignal(pid int, sig Signal) (Errno, bool) {
 
 func isEpollWaitTrap(trap uintptr) bool {
 	return trap == SYS_EPOLL_WAIT || trap == SYS_EPOLL_PWAIT
+}
+
+func windowsUnsupportedRawSyscall(trap uintptr) (uintptr, uintptr, Errno, bool) {
+	if _cosmo_hostOS&cosmo.HOSTWINDOWS == 0 {
+		return 0, 0, 0, false
+	}
+	switch trap {
+	case SYS_SOCKETPAIR, SYS_RECVMSG, SYS_SENDMSG, SYS_GETDENTS64:
+		return ^uintptr(0), 0, ENOSYS, true
+	}
+	return 0, 0, 0, false
 }
 
 func darwinOpenFlags(flags int) (int, Errno) {
@@ -555,6 +573,20 @@ func RawSyscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 //go:norace
 //go:linkname RawSyscall6
 func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
+	if r1, r2, err, ok := windowsUnsupportedRawSyscall(trap); ok {
+		return r1, r2, err
+	}
+	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 {
+		if isEpollWaitTrap(trap) {
+			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
+		}
+		switch trap {
+		case SYS_INOTIFY_INIT1, SYS_INOTIFY_ADD_WATCH, SYS_INOTIFY_RM_WATCH:
+			return handleInotifySyscall(trap, a1, a2, a3)
+		case SYS_EPOLL_CREATE1, SYS_EPOLL_CTL:
+			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
+		}
+	}
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
 		if isEpollWaitTrap(trap) {
 			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
@@ -845,6 +877,29 @@ func darwinGetcwd(buf, size uintptr) (r1, r2 uintptr, err Errno) {
 //go:nosplit
 //go:linkname Syscall
 func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
+	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 && (trap == SYS_GETCWD || trap == linuxGetcwdTrapAMD64Compat) {
+		if r1, r2, err, ok := cosmoHostGetcwd(a1, a2); ok {
+			return r1, r2, err
+		}
+	}
+	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 && trap == SYS_GETRANDOM {
+		if r1, r2, err, ok := cosmoHostGetrandom(a1, a2, a3); ok {
+			return r1, r2, err
+		}
+	}
+	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 {
+		if isEpollWaitTrap(trap) {
+			return handleEpollSyscall(trap, a1, a2, a3, 0, 0, 0)
+		}
+		switch trap {
+		case SYS_INOTIFY_INIT1, SYS_INOTIFY_ADD_WATCH, SYS_INOTIFY_RM_WATCH:
+			return handleInotifySyscall(trap, a1, a2, a3)
+		case SYS_EPOLL_CREATE1:
+			return handleEpollSyscall(trap, a1, 0, 0, 0, 0, 0)
+		case SYS_EPOLL_CTL:
+			return handleEpollSyscall(trap, a1, a2, a3, 0, 0, 0)
+		}
+	}
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
 		if isEpollWaitTrap(trap) {
 			return handleEpollSyscall(trap, a1, a2, a3, 0, 0, 0)
@@ -873,6 +928,27 @@ func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 //go:nosplit
 //go:linkname Syscall6
 func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
+	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 && (trap == SYS_GETCWD || trap == linuxGetcwdTrapAMD64Compat) {
+		if r1, r2, err, ok := cosmoHostGetcwd(a1, a2); ok {
+			return r1, r2, err
+		}
+	}
+	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 && trap == SYS_GETRANDOM {
+		if r1, r2, err, ok := cosmoHostGetrandom(a1, a2, a3); ok {
+			return r1, r2, err
+		}
+	}
+	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 {
+		if isEpollWaitTrap(trap) {
+			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
+		}
+		switch trap {
+		case SYS_INOTIFY_INIT1, SYS_INOTIFY_ADD_WATCH, SYS_INOTIFY_RM_WATCH:
+			return handleInotifySyscall(trap, a1, a2, a3)
+		case SYS_EPOLL_CREATE1, SYS_EPOLL_CTL:
+			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
+		}
+	}
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
 		if isEpollWaitTrap(trap) {
 			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
@@ -923,6 +999,12 @@ func Access(path string, mode uint32) (err error) {
 }
 
 func Chmod(path string, mode uint32) (err error) {
+	if errno, ok := cosmoHostChmod(path, mode); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
 	return Fchmodat(_AT_FDCWD, path, mode, 0)
 }
 
@@ -937,6 +1019,12 @@ func Creat(path string, mode uint32) (fd int, err error) {
 //sys	faccessat(dirfd int, path string, mode uint32, flags int) (err error) = SYS_FACCESSAT
 
 func Faccessat(dirfd int, path string, mode uint32, flags int) (err error) {
+	if errno, ok := cosmoHostFaccessat(dirfd, path, mode, flags); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
 	return faccessat(dirfd, path, mode, flags)
 }
 
@@ -984,6 +1072,12 @@ func Link(oldpath string, newpath string) (err error) {
 }
 
 func Mkdir(path string, mode uint32) (err error) {
+	if errno, ok := cosmoHostMkdir(path, mode); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
 	return Mkdirat(_AT_FDCWD, path, mode)
 }
 
@@ -1017,6 +1111,12 @@ func Openat(dirfd int, path string, flags int, mode uint32) (fd int, err error) 
 }
 
 func Readlinkat(dirfd int, path string, buf []byte) (int, error) {
+	if n, errno, ok := cosmoHostReadlinkat(dirfd, path, buf); ok {
+		if errno != 0 {
+			return n, errnoErr(errno)
+		}
+		return n, nil
+	}
 	return readlinkat(dirfd, path, buf)
 }
 
@@ -1029,6 +1129,12 @@ func Pipe(p []int) error {
 func Pipe2(p []int, flags int) error {
 	if len(p) != 2 {
 		return EINVAL
+	}
+	if errno, ok := cosmoHostPipe2(p, flags); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
 	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		if flags&^(O_CLOEXEC|O_NONBLOCK) != 0 {
@@ -1069,6 +1175,12 @@ func Pipe2(p []int, flags int) error {
 //sys	readlinkat(dirfd int, path string, buf []byte) (n int, err error)
 
 func Readlink(path string, buf []byte) (n int, err error) {
+	if n, errno, ok := cosmoHostReadlinkat(_AT_FDCWD, path, buf); ok {
+		if errno != 0 {
+			return n, errnoErr(errno)
+		}
+		return n, nil
+	}
 	return readlinkat(_AT_FDCWD, path, buf)
 }
 
@@ -1077,6 +1189,12 @@ func Rename(oldpath string, newpath string) (err error) {
 }
 
 func Rmdir(path string) error {
+	if errno, ok := cosmoHostUnlinkat(_AT_FDCWD, path, _AT_REMOVEDIR); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
 	return unlinkat(_AT_FDCWD, path, _AT_REMOVEDIR)
 }
 
@@ -1087,16 +1205,34 @@ func Symlink(oldpath string, newpath string) (err error) {
 }
 
 func Unlink(path string) error {
+	if errno, ok := cosmoHostUnlinkat(_AT_FDCWD, path, 0); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
 	return unlinkat(_AT_FDCWD, path, 0)
 }
 
 //sys	unlinkat(dirfd int, path string, flags int) (err error)
 
 func Unlinkat(dirfd int, path string) error {
+	if errno, ok := cosmoHostUnlinkat(dirfd, path, 0); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
 	return unlinkat(dirfd, path, 0)
 }
 
 func UnlinkatFlags(dirfd int, path string, flags int) error {
+	if errno, ok := cosmoHostUnlinkat(dirfd, path, flags); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
 	return unlinkat(dirfd, path, flags)
 }
 
@@ -1215,6 +1351,12 @@ func (w WaitStatus) TrapCause() int {
 
 func Wait4(pid int, wstatus *WaitStatus, options int, rusage *Rusage) (wpid int, err error) {
 	var status _C_int
+	if wpid, status, err, ok := cosmoHostWait4(pid, options); ok {
+		if wstatus != nil {
+			*wstatus = status
+		}
+		return wpid, err
+	}
 	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
 		r0, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_WAIT4, uintptr(pid), uintptr(unsafe.Pointer(&status)), uintptr(options), uintptr(unsafe.Pointer(rusage)), 0, 0)
 		wpid = int(r0)
@@ -1339,10 +1481,22 @@ const (
 // with Darwin struct stat conversion.
 
 func Fstat(fd int, stat *Stat_t) (err error) {
+	if errno, ok := cosmoHostFstat(fd, stat); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
 	return fstat(fd, stat)
 }
 
 func Fstatat(dirfd int, path string, stat *Stat_t, flags int) (err error) {
+	if errno, ok := cosmoHostFstatat(dirfd, path, stat, flags); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
 	var p *byte
 	p, err = BytePtrFromString(path)
 	if err != nil {
@@ -1429,6 +1583,9 @@ func Uname(buf *Utsname) error {
 	if CosmoDarwinHost() {
 		return darwinFillUname(buf)
 	}
+	if cosmoHostWindows() {
+		return windowsFillUname(buf)
+	}
 	return uname(buf)
 }
 
@@ -1443,15 +1600,24 @@ func darwinFillUname(buf *Utsname) error {
 	//
 	// Important: do not encode host architecture assumptions here. Future Darwin
 	// hosts may be arm64 or amd64; keep the fallback explicitly generic.
-	darwinUnameSet(&buf.Sysname[0], "Darwin")
-	darwinUnameSet(&buf.Nodename[0], "localhost")
-	darwinUnameSet(&buf.Release[0], "unknown")
-	darwinUnameSet(&buf.Version[0], "unknown")
-	darwinUnameSet(&buf.Machine[0], "unknown")
+	utsnameSet(&buf.Sysname[0], "Darwin")
+	utsnameSet(&buf.Nodename[0], "localhost")
+	utsnameSet(&buf.Release[0], "unknown")
+	utsnameSet(&buf.Version[0], "unknown")
+	utsnameSet(&buf.Machine[0], "unknown")
 	return nil
 }
 
-func darwinUnameSet(dst *byte, s string) {
+func windowsFillUname(buf *Utsname) error {
+	utsnameSet(&buf.Sysname[0], "Windows")
+	utsnameSet(&buf.Nodename[0], "localhost")
+	utsnameSet(&buf.Release[0], "unknown")
+	utsnameSet(&buf.Version[0], "Windows NT")
+	utsnameSet(&buf.Machine[0], "x86_64")
+	return nil
+}
+
+func utsnameSet(dst *byte, s string) {
 	const fieldLen = 65
 	for i := 0; i < fieldLen; i++ {
 		*(*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(dst)) + uintptr(i))) = 0
@@ -1480,6 +1646,9 @@ var mapper = &mmapper{
 }
 
 func mmapHostAware(addr uintptr, length uintptr, prot int, flags int, fd int, offset int64) (uintptr, error) {
+	if cosmoHostWindows() {
+		return cosmoHostMmap(addr, length, prot, flags, fd, offset)
+	}
 	if CosmoDarwinHost() {
 		r0, err := darwinMmapHostRegister(addr, length, prot, flags, fd, offset)
 		if err != 0 {
@@ -1491,6 +1660,9 @@ func mmapHostAware(addr uintptr, length uintptr, prot int, flags int, fd int, of
 }
 
 func munmapHostAware(addr uintptr, length uintptr) error {
+	if cosmoHostWindows() {
+		return cosmoHostMunmap(addr, length)
+	}
 	if CosmoDarwinHost() {
 		err := darwinMunmapHost(addr, length)
 		if err != 0 {
@@ -1519,6 +1691,13 @@ func munmapHostAware(addr uintptr, length uintptr) error {
 //sys	getsockname(fd int, rsa *RawSockaddrAny, addrlen *_Socklen) (err error)
 
 func SetsockoptIPMreqn(fd, level, opt int, mreq *IPMreqn) (err error) {
+	if cosmoHostWindows() && level == IPPROTO_IP && opt == IP_MULTICAST_IF {
+		if mreq == nil {
+			return EINVAL
+		}
+		addr := mreq.Address
+		return setsockopt(fd, level, opt, unsafe.Pointer(&addr[0]), unsafe.Sizeof(addr))
+	}
 	if CosmoDarwinHost() && opt == IP_MULTICAST_IF {
 		if mreq == nil {
 			return EINVAL
@@ -1622,6 +1801,12 @@ func setrlimit(resource int, rlim *Rlimit) (err error) {
 }
 
 func ReadDirent(fd int, buf []byte) (n int, err error) {
+	if n, errno, ok := cosmoHostReadDirent(fd, buf); ok {
+		if errno != 0 {
+			return 0, errnoErr(errno)
+		}
+		return n, nil
+	}
 	if CosmoDarwinHost() {
 		return readDirentDarwinHost(fd, buf)
 	}

@@ -61,8 +61,8 @@ func startProcess(name string, argv []string, attr *ProcAttr) (p *Process, err e
 		return nil, &PathError{Op: "fork/exec", Path: name, Err: e}
 	}
 
-	// For Windows, syscall.StartProcess above already returned a process handle.
-	if runtime.GOOS != "windows" {
+	// Windows-hosted Cosmopolitan returns a real process handle too.
+	if h == 0 && runtime.GOOS != "windows" {
 		var ok bool
 		h, ok = getPidfd(sysattr.Sys, shouldDupPidfd)
 		if !ok {

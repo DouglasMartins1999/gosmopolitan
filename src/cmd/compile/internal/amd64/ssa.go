@@ -195,8 +195,7 @@ func getgFromTLS(s *ssagen.State, r int16) {
 			base.Fatalf("cosmo amd64 getgFromTLS supports only the G register, got %v", r)
 		}
 		p := s.Prog(obj.ACALL)
-		p.To.Type = obj.TYPE_MEM
-		p.To.Name = obj.NAME_EXTERN
+		p.To.Type = obj.TYPE_BRANCH
 		p.To.Sym = base.Ctxt.Lookup("runtime.load_g")
 		return
 	}

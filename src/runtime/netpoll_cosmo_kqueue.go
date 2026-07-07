@@ -11,6 +11,13 @@ import (
 	"unsafe"
 )
 
+var (
+	netpollBreakRd uintptr
+	netpollBreakWr uintptr
+)
+
+const cosmoDarwinONonblock = 0x4
+
 func netpollinitKqueue() {
 	kqfd = kqueue()
 	if kqfd < 0 {
@@ -18,11 +25,20 @@ func netpollinitKqueue() {
 		throw("runtime: netpollinit failed")
 	}
 	closeonexec(kqfd)
-	// Register EVFILT_USER wakeup event.
-	var ev keventt
-	ev.ident = 0xee1eb9f4
-	ev.filter = _EVFILT_USER
-	ev.flags = _EV_ADD | _EV_CLEAR
+	r, w, errno := pipe2(0)
+	if errno != 0 {
+		println("runtime: pipe failed with", -errno)
+		throw("runtime: pipe failed")
+	}
+	closeonexec(r)
+	cosmoKqueueSetNonblock(r)
+	closeonexec(w)
+	cosmoKqueueSetNonblock(w)
+	ev := keventt{
+		filter: _EVFILT_READ,
+		flags:  _EV_ADD,
+	}
+	*(*uintptr)(unsafe.Pointer(&ev.ident)) = uintptr(r)
 	for {
 		n := kevent(kqfd, &ev, 1, nil, 0, nil)
 		if n == 0 {
@@ -31,13 +47,20 @@ func netpollinitKqueue() {
 		if n == -_EINTR {
 			continue
 		}
-		println("runtime: kevent for EVFILT_USER failed with", -n)
+		println("runtime: kevent for netpoll break pipe failed with", -n)
 		throw("runtime: kevent failed")
 	}
+	netpollBreakRd = uintptr(r)
+	netpollBreakWr = uintptr(w)
+}
+
+//go:nosplit
+func cosmoKqueueSetNonblock(fd int32) {
+	fcntl(fd, _F_SETFL, cosmoDarwinONonblock)
 }
 
 func netpollIsPollDescriptorKqueue(fd uintptr) bool {
-	return fd == uintptr(kqfd)
+	return fd == uintptr(kqfd) || fd == netpollBreakRd || fd == netpollBreakWr
 }
 
 func netpollopenKqueue(fd uintptr, pd *pollDesc) uintptr {
@@ -73,13 +96,10 @@ func netpollBreakKqueue() {
 	if !netpollWakeSig.CompareAndSwap(0, 1) {
 		return
 	}
-	var ev keventt
-	ev.ident = 0xee1eb9f4
-	ev.filter = _EVFILT_USER
-	ev.fflags = _NOTE_TRIGGER
 	for {
-		n := kevent(kqfd, &ev, 1, nil, 0, nil)
-		if n == 0 {
+		var b byte
+		n := write(netpollBreakWr, unsafe.Pointer(&b), 1)
+		if n == 1 || n == -_EAGAIN {
 			break
 		}
 		if n == -_EINTR {
@@ -127,13 +147,19 @@ retry:
 		ev := &events[i]
 
 		// Check for wakeup event.
-		if ev.filter == _EVFILT_USER && ev.ident == 0xee1eb9f4 {
+		if uintptr(ev.ident) == netpollBreakRd {
+			if ev.filter != _EVFILT_READ {
+				println("runtime: netpoll: break fd ready for", ev.filter)
+				throw("runtime: netpoll: break fd ready for something unexpected")
+			}
 			isBlocking := delay != 0
 			if !isBlocking {
 				// Got wrong thread, relay.
 				netpollBreakKqueue()
 			}
 			if isBlocking {
+				var buf [16]byte
+				read(int32(netpollBreakRd), noescape(unsafe.Pointer(&buf[0])), int32(len(buf)))
 				netpollWakeSig.Store(0)
 			}
 			continue

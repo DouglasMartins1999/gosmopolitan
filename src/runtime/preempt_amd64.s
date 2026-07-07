@@ -31,8 +31,7 @@ TEXT ·asyncPreempt(SB),NOSPLIT|NOFRAME,$0-0
 	MOVQ R15, 104(SP)
 	// Save extended register state to p.xRegs.scratch
 	// Don't make assumptions about ABI register state. See mkpreempt.go
-	get_tls(CX)
-	MOVQ	g(CX), R14
+	CALL runtime·load_g(SB)
 	MOVQ g_m(R14), AX
 	MOVQ m_p(AX), AX
 	LEAQ (p_xRegs+xRegPerP_scratch)(AX), AX

@@ -208,35 +208,47 @@ func handleInotifySyscall(trap, a1, a2, a3 uintptr) (uintptr, uintptr, Errno) {
 // Heap allocations are safe here because this function is NOT nosplit itself.
 func emulatedInotifyInit1(flags int) (uintptr, uintptr, Errno) {
 	var p [2]int
-	pipeFlags := 0
-	if flags&IN_CLOEXEC != 0 {
-		pipeFlags |= O_CLOEXEC
-	}
-	if err := Pipe2(p[:], pipeFlags); err != nil {
-		if errno, ok := err.(Errno); ok {
+	if cosmoHostWindows() {
+		var sp [2]int32
+		errno, _ := cosmoHostSocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, 0, &sp)
+		if errno != 0 {
 			return 0, 0, errno
 		}
-		return 0, 0, EINVAL
+		p[0], p[1] = int(sp[0]), int(sp[1])
+	} else {
+		pipeFlags := 0
+		if flags&IN_CLOEXEC != 0 {
+			pipeFlags |= O_CLOEXEC
+		}
+		if err := Pipe2(p[:], pipeFlags); err != nil {
+			if errno, ok := err.(Errno); ok {
+				return 0, 0, errno
+			}
+			return 0, 0, EINVAL
+		}
 	}
 	readFD := p[0]
 	writeFD := p[1]
 
-	setNonblock(writeFD)
-	if flags&IN_NONBLOCK != 0 {
-		setNonblock(readFD)
-	}
+	kqFD := -1
+	if !cosmoHostWindows() {
+		setNonblock(writeFD)
+		if flags&IN_NONBLOCK != 0 {
+			setNonblock(readFD)
+		}
 
-	kqRet, _, kqErrno := cosmo.RawSyscallDarwin(darwinSYS_KQUEUE, 0, 0, 0, 0, 0, 0)
-	if int32(kqRet) < 0 {
-		cosmo.RawSyscallDarwin(darwinSYS_CLOSE, uintptr(readFD), 0, 0, 0, 0, 0)
-		cosmo.RawSyscallDarwin(darwinSYS_CLOSE, uintptr(writeFD), 0, 0, 0, 0, 0)
-		return 0, 0, Errno(kqErrno)
-	}
-	kqFD := int(kqRet)
-	setNonblock(kqFD)
+		kqRet, _, kqErrno := cosmo.RawSyscallDarwin(darwinSYS_KQUEUE, 0, 0, 0, 0, 0, 0)
+		if int32(kqRet) < 0 {
+			cosmo.RawSyscallDarwin(darwinSYS_CLOSE, uintptr(readFD), 0, 0, 0, 0, 0)
+			cosmo.RawSyscallDarwin(darwinSYS_CLOSE, uintptr(writeFD), 0, 0, 0, 0, 0)
+			return 0, 0, Errno(kqErrno)
+		}
+		kqFD = int(kqRet)
+		setNonblock(kqFD)
 
-	if flags&IN_CLOEXEC != 0 {
-		setCloexec(kqFD)
+		if flags&IN_CLOEXEC != 0 {
+			setCloexec(kqFD)
+		}
 	}
 
 	inst := &inotifyInstance{
@@ -395,10 +407,10 @@ func (inst *inotifyInstance) eventLoop() {
 			inst.pollWatches()
 			// Run a short follow-up pass to coalesce bursts of changes that
 			// occur before the reader drains the first batch.
-			_ = darwinHostSleepNs(20_000_000)
+			_ = inotifySleepNs(20_000_000)
 			inst.pollWatches()
 		}
-		_ = darwinHostSleepNs(30_000_000)
+		_ = inotifySleepNs(30_000_000)
 		inst.pendingScan.Store(1)
 	}
 }
@@ -430,19 +442,19 @@ func (inst *inotifyInstance) cleanup() {
 		inotifyUnregisterIfMatch(inst)
 
 		if atomic.LoadUint32(&inst.closedFlag) == 0 {
-			cosmo.RawSyscallDarwin(darwinSYS_CLOSE, uintptr(inst.kqFD), 0, 0, 0, 0, 0)
+			inotifyCloseHostFD(inst.kqFD)
 		}
 
 		inst.mux.Lock()
 		for _, w := range inst.watches {
-			cosmo.RawSyscallDarwin(darwinSYS_CLOSE, uintptr(w.fd), 0, 0, 0, 0, 0)
+			inotifyCloseHostFD(w.fd)
 		}
 		inst.watches = nil
 		inst.paths = nil
 		inst.mux.Unlock()
 
 		if atomic.LoadUint32(&inst.closedFlag) == 0 {
-			cosmo.RawSyscallDarwin(darwinSYS_CLOSE, uintptr(inst.writeFD), 0, 0, 0, 0, 0)
+			inotifyCloseHostFD(inst.writeFD)
 		}
 	})
 }
@@ -474,6 +486,15 @@ func (inst *inotifyInstance) handleDirSnapshotDiff(w *inotifyWatch) {
 	w.prevSnap = currentSnap
 	inst.mux.Unlock()
 
+	var batch []byte
+	emit := func(mask uint32, name string) {
+		if cosmoHostWindows() {
+			batch = appendInotifyEvent(batch, w.wd, mask, 0, name)
+			return
+		}
+		inst.sendInotifyEvent(w.wd, mask, 0, name)
+	}
+
 	// Find new and modified files.
 	for name, curInfo := range currentSnap {
 		prevInfo, existed := prevSnap[name]
@@ -483,14 +504,14 @@ func (inst *inotifyInstance) handleDirSnapshotDiff(w *inotifyWatch) {
 			if curInfo.isDir {
 				inMask |= IN_ISDIR
 			}
-			inst.sendInotifyEvent(w.wd, inMask, 0, name)
+			emit(inMask, name)
 		} else {
 			// File existed before - check for modifications.
 			if curInfo.modTime != prevInfo.modTime || curInfo.size != prevInfo.size {
-				inst.sendInotifyEvent(w.wd, IN_MODIFY, 0, name)
+				emit(IN_MODIFY, name)
 			}
 			if curInfo.mode != prevInfo.mode {
-				inst.sendInotifyEvent(w.wd, IN_ATTRIB, 0, name)
+				emit(IN_ATTRIB, name)
 			}
 		}
 	}
@@ -498,8 +519,12 @@ func (inst *inotifyInstance) handleDirSnapshotDiff(w *inotifyWatch) {
 	// Find deleted files.
 	for name := range prevSnap {
 		if _, exists := currentSnap[name]; !exists {
-			inst.sendInotifyEvent(w.wd, IN_DELETE, 0, name)
+			emit(IN_DELETE, name)
 		}
+	}
+
+	if len(batch) != 0 {
+		inst.writeInotifyBytes(batch)
 	}
 }
 
@@ -519,7 +544,7 @@ func stabilizeDirSnapshot(path string, prevSnap map[string]fileSnap, currentSnap
 			quiet = 0
 		}
 
-		_ = darwinHostSleepNs(settleSleepNs)
+		_ = inotifySleepNs(settleSleepNs)
 		next := dirSnapshot(path)
 		if dirSnapshotsEqual(currentSnap, next) && dirSnapshotHasDelta(prevSnap, next) {
 			quiet++
@@ -611,13 +636,10 @@ func (inst *inotifyInstance) handleFileDiff(w *inotifyWatch) {
 // terminator and padding), NOT just the string length. This is critical for
 // fsnotify's readEvents to correctly advance through multiple events.
 func (inst *inotifyInstance) sendInotifyEvent(wd uint32, mask uint32, cookie uint32, name string) {
-	inst.mux.Lock()
-	closed := inst.closed
-	inst.mux.Unlock()
-	if closed {
-		return
-	}
+	inst.writeInotifyBytes(appendInotifyEvent(nil, wd, mask, cookie, name))
+}
 
+func appendInotifyEvent(dst []byte, wd uint32, mask uint32, cookie uint32, name string) []byte {
 	nameBytes := []byte(name)
 	rawNameLen := len(nameBytes)
 
@@ -632,32 +654,37 @@ func (inst *inotifyInstance) sendInotifyEvent(wd uint32, mask uint32, cookie uin
 		nameBufLen = uint32(payloadLen)
 	}
 
+	start := len(dst)
 	totalLen := SizeofInotifyEvent + int(nameBufLen)
-	buf := make([]byte, totalLen)
+	dst = append(dst, make([]byte, totalLen)...)
 
 	// Write inotify_event header.
-	*(*int32)(unsafe.Pointer(&buf[0])) = int32(wd)
-	*(*uint32)(unsafe.Pointer(&buf[4])) = mask
-	*(*uint32)(unsafe.Pointer(&buf[8])) = cookie
-	*(*uint32)(unsafe.Pointer(&buf[12])) = nameBufLen
+	*(*int32)(unsafe.Pointer(&dst[start])) = int32(wd)
+	*(*uint32)(unsafe.Pointer(&dst[start+4])) = mask
+	*(*uint32)(unsafe.Pointer(&dst[start+8])) = cookie
+	*(*uint32)(unsafe.Pointer(&dst[start+12])) = nameBufLen
 
 	// Write name.
 	if rawNameLen > 0 {
-		copy(buf[SizeofInotifyEvent:], nameBytes)
-		buf[SizeofInotifyEvent+rawNameLen] = 0 // null terminator
+		copy(dst[start+SizeofInotifyEvent:], nameBytes)
+		dst[start+SizeofInotifyEvent+rawNameLen] = 0 // null terminator
 		// Remaining bytes are already zero from make().
+	}
+	return dst
+}
+
+func (inst *inotifyInstance) writeInotifyBytes(buf []byte) {
+	inst.mux.Lock()
+	closed := inst.closed
+	inst.mux.Unlock()
+	if closed {
+		return
 	}
 
 	// Write to pipe with mutex to prevent interleaved writes from
 	// concurrent sendInotifyEvent callers (eventLoop + RmWatch).
 	inst.writeMux.Lock()
-	_, _, errno := cosmo.RawSyscallDarwin(
-		4, // SYS_WRITE_DARWIN
-		uintptr(inst.writeFD),
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(len(buf)),
-		0, 0, 0,
-	)
+	_, errno := inotifyWriteHostFD(inst.writeFD, buf)
 	inst.writeMux.Unlock()
 
 	if errno != 0 {
@@ -668,15 +695,48 @@ func (inst *inotifyInstance) sendInotifyEvent(wd uint32, mask uint32, cookie uin
 		*(*uint32)(unsafe.Pointer(&overflowBuf[8])) = 0  // cookie
 		*(*uint32)(unsafe.Pointer(&overflowBuf[12])) = 0 // nameBufLen
 		inst.writeMux.Lock()
-		cosmo.RawSyscallDarwin(
-			4,
-			uintptr(inst.writeFD),
-			uintptr(unsafe.Pointer(&overflowBuf[0])),
-			uintptr(len(overflowBuf)),
-			0, 0, 0,
-		)
+		inotifyWriteHostFD(inst.writeFD, overflowBuf)
 		inst.writeMux.Unlock()
 	}
+}
+
+func inotifySleepNs(ns int64) Errno {
+	if cosmoHostWindows() {
+		return cosmoHostSleepNs(ns)
+	}
+	return darwinHostSleepNs(ns)
+}
+
+func inotifyWriteHostFD(fd int, buf []byte) (int, Errno) {
+	if cosmoHostWindows() {
+		if n, errno, ok := cosmoHostWriteSocket(fd, buf); ok {
+			return n, errno
+		}
+		n, errno, ok := cosmoHostWriteFile(fd, buf)
+		if ok {
+			return n, errno
+		}
+		return 0, EBADF
+	}
+	r0, _, errno := cosmo.RawSyscallDarwin(
+		4, // SYS_WRITE_DARWIN
+		uintptr(fd),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+		0, 0, 0,
+	)
+	return int(r0), Errno(errno)
+}
+
+func inotifyCloseHostFD(fd int) {
+	if fd < 0 {
+		return
+	}
+	if cosmoHostWindows() {
+		cosmoHostClose(fd)
+		return
+	}
+	cosmo.RawSyscallDarwin(darwinSYS_CLOSE, uintptr(fd), 0, 0, 0, 0, 0)
 }
 
 // kqueueToInotify translates kqueue VNODE event flags to inotify mask.
@@ -730,13 +790,12 @@ func dirSnapshot(dirPath string) map[string]fileSnap {
 		_, _, names := ParseDirent(buf[:n], -1, nil)
 		for _, name := range names {
 			fullPath := dirPath + "/" + name
-			var st Stat_t
-			if err := Stat(fullPath, &st); err == nil {
+			if st := statSnapshot(fullPath); st != nil {
 				snap[name] = fileSnap{
-					modTime: st.Mtim.Sec*1_000_000_000 + st.Mtim.Nsec,
-					size:    st.Size,
-					mode:    st.Mode,
-					isDir:   st.Mode&S_IFDIR != 0,
+					modTime: st.modTime,
+					size:    st.size,
+					mode:    st.mode,
+					isDir:   st.isDir,
 				}
 			}
 		}
@@ -748,6 +807,15 @@ func statSnapshot(path string) *fileSnap {
 	var st Stat_t
 	if err := Stat(path, &st); err != nil {
 		return nil
+	}
+	if cosmoHostWindows() && st.Mode&S_IFDIR == 0 {
+		if fd, err := Open(path, O_RDONLY, 0); err == nil {
+			var fst Stat_t
+			if err := Fstat(fd, &fst); err == nil {
+				st = fst
+			}
+			Close(fd)
+		}
 	}
 	return &fileSnap{
 		modTime: st.Mtim.Sec*1_000_000_000 + st.Mtim.Nsec,

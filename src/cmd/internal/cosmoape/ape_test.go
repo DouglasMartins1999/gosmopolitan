@@ -126,6 +126,41 @@ func TestInputFromImageAcceptsRawELFAndSingleAPE(t *testing.T) {
 	}
 }
 
+func TestInputFromImagePreservesWindowsPEForCombine(t *testing.T) {
+	amd64APE, err := Build(BuildConfig{
+		Inputs: []Input{{ELF: minimalELFWithPE(t), Arch: sys.AMD64}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	amd64Input, err := InputFromImage(amd64APE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(amd64Input.PEHeader) == 0 || amd64Input.PELfanew == 0 {
+		t.Fatalf("extracted amd64 APE input lost PE header metadata")
+	}
+	fat, err := Build(BuildConfig{
+		Inputs: []Input{
+			amd64Input,
+			{ELF: minimalELF(t, elfMachineARM64), Arch: sys.ARM64},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(fat, []byte("MZqFpD='\n\n")) {
+		t.Fatalf("combined APE does not advertise Windows: %q", fat[:8])
+	}
+	eLfanew := binary.LittleEndian.Uint32(fat[dosELfanewOffset:])
+	if eLfanew == 0 || int(eLfanew)+4 > len(fat) {
+		t.Fatalf("combined APE e_lfanew = %#x", eLfanew)
+	}
+	if got := string(fat[eLfanew : eLfanew+4]); got != "PE\x00\x00" {
+		t.Fatalf("combined APE PE header = %q", got)
+	}
+}
+
 func TestInputFromImageRejectsFatAPE(t *testing.T) {
 	ape, err := Build(BuildConfig{
 		Inputs: []Input{

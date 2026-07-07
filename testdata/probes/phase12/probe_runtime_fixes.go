@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"syscall"
 	"time"
 	"unsafe"
@@ -120,7 +121,7 @@ func waitForFile(path string, want string, timeout time.Duration) error {
 }
 
 func startSleepingShell(setpgid bool, pgid int) (*exec.Cmd, error) {
-	cmd := exec.Command("/bin/sh", "-c", "sleep 1")
+	cmd := exec.Command(os.Args[0], "helper-sleep", "2")
 	if setpgid || pgid != 0 {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: setpgid, Pgid: pgid}
 	}
@@ -182,6 +183,15 @@ func runHelperMode() bool {
 		return false
 	}
 	switch os.Args[1] {
+	case "helper-sleep":
+		d := time.Second
+		if len(os.Args) >= 3 {
+			if n, err := strconv.Atoi(os.Args[2]); err == nil && n > 0 {
+				d = time.Duration(n) * time.Second
+			}
+		}
+		time.Sleep(d)
+		return true
 	case "helper-usr1-marker":
 		if len(os.Args) != 3 {
 			fmt.Fprintln(os.Stderr, "helper-usr1-marker requires marker path")
@@ -614,7 +624,7 @@ func testKillSelfSIGCONT() {
 }
 
 func testKillChildSIGKILL() {
-	cmd := exec.Command("/bin/sh", "-c", "sleep 3")
+	cmd := exec.Command(os.Args[0], "helper-sleep", "30")
 	check("KillChild/start", cmd.Start())
 	if cmd.Process == nil {
 		return

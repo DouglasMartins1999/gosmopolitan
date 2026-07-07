@@ -119,8 +119,8 @@ darwin_enosys:
 TEXT ·rawSyscallNoError(SB),NOSPLIT,$0-48
 	MOVD	trap+0(FP), R8
 	MOVW	·_cosmo_hostOS(SB), R10
-	CMP	$8, R10			// HOSTXNU
-	BNE	rne_linux
+	ANDS	$8, R10, ZR		// HOSTXNU
+	BEQ	rne_linux
 
 	// Darwin: lookup translated syscall number from table
 	MOVD	·_darwinTableAddr(SB), R11

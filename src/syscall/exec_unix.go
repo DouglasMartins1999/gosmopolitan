@@ -103,6 +103,14 @@ func SlicePtrFromStrings(ss []string) ([]*byte, error) {
 func CloseOnExec(fd int) { fcntl(fd, F_SETFD, FD_CLOEXEC) }
 
 func SetNonblock(fd int, nonblocking bool) (err error) {
+	if runtime.GOOS == "cosmo" {
+		if errno, ok := cosmoHostSetNonblockSocket(fd, nonblocking); ok {
+			if errno != 0 {
+				return errnoErr(errno)
+			}
+			return nil
+		}
+	}
 	flag, err := fcntl(fd, F_GETFL, 0)
 	if err != nil {
 		return err
@@ -268,6 +276,12 @@ func ForkExec(argv0 string, argv []string, attr *ProcAttr) (pid int, err error) 
 
 // StartProcess wraps [ForkExec] for package os.
 func StartProcess(argv0 string, argv []string, attr *ProcAttr) (pid int, handle uintptr, err error) {
+	if pid, handle, errno, ok := cosmoHostStartProcess(argv0, argv, attr); ok {
+		if errno != 0 {
+			return 0, 0, errnoErr(errno)
+		}
+		return pid, handle, nil
+	}
 	pid, err = forkExec(argv0, argv, attr)
 	return pid, 0, err
 }

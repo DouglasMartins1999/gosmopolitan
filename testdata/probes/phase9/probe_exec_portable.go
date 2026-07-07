@@ -47,7 +47,9 @@ func runChild(mode string) {
 		wd, _ := os.Getwd()
 		fmt.Print(wd)
 	case "sleep":
-		select {}
+		for {
+			time.Sleep(time.Hour)
+		}
 	}
 	os.Exit(0)
 }

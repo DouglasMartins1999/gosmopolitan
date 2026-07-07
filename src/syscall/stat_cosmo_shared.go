@@ -198,6 +198,9 @@ func fstat(fd int, stat *Stat_t) (err error) {
 }
 
 func Stat(path string, stat *Stat_t) (err error) {
+	if errno, ok := cosmoHostStat(path, stat); ok {
+		return darwinErrnoResult(errno)
+	}
 	p, err := BytePtrFromString(path)
 	if err != nil {
 		return err
@@ -209,6 +212,9 @@ func Stat(path string, stat *Stat_t) (err error) {
 }
 
 func Lstat(path string, stat *Stat_t) (err error) {
+	if errno, ok := cosmoHostStat(path, stat); ok {
+		return darwinErrnoResult(errno)
+	}
 	p, err := BytePtrFromString(path)
 	if err != nil {
 		return err

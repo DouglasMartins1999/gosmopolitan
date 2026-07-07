@@ -11,6 +11,10 @@ import (
 )
 
 func main() {
+	if runHelperMode() {
+		return
+	}
+
 	failures := 0
 
 	// Test 1: exec.CommandContext with timeout
@@ -55,11 +59,40 @@ func main() {
 	}
 }
 
+func runHelperMode() bool {
+	if len(os.Args) < 2 || os.Args[1] != "helper" {
+		return false
+	}
+	if len(os.Args) < 3 {
+		os.Exit(2)
+	}
+	switch os.Args[2] {
+	case "sleep":
+		for {
+			time.Sleep(time.Hour)
+		}
+	case "lines":
+		for i := 1; i <= 3; i++ {
+			fmt.Printf("line %d\n", i)
+			time.Sleep(time.Second)
+		}
+	default:
+		os.Exit(2)
+	}
+	os.Exit(0)
+	return true
+}
+
+func helperCmd(ctx context.Context, mode string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, os.Args[0], "helper", mode)
+	return cmd
+}
+
 func testCommandContextTimeout() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 10")
+	cmd := helperCmd(ctx, "sleep")
 	start := time.Now()
 	err := cmd.Run()
 	elapsed := time.Since(start)
@@ -82,7 +115,7 @@ func testCommandContextTimeout() error {
 func testCmdCancel() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 10")
+	cmd := helperCmd(ctx, "sleep")
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start: %w", err)
 	}
@@ -107,7 +140,7 @@ func testCmdCancel() error {
 func testWaitDelay() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 10")
+	cmd := helperCmd(ctx, "sleep")
 	cmd.Cancel = func() error {
 		// Don't kill the process — let WaitDelay handle it
 		return nil
@@ -130,7 +163,7 @@ func testWaitDelay() error {
 func testStdoutPipeCancel() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "for i in 1 2 3; do echo line $i; sleep 1; done")
+	cmd := helperCmd(ctx, "lines")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("StdoutPipe: %w", err)

@@ -36,6 +36,7 @@ import (
 	"cmd/internal/src"
 	"cmd/internal/sys"
 	"internal/abi"
+	"internal/buildcfg"
 	"log"
 	"math"
 	"path"
@@ -879,6 +880,13 @@ func loadG(ctxt *obj.Link, cursym *obj.LSym, p *obj.Prog, newprog obj.ProgAlloc)
 	var regg int16 = REG_CX
 	if ctxt.Arch.Family == sys.AMD64 {
 		regg = REGG // == REG_R14
+		if buildcfg.GOOS == "cosmo" {
+			p = obj.Appendp(p, newprog)
+			p.As = obj.ACALL
+			p.To.Type = obj.TYPE_BRANCH
+			p.To.Sym = ctxt.Lookup("runtime.load_g")
+			return p, regg
+		}
 	}
 
 	p = obj.Appendp(p, newprog)

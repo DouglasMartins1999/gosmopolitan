@@ -191,6 +191,9 @@ func sigenable(sig uint32) {
 	if sig >= uint32(len(sigtable)) {
 		return
 	}
+	if cosmoIsWindows() {
+		return
+	}
 
 	// SIGPROF is handled specially for profiling.
 	if sig == _SIGPROF {
@@ -214,6 +217,9 @@ func sigenable(sig uint32) {
 // via os/signal.disableSignal and signal_disable.
 func sigdisable(sig uint32) {
 	if sig >= uint32(len(sigtable)) {
+		return
+	}
+	if cosmoIsWindows() {
 		return
 	}
 
@@ -243,6 +249,9 @@ func sigdisable(sig uint32) {
 // via os/signal.ignoreSignal and signal_ignore.
 func sigignore(sig uint32) {
 	if sig >= uint32(len(sigtable)) {
+		return
+	}
+	if cosmoIsWindows() {
 		return
 	}
 

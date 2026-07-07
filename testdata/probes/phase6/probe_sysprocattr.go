@@ -18,6 +18,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "helper" {
+		return
+	}
+
 	var failures, blocks, passes int
 
 	tests := []struct {
@@ -37,7 +41,7 @@ func main() {
 	}
 
 	for _, tc := range tests {
-		cmd := exec.Command("/bin/echo", "ok")
+		cmd := exec.Command(os.Args[0], "helper")
 		cmd.SysProcAttr = tc.sys
 		err := cmd.Start()
 		if err == nil {

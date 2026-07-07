@@ -480,6 +480,12 @@ func bulkBarrierPreWriteSrcOnly(dst, src, size uintptr, typ *abi.Type) {
 	}
 	buf := &getg().m.p.ptr().wbBuf
 	s := spanOf(dst)
+	if s == nil {
+		return
+	}
+	if s.state.get() != mSpanInUse || dst < s.base() || s.limit <= dst {
+		return
+	}
 
 	// Double-check that the bitmaps generated in the two possible paths match.
 	const doubleCheck = false
@@ -1359,6 +1365,9 @@ func badPointer(s *mspan, p, refBase, refOff uintptr) {
 //go:linkname findObject
 //go:nosplit
 func findObject(p, refBase, refOff uintptr) (base uintptr, s *mspan, objIndex uintptr) {
+	if GOOS == "cosmo" && p>>32 == 0 {
+		return
+	}
 	s = spanOf(p)
 	// If s is nil, the virtual address has never been part of the heap.
 	// This pointer may be to some mmap'd region, so we allow it.

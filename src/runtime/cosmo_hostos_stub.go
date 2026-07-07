@@ -12,6 +12,11 @@ func runtimeCosmoIsDarwinHost() bool {
 }
 
 //go:nosplit
+func cosmoIsWindows() bool {
+	return false
+}
+
+//go:nosplit
 func CosmoHostOS() uint32 {
 	return 0
 }

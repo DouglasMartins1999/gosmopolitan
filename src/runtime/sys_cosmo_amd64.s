@@ -353,7 +353,7 @@ pipe2_darwin_err:
 	MOVL	AX, errno+16(FP)
 	RET
 
-TEXT runtime·usleep(SB),NOSPLIT,$56
+TEXT runtime·usleep(SB),NOSPLIT,$56-4
 	MOVL	$0, DX
 	MOVL	usec+0(FP), AX
 	MOVL	$1000000, CX
@@ -390,15 +390,33 @@ usleep_darwin:
 usleep_windows:
 	MOVQ	SP, BX
 	ANDQ	$~15, SP
-	SUBQ	$32, SP
+	SUBQ	$64, SP
 	MOVL	usec+0(FP), AX
 	ADDL	$999, AX
 	MOVL	$1000, CX
 	XORL	DX, DX
 	DIVL	CX
+	MOVL	AX, 32(SP)
+	MOVL	runtime·sigsendWake(SB), AX
+	MOVL	AX, 36(SP)
+usleep_windows_loop:
+	MOVL	32(SP), AX
+	TESTL	AX, AX
+	JZ	usleep_windows_done
 	MOVL	AX, CX
+	CMPL	CX, $10
+	JBE	usleep_windows_chunk
+	MOVL	$10, CX
+usleep_windows_chunk:
+	SUBL	CX, AX
+	MOVL	AX, 32(SP)
 	MOVQ	runtime·_Sleep(SB), AX
 	CALL	AX
+	MOVL	runtime·sigsendWake(SB), AX
+	CMPL	AX, 36(SP)
+	JNE	usleep_windows_done
+	JMP	usleep_windows_loop
+usleep_windows_done:
 	MOVQ	BX, SP
 	RET
 
@@ -1547,6 +1565,7 @@ TEXT runtime·cosmoStdcall(SB),NOSPLIT,$16-8
 	MOVQ	cosmoHostCall_Fn(CX), AX
 	MOVQ	cosmoHostCall_Args(CX), SI
 	MOVQ	cosmoHostCall_N(CX), CX
+	MOVQ	SI, R10
 
 	SUBQ	$(42*8), SP
 
@@ -1565,10 +1584,12 @@ TEXT runtime·cosmoStdcall(SB),NOSPLIT,$16-8
 	JLE	2(PC)
 	INT	$3
 
-	MOVQ	SP, DI
+	SUBQ	$4, CX
+	LEAQ	32(SP), DI
+	LEAQ	32(R10), SI
 	CLD
 	REP; MOVSQ
-	MOVQ	SP, SI
+	MOVQ	R10, SI
 
 cosmo_4args:
 	MOVQ	24(SI), R9

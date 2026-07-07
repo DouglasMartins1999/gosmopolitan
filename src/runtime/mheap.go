@@ -661,6 +661,9 @@ func (i arenaIdx) l2() uint {
 //go:nowritebarrier
 //go:nosplit
 func inheap(b uintptr) bool {
+	if GOOS == "cosmo" && b>>32 == 0 {
+		return false
+	}
 	return spanOfHeap(b) != nil
 }
 
@@ -670,6 +673,9 @@ func inheap(b uintptr) bool {
 //go:nowritebarrier
 //go:nosplit
 func inHeapOrStack(b uintptr) bool {
+	if GOOS == "cosmo" && b>>32 == 0 {
+		return false
+	}
 	s := spanOf(b)
 	if s == nil || b < s.base() {
 		return false
@@ -694,6 +700,9 @@ func inHeapOrStack(b uintptr) bool {
 //
 //go:nosplit
 func spanOf(p uintptr) *mspan {
+	if GOOS == "cosmo" && p>>32 == 0 {
+		return nil
+	}
 	// This function looks big, but we use a lot of constant
 	// folding around arenaL1Bits to get it under the inlining
 	// budget. Also, many of the checks here are safety checks
@@ -711,14 +720,16 @@ func spanOf(p uintptr) *mspan {
 			return nil
 		}
 	}
-	l2 := mheap_.arenas[ri.l1()]
-	if arenaL1Bits != 0 && l2 == nil { // Should never happen if there's no L1.
+	l2p := atomic.Loadp(unsafe.Pointer(&mheap_.arenas[ri.l1()]))
+	if arenaL1Bits != 0 && l2p == nil { // Should never happen if there's no L1.
 		return nil
 	}
-	ha := l2[ri.l2()]
-	if ha == nil {
+	l2 := (*[1 << arenaL2Bits]*heapArena)(l2p)
+	hap := atomic.Loadp(unsafe.Pointer(&l2[ri.l2()]))
+	if hap == nil {
 		return nil
 	}
+	ha := (*heapArena)(hap)
 	return ha.spans[(p/pageSize)%pagesPerArena]
 }
 

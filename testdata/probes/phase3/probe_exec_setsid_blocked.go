@@ -10,11 +10,16 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"syscall"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "helper" {
+		return
+	}
+
 	for _, tc := range []struct {
 		name string
 		sys  *syscall.SysProcAttr
@@ -23,7 +28,7 @@ func main() {
 		{"Setpgid=true_Pgid=0", &syscall.SysProcAttr{Setpgid: true, Pgid: 0}},
 		{"Setpgid=true_Pgid=42", &syscall.SysProcAttr{Setpgid: true, Pgid: 42}},
 	} {
-		cmd := exec.Command("/bin/echo", "x")
+		cmd := exec.Command(os.Args[0], "helper")
 		cmd.SysProcAttr = tc.sys
 		err := cmd.Start()
 		if err == nil {

@@ -17,15 +17,19 @@ REPORT="$OUT_DIR/REPORT.md"
 DARWIN_AMD64_REMOTE=""
 LINUX_AMD64_REMOTE=""
 LINUX_ARM64_REMOTE=""
+WINDOWS_AMD64_REMOTE=""
+WINDOWS_AMD64_ROOT=""
 BUILD_ONLY=0
 TIMEOUT_SECS=60
+ONLY_PATTERN=""
+SKIP_LOCAL_COSMO=0
 
 HOST_ONLY_PATTERN='^(phase6/probe_signals_sleep\.go|phase6/probe_tls_basic\.go|phase6/probe_tls_complex\.go|phase8/probe_fs_stress\.go|phase8/probe_http_realworld\.go|phase8/probe_net_ifaces\.go|phase8/probe_runtime_soak\.go|phase8/probe_unix_fdpass\.go)$'
 COSMO_DISGUISED_PATTERN='^(phase5/probe_multicast_if\.go|phase6/probe_sysprocattr\.go)$'
 
 usage() {
   cat <<'EOF'
-Usage: testdata/probes/run-probes.sh [--build-only] [--darwin-amd64 user@host] [--linux-amd64 user@host] [--linux-arm64 user@host] [--timeout seconds]
+Usage: testdata/probes/run-probes.sh [--build-only] [--darwin-amd64 user@host] [--linux-amd64 user@host] [--linux-arm64 user@host] [--windows-amd64 user@host] [--windows-root path] [--timeout seconds] [--only regex] [--skip-local-cosmo]
 EOF
 }
 
@@ -49,10 +53,28 @@ while [ $# -gt 0 ]; do
       [ $# -gt 0 ] || { echo "missing value for --linux-arm64" >&2; exit 2; }
       LINUX_ARM64_REMOTE=$1
       ;;
+    --windows-amd64)
+      shift
+      [ $# -gt 0 ] || { echo "missing value for --windows-amd64" >&2; exit 2; }
+      WINDOWS_AMD64_REMOTE=$1
+      ;;
+    --windows-root)
+      shift
+      [ $# -gt 0 ] || { echo "missing value for --windows-root" >&2; exit 2; }
+      WINDOWS_AMD64_ROOT=$1
+      ;;
     --timeout)
       shift
       [ $# -gt 0 ] || { echo "missing value for --timeout" >&2; exit 2; }
       TIMEOUT_SECS=$1
+      ;;
+    --only)
+      shift
+      [ $# -gt 0 ] || { echo "missing value for --only" >&2; exit 2; }
+      ONLY_PATTERN=$1
+      ;;
+    --skip-local-cosmo)
+      SKIP_LOCAL_COSMO=1
       ;;
     -h|--help)
       usage
@@ -152,6 +174,57 @@ remote_run_direct() {
     0) write_row "RUN_OK" "$probe" "$hostos" "$hostarch" "remote" "$log" ;;
     124) write_row "RUN_TIMEOUT" "$probe" "$hostos" "$hostarch" "remote" "$log" ;;
     *) write_row "RUN_FAIL" "$probe" "$hostos" "$hostarch" "remote" "$log" ;;
+  esac
+}
+
+windows_quote_ps_single() {
+  printf "%s" "$1" | sed "s/'/''/g"
+}
+
+windows_powershell_encoded() {
+  python3 -c 'import base64, sys; print(base64.b64encode(sys.argv[1].encode("utf-16le")).decode())' "$1"
+}
+
+windows_remote_setup() {
+  local remote=$1
+  local root=$2
+  [ -n "$remote" ] || return 0
+  [ -n "$root" ] || {
+    echo "missing --windows-root for --windows-amd64" >&2
+    return 1
+  }
+  local root_quoted
+  root_quoted=$(windows_quote_ps_single "$root")
+  local ps encoded
+  ps="\$root='$root_quoted'; New-Item -ItemType Directory -Force -Path \$root,\$root\\src,\$root\\testdata,\$root\\logs | Out-Null"
+  encoded=$(windows_powershell_encoded "$ps") || return 1
+  ssh -n "${SSH_COMMON_OPTS[@]}" "$remote" "powershell -NoProfile -EncodedCommand $encoded" >/dev/null || return 1
+}
+
+windows_remote_run_direct() {
+  local probe=$1
+  local bin=$2
+  local log=$3
+  local remote=$4
+  local remote_root=$5
+  local name base_name remote_bin remote_bin_scp remote_cmd rc
+  name=$(basename "$bin")
+  base_name=${name%_windows_amd64.com}
+  base_name=${base_name%.com}
+  name="${base_name}-${STAMP}.com"
+  remote_bin="$remote_root\\$name"
+  remote_bin_scp=$(printf "%s" "$remote_bin" | sed 's|\\|/|g; s|^\([A-Za-z]\):|/\1:|')
+  if ! scp "${SSH_COMMON_OPTS[@]}" "$bin" "$remote:$remote_bin_scp" </dev/null >/dev/null; then
+    write_row "SCP_FAIL" "$probe" "windows" "amd64" "remote" "$log"
+    return
+  fi
+  remote_cmd="cmd /c \"cd /d $remote_root && $name\""
+  run_with_timeout "$log" ssh -n "${SSH_COMMON_OPTS[@]}" "$remote" "$remote_cmd"
+  rc=$?
+  case "$rc" in
+    0) write_row "RUN_OK" "$probe" "windows" "amd64" "remote" "$log" ;;
+    124) write_row "RUN_TIMEOUT" "$probe" "windows" "amd64" "remote" "$log" ;;
+    *) write_row "RUN_FAIL" "$probe" "windows" "amd64" "remote" "$log" ;;
   esac
 }
 
@@ -274,6 +347,12 @@ remote_setup "$LINUX_ARM64_REMOTE" LINUX_ARM64_REMOTE_HOME LINUX_ARM64_REMOTE_RO
     exit 1
   fi
 }
+windows_remote_setup "$WINDOWS_AMD64_REMOTE" "$WINDOWS_AMD64_ROOT" || {
+  if [ -n "$WINDOWS_AMD64_REMOTE" ]; then
+    echo "windows/amd64 remote setup failed" >&2
+    exit 1
+  fi
+}
 
 PROBES=$(cd "$SCRIPT_DIR" && find phase* -name 'probe_*.go' | sort)
 
@@ -283,6 +362,10 @@ for probe in $PROBES; do
       continue
       ;;
   esac
+
+  if [ -n "$ONLY_PATTERN" ] && ! printf '%s\n' "$probe" | grep -Eq "$ONLY_PATTERN"; then
+    continue
+  fi
 
   base=$(basename "$probe" .go)
 
@@ -298,23 +381,30 @@ for probe in $PROBES; do
       helper_arg="$SCRIPT_DIR/phase10/helpers_cosmo.go"
       ;;
   esac
-  build_probe "$probe" cosmo amd64,arm64 "$fat_bin" "$fat_build_log" "" "$helper_arg"
-  if [ $? -eq 0 ]; then
-    write_row "BUILD_OK" "$probe" "cosmo" "amd64,arm64" "build" "$fat_bin"
-    if [ "$BUILD_ONLY" -eq 0 ]; then
-      run_local_cosmo "$probe" "$fat_bin" "$LOG_DIR/${base}_cosmo_arm64.run.log"
-      if [ -n "$DARWIN_AMD64_REMOTE" ]; then
-        remote_run_direct "$probe" "$fat_bin" "$LOG_DIR/${base}_darwin_amd64.run.log" "darwin" "amd64" "$DARWIN_AMD64_REMOTE" "$DARWIN_AMD64_REMOTE_ROOT" "$DARWIN_AMD64_REMOTE_WRAPPER"
+  if [ "$SKIP_LOCAL_COSMO" -eq 0 ] || [ -n "$WINDOWS_AMD64_REMOTE" ]; then
+    build_probe "$probe" cosmo amd64,arm64 "$fat_bin" "$fat_build_log" "" "$helper_arg"
+    if [ $? -eq 0 ]; then
+      write_row "BUILD_OK" "$probe" "cosmo" "amd64,arm64" "build" "$fat_bin"
+      if [ "$BUILD_ONLY" -eq 0 ]; then
+        if [ "$SKIP_LOCAL_COSMO" -eq 0 ]; then
+          run_local_cosmo "$probe" "$fat_bin" "$LOG_DIR/${base}_cosmo_arm64.run.log"
+          if [ -n "$DARWIN_AMD64_REMOTE" ]; then
+            remote_run_direct "$probe" "$fat_bin" "$LOG_DIR/${base}_darwin_amd64.run.log" "darwin" "amd64" "$DARWIN_AMD64_REMOTE" "$DARWIN_AMD64_REMOTE_ROOT" "$DARWIN_AMD64_REMOTE_WRAPPER"
+          fi
+          if [ -n "$LINUX_AMD64_REMOTE" ]; then
+            remote_run_direct "$probe" "$fat_bin" "$LOG_DIR/${base}_linux_amd64.run.log" "linux" "amd64" "$LINUX_AMD64_REMOTE" "$LINUX_AMD64_REMOTE_ROOT" "$LINUX_AMD64_REMOTE_WRAPPER"
+          fi
+          if [ -n "$LINUX_ARM64_REMOTE" ]; then
+            remote_run_direct "$probe" "$fat_bin" "$LOG_DIR/${base}_linux_arm64.run.log" "linux" "arm64" "$LINUX_ARM64_REMOTE" "$LINUX_ARM64_REMOTE_ROOT" "$LINUX_ARM64_REMOTE_WRAPPER"
+          fi
+        fi
+        if [ -n "$WINDOWS_AMD64_REMOTE" ]; then
+          windows_remote_run_direct "$probe" "$fat_bin" "$LOG_DIR/${base}_windows_amd64.run.log" "$WINDOWS_AMD64_REMOTE" "$WINDOWS_AMD64_ROOT"
+        fi
       fi
-      if [ -n "$LINUX_AMD64_REMOTE" ]; then
-        remote_run_direct "$probe" "$fat_bin" "$LOG_DIR/${base}_linux_amd64.run.log" "linux" "amd64" "$LINUX_AMD64_REMOTE" "$LINUX_AMD64_REMOTE_ROOT" "$LINUX_AMD64_REMOTE_WRAPPER"
-      fi
-      if [ -n "$LINUX_ARM64_REMOTE" ]; then
-        remote_run_direct "$probe" "$fat_bin" "$LOG_DIR/${base}_linux_arm64.run.log" "linux" "arm64" "$LINUX_ARM64_REMOTE" "$LINUX_ARM64_REMOTE_ROOT" "$LINUX_ARM64_REMOTE_WRAPPER"
-      fi
+    else
+      write_row "BUILD_FAIL" "$probe" "cosmo" "amd64,arm64" "build" "$fat_build_log"
     fi
-  else
-    write_row "BUILD_FAIL" "$probe" "cosmo" "amd64,arm64" "build" "$fat_build_log"
   fi
 done
 
