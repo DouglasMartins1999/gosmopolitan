@@ -7,9 +7,10 @@
 package x509
 
 import (
+	"bytes"
+	"fmt"
 	"internal/cosmo"
 	"internal/nt"
-	"fmt"
 	"os"
 	"os/exec"
 	"unsafe"
@@ -212,7 +213,10 @@ func loadWindowsRoots() (*CertPool, error) {
 
 		// Extract certificate data (DER-encoded, not PEM)
 		certCtx := (*windowsCertContext)(unsafe.Pointer(ctx))
-		raw := unsafe.Slice(certCtx.EncodedCert, certCtx.Length)
+		// CertEnumCertificatesInStore frees the previous context on the next
+		// call, and closing the store releases the final context. ParseCertificate
+		// retains references into its input, so keep an owned copy in the pool.
+		raw := bytes.Clone(unsafe.Slice(certCtx.EncodedCert, certCtx.Length))
 		cert, err := ParseCertificate(raw)
 		if err == nil {
 			roots.AddCert(cert)

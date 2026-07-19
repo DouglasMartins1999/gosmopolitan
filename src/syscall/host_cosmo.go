@@ -45,7 +45,11 @@ var (
 	_GetLastError                      stdFunction
 	_GetModuleFileNameW                stdFunction
 	_GetStdHandle                      stdFunction
+	_GetSystemTimeAsFileTime           stdFunction
+	_QueryPerformanceCounter           stdFunction
+	_QueryPerformanceFrequency         stdFunction
 	_InitializeProcThreadAttributeList stdFunction
+	_LockFileEx                        stdFunction
 	_MapViewOfFile                     stdFunction
 	_MoveFileExW                       stdFunction
 	_OpenFileMappingW                  stdFunction
@@ -59,6 +63,10 @@ var (
 	_Sleep                             stdFunction
 	_TerminateProcess                  stdFunction
 	_UnmapViewOfFile                   stdFunction
+	_UnlockFileEx                      stdFunction
+	_VirtualAlloc                      stdFunction
+	_VirtualFree                       stdFunction
+	_VirtualProtect                    stdFunction
 	_UpdateProcThreadAttribute         stdFunction
 	_WaitForSingleObject               stdFunction
 	_WriteFile                         stdFunction
@@ -136,6 +144,7 @@ const (
 	winGenericWrite                        = 0x40000000
 	winFileShareRead                       = 0x00000001
 	winFileShareWrite                      = 0x00000002
+	winFileShareDelete                     = 0x00000004
 	winCreateNew                           = 1
 	winCreateAlways                        = 2
 	winOpenExisting                        = 3
@@ -147,18 +156,31 @@ const (
 	winFileMapRead                         = 0x00000004
 	winFileMapWrite                        = 0x00000002
 	winInvalidFileAttributes               = 0xffffffff
+	winPageNoAccess                        = 0x01
+	winPageReadOnly                        = 0x02
 	winPageReadWrite                       = 0x04
+	winPageExecuteRead                     = 0x20
+	winPageExecuteReadWrite                = 0x40
+	winMemCommit                           = 0x1000
+	winMemReserve                          = 0x2000
+	winMemDecommit                         = 0x4000
+	winMemRelease                          = 0x8000
 	winMoveFileReplaceExisting             = 0x00000001
 	winErrorFileNotFound                   = 2
 	winErrorPathNotFound                   = 3
 	winErrorAccessDenied                   = 5
+	winErrorLockViolation                  = 33
+	winErrorHandleEOF                      = 38
 	winErrorStaleConnect             Errno = 187
 	winErrorTimeout                  Errno = 1460
 	winErrorBrokenPipe                     = 109
+	winErrorNoData                         = 232
 	winErrorBufferOverflow                 = 111
 	winFileBegin                           = 0
 	winFileCurrent                         = 1
 	winFileEnd                             = 2
+	winLockFileFailImmediately             = 0x00000001
+	winLockFileExclusiveLock               = 0x00000002
 	winStartfUseStdHandles                 = 0x00000100
 	winCreateUnicodeEnvironment            = 0x00000400
 	winExtendedStartupinfoPresent          = 0x00080000
@@ -170,9 +192,9 @@ const (
 	winWaitObject0                         = 0
 	winWaitFailed                          = 0xffffffff
 	winStillActive                         = 259
-	winStdInputHandle                      = ^uintptr(10)
-	winStdOutputHandle                     = ^uintptr(11)
-	winStdErrorHandle                      = ^uintptr(12)
+	winStdInputHandle                      = ^uintptr(9)
+	winStdOutputHandle                     = ^uintptr(10)
+	winStdErrorHandle                      = ^uintptr(11)
 )
 
 var (
@@ -206,7 +228,11 @@ var (
 	getLastErrorName                      = [...]byte{'G', 'e', 't', 'L', 'a', 's', 't', 'E', 'r', 'r', 'o', 'r', 0}
 	getModuleFileNameWName                = [...]byte{'G', 'e', 't', 'M', 'o', 'd', 'u', 'l', 'e', 'F', 'i', 'l', 'e', 'N', 'a', 'm', 'e', 'W', 0}
 	getStdHandleName                      = [...]byte{'G', 'e', 't', 'S', 't', 'd', 'H', 'a', 'n', 'd', 'l', 'e', 0}
+	getSystemTimeAsFileTimeName           = [...]byte{'G', 'e', 't', 'S', 'y', 's', 't', 'e', 'm', 'T', 'i', 'm', 'e', 'A', 's', 'F', 'i', 'l', 'e', 'T', 'i', 'm', 'e', 0}
+	queryPerformanceCounterName           = [...]byte{'Q', 'u', 'e', 'r', 'y', 'P', 'e', 'r', 'f', 'o', 'r', 'm', 'a', 'n', 'c', 'e', 'C', 'o', 'u', 'n', 't', 'e', 'r', 0}
+	queryPerformanceFrequencyName         = [...]byte{'Q', 'u', 'e', 'r', 'y', 'P', 'e', 'r', 'f', 'o', 'r', 'm', 'a', 'n', 'c', 'e', 'F', 'r', 'e', 'q', 'u', 'e', 'n', 'c', 'y', 0}
 	initializeProcThreadAttributeListName = [...]byte{'I', 'n', 'i', 't', 'i', 'a', 'l', 'i', 'z', 'e', 'P', 'r', 'o', 'c', 'T', 'h', 'r', 'e', 'a', 'd', 'A', 't', 't', 'r', 'i', 'b', 'u', 't', 'e', 'L', 'i', 's', 't', 0}
+	lockFileExName                        = [...]byte{'L', 'o', 'c', 'k', 'F', 'i', 'l', 'e', 'E', 'x', 0}
 	mapViewOfFileName                     = [...]byte{'M', 'a', 'p', 'V', 'i', 'e', 'w', 'O', 'f', 'F', 'i', 'l', 'e', 0}
 	moveFileExWName                       = [...]byte{'M', 'o', 'v', 'e', 'F', 'i', 'l', 'e', 'E', 'x', 'W', 0}
 	openFileMappingWName                  = [...]byte{'O', 'p', 'e', 'n', 'F', 'i', 'l', 'e', 'M', 'a', 'p', 'p', 'i', 'n', 'g', 'W', 0}
@@ -220,6 +246,10 @@ var (
 	sleepName                             = [...]byte{'S', 'l', 'e', 'e', 'p', 0}
 	terminateProcessName                  = [...]byte{'T', 'e', 'r', 'm', 'i', 'n', 'a', 't', 'e', 'P', 'r', 'o', 'c', 'e', 's', 's', 0}
 	unmapViewOfFileName                   = [...]byte{'U', 'n', 'm', 'a', 'p', 'V', 'i', 'e', 'w', 'O', 'f', 'F', 'i', 'l', 'e', 0}
+	unlockFileExName                      = [...]byte{'U', 'n', 'l', 'o', 'c', 'k', 'F', 'i', 'l', 'e', 'E', 'x', 0}
+	virtualAllocName                      = [...]byte{'V', 'i', 'r', 't', 'u', 'a', 'l', 'A', 'l', 'l', 'o', 'c', 0}
+	virtualFreeName                       = [...]byte{'V', 'i', 'r', 't', 'u', 'a', 'l', 'F', 'r', 'e', 'e', 0}
+	virtualProtectName                    = [...]byte{'V', 'i', 'r', 't', 'u', 'a', 'l', 'P', 'r', 'o', 't', 'e', 'c', 't', 0}
 	updateProcThreadAttributeName         = [...]byte{'U', 'p', 'd', 'a', 't', 'e', 'P', 'r', 'o', 'c', 'T', 'h', 'r', 'e', 'a', 'd', 'A', 't', 't', 'r', 'i', 'b', 'u', 't', 'e', 0}
 	waitForSingleObjectName               = [...]byte{'W', 'a', 'i', 't', 'F', 'o', 'r', 'S', 'i', 'n', 'g', 'l', 'e', 'O', 'b', 'j', 'e', 'c', 't', 0}
 	writeFileName                         = [...]byte{'W', 'r', 'i', 't', 'e', 'F', 'i', 'l', 'e', 0}
@@ -287,14 +317,18 @@ var cosmoHostSocketCount atomic.Uint32
 var cosmoHostSocketGeneration atomic.Uint64
 var cosmoHostFileMu sync.Mutex
 var cosmoHostFiles = make(map[int]cosmoHostFileState)
+var cosmoHostPositionedIOMu sync.Mutex
 var cosmoHostMmapMu sync.Mutex
 var cosmoHostMmaps = make(map[uintptr]cosmoHostMmapState)
+var cosmoHostFixedMmaps = make(map[uintptr]cosmoHostMmapState)
 var cosmoHostProcMu sync.Mutex
 var cosmoHostProcGroups = make(map[int]int)
 var cosmoHostProcHandles = make(map[int]uintptr)
 var cosmoHostProcSignals = make(map[int]Signal)
 var cosmoHostSignalBits *uint64
 var cosmoHostWindowsRoot string
+var cosmoHostLockMu sync.Mutex
+var cosmoHostLocks = make(map[int][]cosmoHostFileLock)
 
 type cosmoHostFileState struct {
 	path        string
@@ -307,11 +341,22 @@ type cosmoHostFileState struct {
 }
 
 type cosmoHostMmapState struct {
-	fd     int
-	offset int64
-	length uintptr
-	shared bool
-	write  bool
+	fd            int
+	path          string
+	offset        int64
+	length        uintptr
+	remain        uintptr
+	shared        bool
+	write         bool
+	mappingHandle uintptr
+	mappingView   uintptr
+	mappingDelta  uintptr
+}
+
+type cosmoHostFileLock struct {
+	start  uint64
+	length uint64
+	typ    int16
 }
 
 const (
@@ -621,6 +666,9 @@ func cosmoHostUnregisterFile(fd int) {
 	cosmoHostFileMu.Lock()
 	delete(cosmoHostFiles, fd)
 	cosmoHostFileMu.Unlock()
+	cosmoHostLockMu.Lock()
+	delete(cosmoHostLocks, fd)
+	cosmoHostLockMu.Unlock()
 }
 
 func cosmoHostFileStateFor(fd int) (cosmoHostFileState, bool) {
@@ -696,6 +744,8 @@ func cosmoHostSockErr(e Errno) Errno {
 		return ENOTCONN
 	case winWSAENOTSOCK:
 		return EBADF
+	case 10022: // WSAEINVAL
+		return EINVAL
 	case winWSAECONNABORTED:
 		return ECONNABORTED
 	case winWSAECONNRESET:
@@ -708,7 +758,14 @@ func cosmoHostSockErr(e Errno) Errno {
 }
 
 func cosmoHostLastSockErr() Errno {
-	return cosmoHostSockErr(Errno(runtimeCosmoStdcallNoG(_WSAGetLastError)))
+	raw := Errno(runtimeCosmoStdcallNoG(_WSAGetLastError))
+	if raw < 10_000 {
+		// A failed Winsock call must set an error. If the host-call trampoline
+		// loses the thread-local value, it may expose zero or an unrelated Win32
+		// error. Retry instead of reporting a false EOF or Linux errno.
+		return EAGAIN
+	}
+	return cosmoHostSockErr(raw)
 }
 
 func cosmoHostRetrySockErr(errno Errno) bool {
@@ -994,21 +1051,41 @@ func cosmoHostAccept4(s int, rsa *RawSockaddrAny, addrlen *_Socklen, flags int) 
 		}
 	}
 	for {
-		fd := runtimeCosmoStdcallNoG(_accept, uintptr(s), uintptr(unsafe.Pointer(rsa)), uintptr(unsafe.Pointer(addrlen)))
+		var peer cosmoHostSockaddrInet6
+		peerLen := _Socklen(unsafe.Sizeof(peer))
+		fd := runtimeCosmoStdcallNoG(_accept, uintptr(s), uintptr(unsafe.Pointer(&peer)), uintptr(unsafe.Pointer(&peerLen)))
 		if fd != winInvalidSocket && !cosmoHostSocketError(fd) {
 			cosmoHostRegisterSocket(int(fd))
-			if errno, _ := cosmoHostSetNonblockSocket(int(fd), true); errno != 0 {
-				runtimeCosmoStdcallNoG(_closesocket, fd)
-				cosmoHostUnregisterSocket(int(fd))
-				return -1, errno, true
-			}
-			if rsa != nil {
-				cosmoHostSockaddrFromHost(rsa)
+			if rsa != nil && addrlen != nil {
+				switch peer.Family {
+				case winAF_INET:
+					in := (*cosmoHostSockaddrInet4)(unsafe.Pointer(&peer))
+					*rsa = RawSockaddrAny{}
+					*(*RawSockaddrInet4)(unsafe.Pointer(rsa)) = RawSockaddrInet4{Family: AF_INET, Port: in.Port, Addr: in.Addr}
+					*addrlen = _Socklen(unsafe.Sizeof(RawSockaddrInet4{}))
+				case winAF_INET6:
+					*rsa = RawSockaddrAny{}
+					*(*RawSockaddrInet6)(unsafe.Pointer(rsa)) = RawSockaddrInet6{Family: AF_INET6, Port: peer.Port, Flowinfo: peer.Flowinfo, Addr: peer.Addr, Scope_id: peer.ScopeId}
+					*addrlen = _Socklen(unsafe.Sizeof(RawSockaddrInet6{}))
+				default:
+					runtimeCosmoStdcallNoG(_closesocket, fd)
+					cosmoHostUnregisterSocket(int(fd))
+					return -1, EAFNOSUPPORT, true
+				}
 			}
 			return int(fd), 0, true
 		}
 		if errno := cosmoHostLastSockErr(); !cosmoHostRetrySockErr(errno) {
-			return -1, errno, true
+			st := cosmoHostSocketStateFor(s)
+			if st == nil {
+				return -1, errno, true
+			}
+			st.mu.Lock()
+			retry := st.listening && !st.closing && !st.unregistered
+			st.mu.Unlock()
+			if !retry {
+				return -1, errno, true
+			}
 		}
 		cosmoHostArmSocket(s, 'r')
 		return -1, EAGAIN, true
@@ -1561,14 +1638,87 @@ func cosmoHostWrite(fd int, p unsafe.Pointer, n int) (int, Errno, bool) {
 	return int(ret), 0, true
 }
 
+func cosmoHostGettimeofday(tv *Timeval) (Errno, bool) {
+	if !cosmoHostWindows() {
+		return 0, false
+	}
+	if tv == nil {
+		return 0, true
+	}
+	if !cosmoHostLoadKernel32Proc(&_GetSystemTimeAsFileTime, &getSystemTimeAsFileTimeName[0]) {
+		return ENOSYS, true
+	}
+	var ticks uint64
+	runtimeCosmoStdcallNoG(_GetSystemTimeAsFileTime, uintptr(unsafe.Pointer(&ticks)))
+	const windowsToUnixTicks = uint64(116444736000000000)
+	if ticks < windowsToUnixTicks {
+		return EIO, true
+	}
+	ticks -= windowsToUnixTicks
+	tv.Sec = int64(ticks / 10_000_000)
+	tv.Usec = int64(ticks%10_000_000) / 10
+	return 0, true
+}
+
+func cosmoHostClockGettime(clockid int, ts *Timespec) (Errno, bool) {
+	if !cosmoHostWindows() {
+		return 0, false
+	}
+	if ts == nil {
+		return EFAULT, true
+	}
+	switch clockid {
+	case 0, 5: // CLOCK_REALTIME, CLOCK_REALTIME_COARSE
+		if !cosmoHostLoadKernel32Proc(&_GetSystemTimeAsFileTime, &getSystemTimeAsFileTimeName[0]) {
+			return ENOSYS, true
+		}
+		var ticks uint64
+		runtimeCosmoStdcallNoG(_GetSystemTimeAsFileTime, uintptr(unsafe.Pointer(&ticks)))
+		const windowsToUnixTicks = uint64(116444736000000000)
+		if ticks < windowsToUnixTicks {
+			return EIO, true
+		}
+		ticks -= windowsToUnixTicks
+		ts.Sec = int64(ticks / 10_000_000)
+		ts.Nsec = int64(ticks%10_000_000) * 100
+		return 0, true
+	case 1, 4, 6, 7: // CLOCK_MONOTONIC, RAW, COARSE, BOOTTIME
+		if !cosmoHostLoadKernel32Proc(&_QueryPerformanceCounter, &queryPerformanceCounterName[0]) ||
+			!cosmoHostLoadKernel32Proc(&_QueryPerformanceFrequency, &queryPerformanceFrequencyName[0]) {
+			return ENOSYS, true
+		}
+		var counter, frequency int64
+		if runtimeCosmoStdcallNoG(_QueryPerformanceFrequency, uintptr(unsafe.Pointer(&frequency))) == 0 || frequency <= 0 {
+			return EIO, true
+		}
+		if runtimeCosmoStdcallNoG(_QueryPerformanceCounter, uintptr(unsafe.Pointer(&counter))) == 0 || counter < 0 {
+			return EIO, true
+		}
+		ts.Sec = counter / frequency
+		ts.Nsec = (counter % frequency) * 1_000_000_000 / frequency
+		return 0, true
+	default:
+		// Process and thread CPU clocks need their own accounting source. Returning
+		// EINVAL is preferable to silently substituting wall or elapsed time.
+		return EINVAL, true
+	}
+}
+
 func cosmoHostReadFile(fd int, p []byte) (int, Errno, bool) {
-	if !cosmoHostWindows() || cosmoHostIsSocket(fd) || fd <= 2 {
+	if !cosmoHostWindows() || cosmoHostIsSocket(fd) || fd == 1 || fd == 2 {
 		return 0, 0, false
+	}
+	h := uintptr(fd)
+	if fd == 0 {
+		h = cosmoHostProcFileHandle(0)
+		if h == 0 || h == winInvalidSocket {
+			return 0, EBADF, true
+		}
 	}
 	if st, ok := cosmoHostFileStateFor(fd); ok && st.isNull {
 		return 0, 0, true
 	}
-	st, _ := cosmoHostFileStateFor(fd)
+	st, tracked := cosmoHostFileStateFor(fd)
 	if !cosmoHostLoadKernel32Proc(&_ReadFile, &readFileName[0]) {
 		return 0, ENOSYS, true
 	}
@@ -1577,13 +1727,13 @@ func cosmoHostReadFile(fd int, p []byte) (int, Errno, bool) {
 		ptr = unsafe.Pointer(&p[0])
 	}
 	var done uint32
-	if runtimeCosmoStdcallNoG(_ReadFile, uintptr(fd), uintptr(ptr), uintptr(len(p)), uintptr(unsafe.Pointer(&done)), 0) == 0 {
+	if runtimeCosmoStdcallNoG(_ReadFile, h, uintptr(ptr), uintptr(len(p)), uintptr(unsafe.Pointer(&done)), 0) == 0 {
 		if cosmoHostLastFileErr() == EPIPE {
 			return 0, 0, true
 		}
 		return 0, EIO, true
 	}
-	if done != 0 {
+	if done != 0 && tracked {
 		cosmoHostOverlayMmaps(fd, p[:done], st.offset)
 		cosmoHostUpdateFileState(fd, func(cur *cosmoHostFileState) {
 			cur.offset = st.offset + int64(done)
@@ -1760,6 +1910,29 @@ func cosmoHostOpenat(dirfd int, path string, flags int, mode uint32) (int, Errno
 	if !cosmoHostWindows() {
 		return -1, 0, false
 	}
+	var stdfd int
+	switch path {
+	case "/dev/stdin":
+		stdfd = 0
+	case "/dev/stdout":
+		stdfd = 1
+	case "/dev/stderr":
+		stdfd = 2
+	default:
+		stdfd = -1
+	}
+	if stdfd >= 0 {
+		h := cosmoHostProcFileHandle(uintptr(stdfd))
+		if h == 0 || h == winInvalidSocket {
+			return -1, EBADF, true
+		}
+		fd, errno := cosmoHostDuplicateDescriptor(int(h))
+		if errno != 0 {
+			return -1, errno, true
+		}
+		cosmoHostRegisterFile(fd, cosmoHostFileState{path: path, mode: mode})
+		return fd, 0, true
+	}
 	if !cosmoHostLoadKernel32Proc(&_CreateFileW, &createFileWName[0]) {
 		return -1, ENOSYS, true
 	}
@@ -1807,7 +1980,7 @@ func cosmoHostOpenat(dirfd int, path string, flags int, mode uint32) (int, Errno
 		_CreateFileW,
 		uintptr(unsafe.Pointer(&wpath[0])),
 		access,
-		winFileShareRead|winFileShareWrite,
+		winFileShareRead|winFileShareWrite|winFileShareDelete,
 		0,
 		createMode,
 		attrs,
@@ -1934,14 +2107,43 @@ func cosmoHostStat(path string, stat *Stat_t) (Errno, bool) {
 			return EIO, true
 		}
 	}
-	*stat = Stat_t{
-		Nlink:   1,
-		Blksize: 4096,
-		Mode:    S_IFREG | 0755,
+	if !cosmoHostLoadKernel32Proc(&_CreateFileW, &createFileWName[0]) ||
+		!cosmoHostLoadKernel32Proc(&_GetFileInformationByHandle, &getFileInformationByHandleName[0]) ||
+		!cosmoHostLoadKernel32Proc(&_CloseHandle, &closeHandleName[0]) {
+		return ENOSYS, true
 	}
+	openAttrs := uintptr(winFileAttributeNormal)
 	if attrs&winFileAttributeDirectory != 0 {
-		stat.Mode = S_IFDIR | 0755
+		openAttrs = winFileFlagBackupSemantics
 	}
+	h := runtimeCosmoStdcallNoG(
+		_CreateFileW,
+		uintptr(unsafe.Pointer(&wpath[0])),
+		0,
+		winFileShareRead|winFileShareWrite|winFileShareDelete,
+		0,
+		winOpenExisting,
+		openAttrs,
+		0,
+	)
+	if h == winInvalidSocket {
+		return cosmoHostLastFileErr(), true
+	}
+	defer runtimeCosmoStdcallNoG(_CloseHandle, h)
+	var info cosmoHostByHandleFileInformation
+	if runtimeCosmoStdcallNoG(_GetFileInformationByHandle, h, uintptr(unsafe.Pointer(&info))) == 0 {
+		return cosmoHostLastFileErr(), true
+	}
+	cosmoHostFillStat(stat, uintptr(info.FileAttributes), int64(uint64(info.FileSizeLow)|uint64(info.FileSizeHigh)<<32), 0755)
+	stat.Nlink = 0
+	for i := uint32(0); i < info.NumberOfLinks; i++ {
+		stat.Nlink++
+	}
+	if stat.Nlink == 0 {
+		stat.Nlink = 1
+	}
+	stat.Ino = uint64(info.FileIndexLow) | uint64(info.FileIndexHigh)<<32
+	stat.Dev = uint64(info.VolumeSerialNumber)
 	return 0, true
 }
 
@@ -2060,10 +2262,27 @@ func cosmoHostPreadFile(fd int, p []byte, offset int64) (int, Errno, bool) {
 	if st, ok := cosmoHostFileStateFor(fd); ok && st.isNull {
 		return 0, 0, true
 	}
-	if _, errno, ok := cosmoHostSeek(fd, offset, winFileBegin); ok && errno != 0 {
+	cosmoHostPositionedIOMu.Lock()
+	defer cosmoHostPositionedIOMu.Unlock()
+	current, errno, ok := cosmoHostSeek(fd, 0, winFileCurrent)
+	if !ok {
+		return 0, 0, false
+	}
+	if errno != 0 {
 		return 0, errno, true
 	}
-	return cosmoHostReadFile(fd, p)
+	if _, errno, _ := cosmoHostSeek(fd, offset, winFileBegin); errno != 0 {
+		return 0, errno, true
+	}
+	n, readErr, readOK := cosmoHostReadFile(fd, p)
+	_, restoreErr, _ := cosmoHostSeek(fd, current, winFileBegin)
+	if readErr != 0 || !readOK {
+		return n, readErr, readOK
+	}
+	if restoreErr != 0 {
+		return n, restoreErr, true
+	}
+	return n, 0, true
 }
 
 func cosmoHostPwriteFile(fd int, p []byte, offset int64) (int, Errno, bool) {
@@ -2073,10 +2292,27 @@ func cosmoHostPwriteFile(fd int, p []byte, offset int64) (int, Errno, bool) {
 	if st, ok := cosmoHostFileStateFor(fd); ok && st.isNull {
 		return len(p), 0, true
 	}
-	if _, errno, ok := cosmoHostSeek(fd, offset, winFileBegin); ok && errno != 0 {
+	cosmoHostPositionedIOMu.Lock()
+	defer cosmoHostPositionedIOMu.Unlock()
+	current, errno, ok := cosmoHostSeek(fd, 0, winFileCurrent)
+	if !ok {
+		return 0, 0, false
+	}
+	if errno != 0 {
 		return 0, errno, true
 	}
-	return cosmoHostWriteFile(fd, p)
+	if _, errno, _ := cosmoHostSeek(fd, offset, winFileBegin); errno != 0 {
+		return 0, errno, true
+	}
+	n, writeErr, writeOK := cosmoHostWriteFile(fd, p)
+	_, restoreErr, _ := cosmoHostSeek(fd, current, winFileBegin)
+	if writeErr != 0 || !writeOK {
+		return n, writeErr, writeOK
+	}
+	if restoreErr != 0 {
+		return n, restoreErr, true
+	}
+	return n, 0, true
 }
 
 func cosmoHostFtruncate(fd int, length int64) (Errno, bool) {
@@ -2088,6 +2324,16 @@ func cosmoHostFtruncate(fd int, length int64) (Errno, bool) {
 	} else if st.isNull {
 		return 0, true
 	}
+	// POSIX ftruncate does not change the file offset. Windows' SetEndOfFile
+	// truncates at the current offset, so preserve and restore it around the
+	// operation.
+	current, errno, ok := cosmoHostSeek(fd, 0, winFileCurrent)
+	if ok && errno != 0 {
+		return errno, true
+	}
+	if !ok {
+		return 0, false
+	}
 	if _, errno, ok := cosmoHostSeek(fd, length, winFileBegin); ok && errno != 0 {
 		return errno, true
 	}
@@ -2095,7 +2341,11 @@ func cosmoHostFtruncate(fd int, length int64) (Errno, bool) {
 		return ENOSYS, true
 	}
 	if runtimeCosmoStdcallNoG(_SetEndOfFile, uintptr(fd)) == 0 {
+		cosmoHostSeek(fd, current, winFileBegin)
 		return cosmoHostLastFileErr(), true
+	}
+	if _, restoreErr, restoreOK := cosmoHostSeek(fd, current, winFileBegin); restoreOK && restoreErr != 0 {
+		return restoreErr, true
 	}
 	return 0, true
 }
@@ -2120,6 +2370,174 @@ func cosmoHostFsync(fd int) (Errno, bool) {
 	return 0, true
 }
 
+type cosmoHostOverlapped struct {
+	Internal     uintptr
+	InternalHigh uintptr
+	Offset       uint32
+	OffsetHigh   uint32
+	Event        uintptr
+}
+
+func cosmoHostFcntlLock(fd int, cmd int, lk *Flock_t) (Errno, bool) {
+	if !cosmoHostWindows() || cosmoHostIsSocket(fd) || fd <= 2 {
+		return 0, false
+	}
+	st, ok := cosmoHostFileStateFor(fd)
+	if !ok || st.isDir || st.isNull {
+		return 0, false
+	}
+	start := lk.Start
+	switch lk.Whence {
+	case 0:
+	case 1:
+		start += st.offset
+	case 2:
+		var info Stat_t
+		if errno, _ := cosmoHostFstat(fd, &info); errno != 0 {
+			return errno, true
+		}
+		start += info.Size
+	default:
+		return EINVAL, true
+	}
+	if start < 0 || lk.Len < 0 {
+		return EINVAL, true
+	}
+	length := uint64(lk.Len)
+	if length == 0 {
+		length = ^uint64(0) - uint64(start)
+	}
+	start64 := uint64(start)
+	if lk.Type == F_UNLCK {
+		cosmoHostLockMu.Lock()
+		flushMmaps := false
+		for _, held := range cosmoHostLocks[fd] {
+			if held.typ == F_WRLCK && (lk.Len == 0 || cosmoHostLockRangesOverlap(start64, length, held.start, held.length)) {
+				flushMmaps = true
+				break
+			}
+		}
+		cosmoHostLockMu.Unlock()
+		if flushMmaps {
+			if errno := cosmoHostSyncSharedMmaps(fd, true); errno != 0 {
+				return errno, true
+			}
+		}
+		if !cosmoHostLoadKernel32Proc(&_UnlockFileEx, &unlockFileExName[0]) {
+			return ENOSYS, true
+		}
+		cosmoHostLockMu.Lock()
+		locks := cosmoHostLocks[fd]
+		kept := locks[:0]
+		for _, held := range locks {
+			if lk.Len != 0 && !cosmoHostLockRangesOverlap(start64, length, held.start, held.length) {
+				kept = append(kept, held)
+				continue
+			}
+			cosmoHostUnlockFileRange(fd, held.start, held.length)
+		}
+		if len(kept) == 0 {
+			delete(cosmoHostLocks, fd)
+		} else {
+			cosmoHostLocks[fd] = kept
+		}
+		cosmoHostLockMu.Unlock()
+		return 0, true
+	}
+	if lk.Type != F_RDLCK && lk.Type != F_WRLCK {
+		return EINVAL, true
+	}
+	if !cosmoHostLoadKernel32Proc(&_LockFileEx, &lockFileExName[0]) {
+		return ENOSYS, true
+	}
+	if !cosmoHostLoadKernel32Proc(&_UnlockFileEx, &unlockFileExName[0]) {
+		return ENOSYS, true
+	}
+	flags := uintptr(0)
+	if lk.Type == F_WRLCK {
+		flags |= winLockFileExclusiveLock
+	}
+	if cmd != F_SETLKW {
+		flags |= winLockFileFailImmediately
+	}
+	if cmd == F_GETLK {
+		requestedType := lk.Type
+		ov := cosmoHostOverlapped{Offset: uint32(start64), OffsetHigh: uint32(start64 >> 32)}
+		cosmoHostLockMu.Lock()
+		locked := runtimeCosmoStdcallNoG(_LockFileEx, uintptr(fd), flags, 0, uintptr(uint32(length)), uintptr(uint32(length>>32)), uintptr(unsafe.Pointer(&ov))) != 0
+		if locked {
+			cosmoHostUnlockFileRange(fd, start64, length)
+			lk.Type = F_UNLCK
+			cosmoHostLockMu.Unlock()
+			return 0, true
+		}
+		errno := cosmoHostLastFileErr()
+		if errno == EAGAIN || errno == EACCES {
+			lk.Type = F_WRLCK
+			if requestedType == F_WRLCK {
+				sharedFlags := flags &^ winLockFileExclusiveLock
+				if runtimeCosmoStdcallNoG(_LockFileEx, uintptr(fd), sharedFlags, 0, uintptr(uint32(length)), uintptr(uint32(length>>32)), uintptr(unsafe.Pointer(&ov))) != 0 {
+					cosmoHostUnlockFileRange(fd, start64, length)
+					lk.Type = F_RDLCK
+				}
+			}
+			cosmoHostLockMu.Unlock()
+			return 0, true
+		}
+		cosmoHostLockMu.Unlock()
+		return errno, true
+	}
+	cosmoHostLockMu.Lock()
+	locks := cosmoHostLocks[fd]
+	refreshMmaps := true
+	for _, held := range locks {
+		if held.typ == F_WRLCK {
+			refreshMmaps = false
+			break
+		}
+	}
+	kept := locks[:0]
+	for _, held := range locks {
+		if !cosmoHostLockRangesOverlap(start64, length, held.start, held.length) {
+			kept = append(kept, held)
+			continue
+		}
+		cosmoHostUnlockFileRange(fd, held.start, held.length)
+	}
+	cosmoHostLocks[fd] = kept
+	ov := cosmoHostOverlapped{Offset: uint32(start64), OffsetHigh: uint32(start64 >> 32)}
+	if runtimeCosmoStdcallNoG(_LockFileEx, uintptr(fd), flags, 0, uintptr(uint32(length)), uintptr(uint32(length>>32)), uintptr(unsafe.Pointer(&ov))) == 0 {
+		errno := cosmoHostLastFileErr()
+		cosmoHostLockMu.Unlock()
+		return errno, true
+	}
+	cosmoHostLocks[fd] = append(cosmoHostLocks[fd], cosmoHostFileLock{start: start64, length: length, typ: lk.Type})
+	cosmoHostLockMu.Unlock()
+	if refreshMmaps {
+		if errno := cosmoHostSyncSharedMmaps(fd, false); errno != 0 {
+			return errno, true
+		}
+	}
+	return 0, true
+}
+
+func cosmoHostLockRangesOverlap(aStart, aLength, bStart, bLength uint64) bool {
+	aEnd := aStart + aLength
+	if aEnd < aStart {
+		aEnd = ^uint64(0)
+	}
+	bEnd := bStart + bLength
+	if bEnd < bStart {
+		bEnd = ^uint64(0)
+	}
+	return aStart < bEnd && bStart < aEnd
+}
+
+func cosmoHostUnlockFileRange(fd int, start, length uint64) {
+	ov := cosmoHostOverlapped{Offset: uint32(start), OffsetHigh: uint32(start >> 32)}
+	runtimeCosmoStdcallNoG(_UnlockFileEx, uintptr(fd), 0, uintptr(uint32(length)), uintptr(uint32(length>>32)), uintptr(unsafe.Pointer(&ov)))
+}
+
 func cosmoHostChdir(path string) (Errno, bool) {
 	if !cosmoHostWindows() {
 		return 0, false
@@ -2138,60 +2556,136 @@ func cosmoHostChdir(path string) (Errno, bool) {
 }
 
 func cosmoHostMmap(addr uintptr, length uintptr, prot int, flags int, fd int, offset int64) (uintptr, error) {
-	if addr != 0 || length == 0 {
+	if length == 0 {
 		return 0, EINVAL
 	}
-	if flags&MAP_ANON != 0 || fd < 0 {
-		buf := make([]byte, int(length))
-		return uintptr(unsafe.Pointer(&buf[0])), nil
-	}
-	if prot&PROT_READ == 0 {
-		return 0, EINVAL
-	}
-	if _, ok := cosmoHostFileStateFor(fd); !ok {
-		return 0, EBADF
-	}
-	buf := make([]byte, int(length))
-	n, errno, ok := cosmoHostPreadFile(fd, buf, offset)
-	if ok && errno != 0 {
-		return 0, errno
-	}
-	if !ok {
+	if !cosmoHostLoadKernel32Proc(&_VirtualAlloc, &virtualAllocName[0]) {
 		return 0, ENOSYS
 	}
-	for i := n; i < len(buf); i++ {
-		buf[i] = 0
+	page, ok := cosmoHostWindowsPageProtection(prot)
+	if !ok {
+		return 0, EINVAL
 	}
-	ptr := uintptr(unsafe.Pointer(&buf[0]))
+	fileBacked := flags&MAP_ANON == 0 && fd >= 0
+	var fileState cosmoHostFileState
+	if fileBacked {
+		var ok bool
+		if fileState, ok = cosmoHostFileStateFor(fd); !ok {
+			return 0, EBADF
+		}
+	}
+	if addr != 0 {
+		if flags&MAP_FIXED == 0 || !cosmoHostMmapContains(addr, length) {
+			return 0, EINVAL
+		}
+		if old, ok := cosmoHostTakeFixedMmap(addr); ok {
+			if old.shared && old.write {
+				if errno := cosmoHostWriteMmap(old, addr); errno != 0 {
+					return 0, errno
+				}
+			}
+			cosmoHostReleaseMappedView(old)
+		}
+		if prot != PROT_NONE {
+			if err := cosmoHostMprotect(addr, length, prot); err != nil {
+				return 0, err
+			}
+		}
+		buf := unsafe.Slice((*byte)(unsafe.Pointer(addr)), int(length))
+		if fileBacked {
+			mappingHandle, mappingView, mappingDelta, errno := cosmoHostMapFileView(fd, offset, length, prot&PROT_WRITE != 0)
+			if errno != 0 {
+				return 0, errno
+			}
+			copy(buf, unsafe.Slice((*byte)(unsafe.Pointer(mappingView+mappingDelta)), int(length)))
+			cosmoHostMmapMu.Lock()
+			cosmoHostFixedMmaps[addr] = cosmoHostMmapState{
+				fd: fd, path: fileState.path, offset: offset, length: length, remain: length,
+				shared: flags&MAP_SHARED != 0 && flags&MAP_PRIVATE == 0, write: prot&PROT_WRITE != 0,
+				mappingHandle: mappingHandle, mappingView: mappingView, mappingDelta: mappingDelta,
+			}
+			cosmoHostMmapMu.Unlock()
+			return addr, nil
+		}
+		clear(buf)
+		if prot == PROT_NONE {
+			if err := cosmoHostMprotect(addr, length, prot); err != nil {
+				return 0, err
+			}
+		}
+		return addr, nil
+	}
+	allocType := uintptr(winMemCommit | winMemReserve)
+	if prot == PROT_NONE {
+		allocType = winMemReserve
+	}
+	ptr := runtimeCosmoStdcallNoG(_VirtualAlloc, 0, length, allocType, page)
+	if ptr == 0 {
+		return 0, cosmoHostLastFileErr()
+	}
+	var mappingHandle, mappingView, mappingDelta uintptr
+	buf := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(length))
+	shared := fileBacked && flags&MAP_SHARED != 0 && flags&MAP_PRIVATE == 0
+	if shared {
+		var errno Errno
+		mappingHandle, mappingView, mappingDelta, errno = cosmoHostMapFileView(fd, offset, length, prot&PROT_WRITE != 0)
+		if errno != 0 {
+			cosmoHostVirtualRelease(ptr)
+			return 0, errno
+		}
+		copy(buf, unsafe.Slice((*byte)(unsafe.Pointer(mappingView+mappingDelta)), int(length)))
+	} else if fileBacked {
+		n, errno, ok := cosmoHostPreadFile(fd, buf, offset)
+		if !ok || errno != 0 {
+			cosmoHostVirtualRelease(ptr)
+			if !ok {
+				return 0, ENOSYS
+			}
+			return 0, errno
+		}
+		clear(buf[n:])
+	} else if prot != PROT_NONE {
+		clear(buf)
+	}
 	cosmoHostMmapMu.Lock()
 	cosmoHostMmaps[ptr] = cosmoHostMmapState{
-		fd:     fd,
-		offset: offset,
-		length: length,
-		shared: flags&MAP_SHARED != 0 && flags&MAP_PRIVATE == 0,
-		write:  prot&PROT_WRITE != 0,
+		fd: fd, path: fileState.path, offset: offset, length: length, remain: length,
+		shared: shared, write: prot&PROT_WRITE != 0,
+		mappingHandle: mappingHandle, mappingView: mappingView, mappingDelta: mappingDelta,
 	}
 	cosmoHostMmapMu.Unlock()
 	return ptr, nil
 }
 
-func cosmoHostMunmap(addr uintptr, length uintptr) error {
-	if !cosmoHostWindows() {
-		return nil
-	}
+func cosmoHostMmapContains(addr, length uintptr) bool {
 	cosmoHostMmapMu.Lock()
-	st, ok := cosmoHostMmaps[addr]
+	defer cosmoHostMmapMu.Unlock()
+	for base, state := range cosmoHostMmaps {
+		if addr >= base && addr+length >= addr && addr+length <= base+state.length {
+			return true
+		}
+	}
+	return false
+}
+
+func cosmoHostTakeFixedMmap(addr uintptr) (cosmoHostMmapState, bool) {
+	cosmoHostMmapMu.Lock()
+	defer cosmoHostMmapMu.Unlock()
+	state, ok := cosmoHostFixedMmaps[addr]
 	if ok {
-		delete(cosmoHostMmaps, addr)
+		delete(cosmoHostFixedMmaps, addr)
 	}
-	cosmoHostMmapMu.Unlock()
-	if !ok || !st.shared || !st.write || length == 0 {
-		return nil
+	return state, ok
+}
+
+func cosmoHostWriteMmap(state cosmoHostMmapState, addr uintptr) Errno {
+	data := unsafe.Slice((*byte)(unsafe.Pointer(addr)), int(state.length))
+	if state.mappingView != 0 {
+		copy(unsafe.Slice((*byte)(unsafe.Pointer(state.mappingView+state.mappingDelta)), int(state.length)), data)
+		return 0
 	}
-	data := unsafe.Slice((*byte)(unsafe.Pointer(addr)), int(length))
-	written := 0
-	for written < len(data) {
-		n, errno, ok := cosmoHostPwriteFile(st.fd, data[written:], st.offset+int64(written))
+	for written := 0; written < len(data); {
+		n, errno, ok := cosmoHostPwriteFile(state.fd, data[written:], state.offset+int64(written))
 		if !ok {
 			return ENOSYS
 		}
@@ -2202,6 +2696,230 @@ func cosmoHostMunmap(addr uintptr, length uintptr) error {
 			return EIO
 		}
 		written += n
+	}
+	return 0
+}
+
+func cosmoHostMapFileView(fd int, offset int64, length uintptr, write bool) (handle, view, delta uintptr, errno Errno) {
+	if offset < 0 || uint64(offset)+uint64(length) < uint64(offset) {
+		return 0, 0, 0, EINVAL
+	}
+	if !cosmoHostLoadKernel32Proc(&_CreateFileMappingW, &createFileMappingWName[0]) ||
+		!cosmoHostLoadKernel32Proc(&_MapViewOfFile, &mapViewOfFileName[0]) ||
+		!cosmoHostLoadKernel32Proc(&_CloseHandle, &closeHandleName[0]) {
+		return 0, 0, 0, ENOSYS
+	}
+	protect := uintptr(winPageReadOnly)
+	access := uintptr(winFileMapRead)
+	if write {
+		protect = winPageReadWrite
+		access |= winFileMapWrite
+	}
+	end := uint64(0)
+	if write {
+		end = uint64(offset) + uint64(length)
+	}
+	handle = runtimeCosmoStdcallNoG(_CreateFileMappingW, uintptr(fd), 0, protect, uintptr(uint32(end>>32)), uintptr(uint32(end)), 0)
+	if handle == 0 {
+		return 0, 0, 0, cosmoHostLastFileErr()
+	}
+	const allocationGranularity = uint64(64 << 10)
+	aligned := uint64(offset) &^ (allocationGranularity - 1)
+	delta = uintptr(uint64(offset) - aligned)
+	view = runtimeCosmoStdcallNoG(_MapViewOfFile, handle, access, uintptr(uint32(aligned>>32)), uintptr(uint32(aligned)), length+delta)
+	if view == 0 {
+		errno = cosmoHostLastFileErr()
+		runtimeCosmoStdcallNoG(_CloseHandle, handle)
+		return 0, 0, 0, errno
+	}
+	return handle, view, delta, 0
+}
+
+func cosmoHostReleaseMappedView(state cosmoHostMmapState) {
+	if state.mappingView != 0 && cosmoHostLoadKernel32Proc(&_UnmapViewOfFile, &unmapViewOfFileName[0]) {
+		runtimeCosmoStdcallNoG(_UnmapViewOfFile, state.mappingView)
+	}
+	if state.mappingHandle != 0 && cosmoHostLoadKernel32Proc(&_CloseHandle, &closeHandleName[0]) {
+		runtimeCosmoStdcallNoG(_CloseHandle, state.mappingHandle)
+	}
+}
+
+func cosmoHostSyncSharedMmaps(fd int, write bool) Errno {
+	cosmoHostMmapMu.Lock()
+	type fixedMmap struct {
+		addr  uintptr
+		state cosmoHostMmapState
+	}
+	var maps []fixedMmap
+	for addr, state := range cosmoHostFixedMmaps {
+		if state.fd == fd && state.shared {
+			maps = append(maps, fixedMmap{addr: addr, state: state})
+		}
+	}
+	for addr, state := range cosmoHostMmaps {
+		if state.fd == fd && state.shared {
+			maps = append(maps, fixedMmap{addr: addr, state: state})
+		}
+	}
+	cosmoHostMmapMu.Unlock()
+	for _, mapped := range maps {
+		if write {
+			if mapped.state.write {
+				if errno := cosmoHostWriteMmap(mapped.state, mapped.addr); errno != 0 {
+					return errno
+				}
+			}
+			continue
+		}
+		if mapped.state.mappingView == 0 {
+			return EIO
+		}
+		copy(unsafe.Slice((*byte)(unsafe.Pointer(mapped.addr)), int(mapped.state.length)),
+			unsafe.Slice((*byte)(unsafe.Pointer(mapped.state.mappingView+mapped.state.mappingDelta)), int(mapped.state.length)))
+	}
+	return 0
+}
+
+func cosmoHostWindowsPageProtection(prot int) (uintptr, bool) {
+	switch {
+	case prot == PROT_NONE:
+		return winPageNoAccess, true
+	case prot&PROT_EXEC != 0 && prot&PROT_WRITE != 0:
+		return winPageExecuteReadWrite, true
+	case prot&PROT_EXEC != 0 && prot&PROT_READ != 0:
+		return winPageExecuteRead, true
+	case prot&PROT_WRITE != 0:
+		return winPageReadWrite, true
+	case prot&PROT_READ != 0:
+		return winPageReadOnly, true
+	default:
+		return 0, false
+	}
+}
+
+func cosmoHostMprotect(addr uintptr, length uintptr, prot int) error {
+	if !cosmoHostWindows() || addr == 0 || length == 0 {
+		return EINVAL
+	}
+	page, ok := cosmoHostWindowsPageProtection(prot)
+	if !ok {
+		return EINVAL
+	}
+	cosmoHostMmapMu.Lock()
+	contained := false
+	for base, state := range cosmoHostMmaps {
+		if addr >= base && addr+length >= addr && addr+length <= base+state.length {
+			contained = true
+			break
+		}
+	}
+	cosmoHostMmapMu.Unlock()
+	if !contained {
+		return EINVAL
+	}
+	if prot != PROT_NONE {
+		if !cosmoHostLoadKernel32Proc(&_VirtualAlloc, &virtualAllocName[0]) {
+			return ENOSYS
+		}
+		if ptr := runtimeCosmoStdcallNoG(_VirtualAlloc, addr, length, winMemCommit, page); ptr != addr {
+			return cosmoHostLastFileErr()
+		}
+	}
+	if !cosmoHostLoadKernel32Proc(&_VirtualProtect, &virtualProtectName[0]) {
+		return ENOSYS
+	}
+	var oldProtect uint32
+	if runtimeCosmoStdcallNoG(
+		_VirtualProtect,
+		addr,
+		length,
+		page,
+		uintptr(unsafe.Pointer(&oldProtect)),
+	) == 0 {
+		return cosmoHostLastFileErr()
+	}
+	return nil
+}
+
+func cosmoHostVirtualRelease(addr uintptr) {
+	if cosmoHostLoadKernel32Proc(&_VirtualFree, &virtualFreeName[0]) {
+		runtimeCosmoStdcallNoG(_VirtualFree, addr, 0, winMemRelease)
+	}
+}
+
+func cosmoHostMunmap(addr uintptr, length uintptr) error {
+	if !cosmoHostWindows() {
+		return nil
+	}
+	if length == 0 || !cosmoHostLoadKernel32Proc(&_VirtualFree, &virtualFreeName[0]) {
+		return EINVAL
+	}
+	if state, ok := cosmoHostTakeFixedMmap(addr); ok {
+		if length > state.length {
+			cosmoHostMmapMu.Lock()
+			cosmoHostFixedMmaps[addr] = state
+			cosmoHostMmapMu.Unlock()
+			return EINVAL
+		}
+		if state.shared && state.write {
+			if errno := cosmoHostWriteMmap(state, addr); errno != 0 {
+				return errno
+			}
+		}
+		cosmoHostReleaseMappedView(state)
+		return nil
+	}
+	cosmoHostMmapMu.Lock()
+	var base uintptr
+	var st cosmoHostMmapState
+	for candidate, state := range cosmoHostMmaps {
+		if addr >= candidate && addr+length >= addr && addr+length <= candidate+state.length {
+			base, st = candidate, state
+			break
+		}
+	}
+	cosmoHostMmapMu.Unlock()
+	if base == 0 {
+		return EINVAL
+	}
+	if st.shared && st.write {
+		data := unsafe.Slice((*byte)(unsafe.Pointer(addr)), int(length))
+		if st.mappingView != 0 {
+			dst := unsafe.Slice((*byte)(unsafe.Pointer(st.mappingView+st.mappingDelta+(addr-base))), int(length))
+			copy(dst, data)
+		} else {
+			written := 0
+			for written < len(data) {
+				n, errno, ok := cosmoHostPwriteFile(st.fd, data[written:], st.offset+int64(addr-base)+int64(written))
+				if !ok {
+					return ENOSYS
+				}
+				if errno != 0 {
+					return errno
+				}
+				if n <= 0 {
+					return EIO
+				}
+				written += n
+			}
+		}
+	}
+	if runtimeCosmoStdcallNoG(_VirtualFree, addr, length, winMemDecommit) == 0 {
+		return cosmoHostLastFileErr()
+	}
+	cosmoHostMmapMu.Lock()
+	st = cosmoHostMmaps[base]
+	release := length >= st.remain
+	if release {
+		delete(cosmoHostMmaps, base)
+	} else {
+		st.remain -= length
+		cosmoHostMmaps[base] = st
+	}
+	cosmoHostMmapMu.Unlock()
+	if release {
+		cosmoHostReleaseMappedView(st)
+		cosmoHostVirtualRelease(base)
 	}
 	return nil
 }
@@ -3402,7 +4120,9 @@ func cosmoHostLastFileErr() Errno {
 		return ENOENT
 	case winErrorAccessDenied:
 		return EACCES
-	case winErrorBrokenPipe:
+	case winErrorLockViolation:
+		return EAGAIN
+	case winErrorBrokenPipe, winErrorHandleEOF, winErrorNoData:
 		return EPIPE
 	default:
 		return EIO
