@@ -1247,6 +1247,9 @@ func Rmdir(path string) error {
 		}
 		return nil
 	}
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		return cosmoDarwinUnlinkat(_AT_FDCWD, path, _AT_REMOVEDIR)
+	}
 	return unlinkat(_AT_FDCWD, path, _AT_REMOVEDIR)
 }
 
@@ -1263,6 +1266,9 @@ func Unlink(path string) error {
 		}
 		return nil
 	}
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		return cosmoDarwinUnlinkat(_AT_FDCWD, path, 0)
+	}
 	return unlinkat(_AT_FDCWD, path, 0)
 }
 
@@ -1275,6 +1281,9 @@ func Unlinkat(dirfd int, path string) error {
 		}
 		return nil
 	}
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		return cosmoDarwinUnlinkat(dirfd, path, 0)
+	}
 	return unlinkat(dirfd, path, 0)
 }
 
@@ -1285,7 +1294,32 @@ func UnlinkatFlags(dirfd int, path string, flags int) error {
 		}
 		return nil
 	}
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		return cosmoDarwinUnlinkat(dirfd, path, flags)
+	}
 	return unlinkat(dirfd, path, flags)
+}
+
+func cosmoDarwinUnlinkat(dirfd int, path string, flags int) error {
+	p, err := BytePtrFromString(path)
+	if err != nil {
+		return err
+	}
+	darwinFlags, errno := darwinUnlinkatFlags(flags)
+	if errno != 0 {
+		return errno
+	}
+	_, _, hostErr := cosmo.RawSyscallDarwin(
+		darwinSYS_UNLINKAT,
+		uintptr(darwinAtDirfd(dirfd)),
+		uintptr(unsafe.Pointer(p)),
+		uintptr(darwinFlags),
+		0, 0, 0,
+	)
+	if hostErr != 0 {
+		return errnoErr(darwinErrnoToCosmo(Errno(hostErr)))
+	}
+	return nil
 }
 
 func Utimes(path string, tv []Timeval) (err error) {
@@ -1301,7 +1335,30 @@ func UtimesNano(path string, ts []Timespec) (err error) {
 	if len(ts) != 2 {
 		return EINVAL
 	}
-	return utimensat(_AT_FDCWD, path, (*[2]Timespec)(unsafe.Pointer(&ts[0])), 0)
+	times := (*[2]Timespec)(unsafe.Pointer(&ts[0]))
+	if errno, ok := cosmoHostUtimesNano(path, times); ok {
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
+	if cosmoRefreshHostState()&cosmo.HOSTXNU != 0 {
+		fd, err := Open(path, O_RDONLY|O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		defer Close(fd)
+		tv := [2]Timeval{
+			NsecToTimeval(TimespecToNsec(ts[0])),
+			NsecToTimeval(TimespecToNsec(ts[1])),
+		}
+		_, _, e1 := cosmo.RawSyscallDarwin(darwinSYS_FUTIMES, uintptr(fd), uintptr(unsafe.Pointer(&tv[0])), 0, 0, 0, 0)
+		if e1 != 0 {
+			return errnoErr(darwinErrnoToCosmo(Errno(e1)))
+		}
+		return nil
+	}
+	return utimensat(_AT_FDCWD, path, times, 0)
 }
 
 const ImplementsGetwd = true

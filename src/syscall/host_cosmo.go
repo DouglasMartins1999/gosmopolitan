@@ -57,6 +57,7 @@ var (
 	_ReadFile                          stdFunction
 	_RemoveDirectoryW                  stdFunction
 	_SetEndOfFile                      stdFunction
+	_SetFileTime                       stdFunction
 	_SetFilePointerEx                  stdFunction
 	_SetHandleInformation              stdFunction
 	_SetCurrentDirectoryW              stdFunction
@@ -142,6 +143,7 @@ const (
 	winWSAESHUTDOWN                  Errno = 10058
 	winGenericRead                         = 0x80000000
 	winGenericWrite                        = 0x40000000
+	winFileWriteAttributes                 = 0x00000100
 	winFileShareRead                       = 0x00000001
 	winFileShareWrite                      = 0x00000002
 	winFileShareDelete                     = 0x00000004
@@ -240,6 +242,7 @@ var (
 	readFileName                          = [...]byte{'R', 'e', 'a', 'd', 'F', 'i', 'l', 'e', 0}
 	removeDirectoryWName                  = [...]byte{'R', 'e', 'm', 'o', 'v', 'e', 'D', 'i', 'r', 'e', 'c', 't', 'o', 'r', 'y', 'W', 0}
 	setEndOfFileName                      = [...]byte{'S', 'e', 't', 'E', 'n', 'd', 'O', 'f', 'F', 'i', 'l', 'e', 0}
+	setFileTimeName                       = [...]byte{'S', 'e', 't', 'F', 'i', 'l', 'e', 'T', 'i', 'm', 'e', 0}
 	setFilePointerExName                  = [...]byte{'S', 'e', 't', 'F', 'i', 'l', 'e', 'P', 'o', 'i', 'n', 't', 'e', 'r', 'E', 'x', 0}
 	setHandleInformationName              = [...]byte{'S', 'e', 't', 'H', 'a', 'n', 'd', 'l', 'e', 'I', 'n', 'f', 'o', 'r', 'm', 'a', 't', 'i', 'o', 'n', 0}
 	setCurrentDirectoryWName              = [...]byte{'S', 'e', 't', 'C', 'u', 'r', 'r', 'e', 'n', 't', 'D', 'i', 'r', 'e', 'c', 't', 'o', 'r', 'y', 'W', 0}
@@ -2135,6 +2138,7 @@ func cosmoHostStat(path string, stat *Stat_t) (Errno, bool) {
 		return cosmoHostLastFileErr(), true
 	}
 	cosmoHostFillStat(stat, uintptr(info.FileAttributes), int64(uint64(info.FileSizeLow)|uint64(info.FileSizeHigh)<<32), 0755)
+	cosmoHostFillStatTimes(stat, info)
 	stat.Nlink = 0
 	for i := uint32(0); i < info.NumberOfLinks; i++ {
 		stat.Nlink++
@@ -2167,6 +2171,7 @@ func cosmoHostFstat(fd int, stat *Stat_t) (Errno, bool) {
 		return cosmoHostLastFileErr(), true
 	}
 	cosmoHostFillStat(stat, uintptr(info.FileAttributes), int64(uint64(info.FileSizeLow)|uint64(info.FileSizeHigh)<<32), st.mode)
+	cosmoHostFillStatTimes(stat, info)
 	stat.Nlink = 0
 	for i := uint32(0); i < info.NumberOfLinks; i++ {
 		stat.Nlink++
@@ -2200,6 +2205,69 @@ func cosmoHostStatfs(path string, stat *Statfs_t) (Errno, bool) {
 		return errno, ok
 	}
 	cosmoHostFillStatfs(stat)
+	return 0, true
+}
+
+func cosmoHostUtimesNano(path string, times *[2]Timespec) (Errno, bool) {
+	if !cosmoHostWindows() {
+		return 0, false
+	}
+	if times == nil {
+		return EFAULT, true
+	}
+	if !cosmoHostLoadKernel32Proc(&_CreateFileW, &createFileWName[0]) ||
+		!cosmoHostLoadKernel32Proc(&_SetFileTime, &setFileTimeName[0]) ||
+		!cosmoHostLoadKernel32Proc(&_CloseHandle, &closeHandleName[0]) {
+		return ENOSYS, true
+	}
+	resolved, errno := cosmoHostResolveAPEPath(_AT_FDCWD, path)
+	if errno != 0 {
+		return errno, true
+	}
+	wpath, errno := cosmoHostAPEPathToWindows(resolved)
+	if errno != 0 {
+		return errno, true
+	}
+	attrs := uintptr(winFileAttributeNormal)
+	if cosmoHostPathIsDir(wpath) {
+		attrs = winFileFlagBackupSemantics
+	}
+	h := runtimeCosmoStdcallNoG(
+		_CreateFileW,
+		uintptr(unsafe.Pointer(&wpath[0])),
+		winFileWriteAttributes,
+		winFileShareRead|winFileShareWrite|winFileShareDelete,
+		0,
+		winOpenExisting,
+		attrs,
+		0,
+	)
+	if h == winInvalidSocket {
+		return cosmoHostLastFileErr(), true
+	}
+	defer runtimeCosmoStdcallNoG(_CloseHandle, h)
+	const windowsToUnixTicks = int64(116444736000000000)
+	toFiletime := func(ts Timespec) (uint64, Errno) {
+		if ts.Nsec < 0 || ts.Nsec >= 1_000_000_000 {
+			return 0, EINVAL
+		}
+		seconds := ts.Sec*10_000_000 + windowsToUnixTicks
+		if seconds < 0 {
+			return 0, EINVAL
+		}
+		return uint64(seconds) + uint64(ts.Nsec/100), 0
+	}
+	atime, errno := toFiletime(times[0])
+	if errno != 0 {
+		return errno, true
+	}
+	mtime, errno := toFiletime(times[1])
+	if errno != 0 {
+		return errno, true
+	}
+	if runtimeCosmoStdcallNoG(_SetFileTime, h, 0, uintptr(unsafe.Pointer(&atime)), uintptr(unsafe.Pointer(&mtime))) == 0 {
+		return cosmoHostLastFileErr(), true
+	}
 	return 0, true
 }
 
@@ -4146,6 +4214,21 @@ func cosmoHostFillStat(stat *Stat_t, attrs uintptr, size int64, mode uint32) {
 		stat.Size = 0
 		stat.Blocks = 0
 	}
+}
+
+func cosmoHostFillStatTimes(stat *Stat_t, info cosmoHostByHandleFileInformation) {
+	toTimespec := func(low, high uint32) Timespec {
+		ticks := uint64(low) | uint64(high)<<32
+		const windowsToUnixTicks = uint64(116444736000000000)
+		if ticks < windowsToUnixTicks {
+			return Timespec{}
+		}
+		ticks -= windowsToUnixTicks
+		return Timespec{Sec: int64(ticks / 10_000_000), Nsec: int64(ticks%10_000_000) * 100}
+	}
+	stat.Atim = toTimespec(info.LastAccessTimeLow, info.LastAccessTimeHigh)
+	stat.Mtim = toTimespec(info.LastWriteTimeLow, info.LastWriteTimeHigh)
+	stat.Ctim = toTimespec(info.CreationTimeLow, info.CreationTimeHigh)
 }
 
 func cosmoHostFillStatfs(stat *Statfs_t) {

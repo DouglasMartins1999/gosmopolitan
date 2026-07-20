@@ -51,6 +51,12 @@ func cosmoRawFileLifecycle(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno,
 		if int(a1) < 0 {
 			return 0, 0, 0, false
 		}
+		// Standard descriptors are owned by the APE runtime, not the Windows
+		// handle registries below. Keep their close path out of this nosplit
+		// dispatcher, whose registry locks may require stack growth.
+		if a1 <= 2 {
+			return 0, 0, 0, false
+		}
 		if !cosmoHostIsSocket(int(a1)) {
 			if _, tracked := cosmoHostFileStateFor(int(a1)); !tracked {
 				return 0, 0, 0, false

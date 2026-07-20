@@ -62,5 +62,11 @@ func main() {
 	if len(entries) != 1 || entries[0].Name() != "payload" {
 		panic(fmt.Sprintf("readdir = %v", entries))
 	}
+	if err := os.Remove(path); err != nil {
+		panic(fmt.Sprintf("remove file: %v", err))
+	}
+	if err := os.Remove(dir); err != nil {
+		panic(fmt.Sprintf("remove directory: %v", err))
+	}
 	fmt.Println("PASS directory open, stat size, and readdir")
 }
