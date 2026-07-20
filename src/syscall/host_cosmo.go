@@ -138,6 +138,7 @@ const (
 	winWSAENOTSOCK                   Errno = 10038
 	winWSAECONNABORTED               Errno = 10053
 	winWSAECONNRESET                 Errno = 10054
+	winWSAECONNREFUSED               Errno = 10061
 	winWSAEISCONN                    Errno = 10056
 	winWSAENOTCONN                   Errno = 10057
 	winWSAESHUTDOWN                  Errno = 10058
@@ -753,6 +754,8 @@ func cosmoHostSockErr(e Errno) Errno {
 		return ECONNABORTED
 	case winWSAECONNRESET:
 		return ECONNRESET
+	case winWSAECONNREFUSED:
+		return ECONNREFUSED
 	case winWSAESHUTDOWN:
 		return EPIPE
 	default:
@@ -843,19 +846,26 @@ func cosmoHostWaitSocket(fd int, mode int32, st *cosmoHostSocketState, generatio
 	st.mu.Lock()
 	listening := st.listening
 	st.mu.Unlock()
-	var readfds, writefds cosmoHostFdSet
+	var readfds, writefds, exceptfds cosmoHostFdSet
 	if mode == 'r' {
 		readfds.Count = 1
 		readfds.Array[0] = uintptr(fd)
 	} else {
 		writefds.Count = 1
 		writefds.Array[0] = uintptr(fd)
+		if cosmoHostSocketConnecting(fd) {
+			exceptfds.Count = 1
+			exceptfds.Array[0] = uintptr(fd)
+		}
 	}
-	var rptr, wptr uintptr
+	var rptr, wptr, eptr uintptr
 	if mode == 'r' {
 		rptr = uintptr(unsafe.Pointer(&readfds))
 	} else {
 		wptr = uintptr(unsafe.Pointer(&writefds))
+		if exceptfds.Count != 0 {
+			eptr = uintptr(unsafe.Pointer(&exceptfds))
+		}
 	}
 	var tv cosmoHostTimeval
 	tv.Usec = 10 * 1000
@@ -863,7 +873,7 @@ func cosmoHostWaitSocket(fd int, mode int32, st *cosmoHostSocketState, generatio
 	var r uintptr
 	for {
 		runtime_entersyscallblock()
-		r = runtimeCosmoStdcall5NoG(_select, 0, rptr, wptr, 0, tptr)
+		r = runtimeCosmoStdcall5NoG(_select, 0, rptr, wptr, eptr, tptr)
 		runtime_exitsyscall()
 		if r != 0 {
 			break
@@ -886,11 +896,13 @@ func cosmoHostWaitSocket(fd int, mode int32, st *cosmoHostSocketState, generatio
 }
 
 func cosmoHostConnectStatus(fd int) (Errno, bool) {
-	var writefds cosmoHostFdSet
+	var writefds, exceptfds cosmoHostFdSet
 	writefds.Count = 1
 	writefds.Array[0] = uintptr(fd)
+	exceptfds.Count = 1
+	exceptfds.Array[0] = uintptr(fd)
 	var tv cosmoHostTimeval
-	r := runtimeCosmoStdcall5NoG(_select, 0, 0, uintptr(unsafe.Pointer(&writefds)), 0, uintptr(unsafe.Pointer(&tv)))
+	r := runtimeCosmoStdcall5NoG(_select, 0, 0, uintptr(unsafe.Pointer(&writefds)), uintptr(unsafe.Pointer(&exceptfds)), uintptr(unsafe.Pointer(&tv)))
 	if r == 0 {
 		return EINPROGRESS, false
 	}
