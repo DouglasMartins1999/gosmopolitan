@@ -7,6 +7,7 @@
 package os
 
 import (
+	"internal/cosmo"
 	"internal/stringslite"
 	"runtime"
 )
@@ -89,9 +90,13 @@ func executablePathList(pathList string) []string {
 	if pathList == "" {
 		return nil
 	}
+	sep := byte(PathListSeparator)
+	if cosmo.IsWindows() {
+		sep = ';'
+	}
 	n := 1
 	for i := 0; i < len(pathList); i++ {
-		if pathList[i] == PathListSeparator {
+		if pathList[i] == sep {
 			n++
 		}
 	}
@@ -99,7 +104,7 @@ func executablePathList(pathList string) []string {
 	a := make([]string, n)
 	na := 0
 	for i := 0; i+1 <= len(pathList) && na+1 < n; i++ {
-		if pathList[i] == PathListSeparator {
+		if pathList[i] == sep {
 			a[na] = pathList[start:i]
 			na++
 			start = i + 1
@@ -118,7 +123,7 @@ func executableIsExecutable(path string) error {
 	if !mode.IsRegular() {
 		return ErrPermission
 	}
-	if executableIsWindowsAbsPath(path) {
+	if executableIsWindowsAbsPath(path) || cosmo.IsWindows() {
 		return nil
 	}
 	if (mode & 0111) == 0 {
