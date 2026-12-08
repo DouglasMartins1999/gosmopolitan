@@ -12,11 +12,19 @@
 #define _HOSTWINDOWS 4
 #endif
 
+// load_g and save_g are called from ABI0 assembly at points where
+// caller-save registers hold live values: gogo keeps its gobuf pointer in BX,
+// morestack keeps m->g0 in BX, systemstack keeps m->curg in AX, and so on.
+//
+// On Linux and Darwin the assembler collapses "MOVQ TLS, r" into nothing and
+// the g slot is addressed directly, so the scratch register is not actually
+// clobbered. On Windows (and Android/Plan9) the TLS base has to be resolved
+// through runtime.tls_g with an extra level of indirection, which really does
+// use the scratch register. Use the callee-save R12 for that and preserve it,
+// so these helpers are register-transparent on every target.
 TEXT runtime·load_g(SB),NOSPLIT,$0
-#ifdef GOOS_cosmo
-	// ABI wrappers may already hold arguments in caller-save registers.
-	// Use a single callee-save scratch register while selecting host TLS.
 	PUSHQ	R12
+#ifdef GOOS_cosmo
 	MOVL	runtime·libc___hostos(SB), R12
 	TESTL	$_HOSTXNU, R12
 	JNZ	load_g_darwin
@@ -25,77 +33,53 @@ TEXT runtime·load_g(SB),NOSPLIT,$0
 	MOVQ	runtime·tls_g(SB), R12
 	CMPQ	R12, $16
 	JNE	load_g_windows
-	JMP	load_g_tls
-
-load_g_non_darwin:
-#endif
-#ifndef GOOS_darwin
-#ifndef GOOS_plan9
-#ifndef GOOS_windows
-	MOVB	runtime·iscgo(SB), R11
-	CMPB	R11, $0
-	JEQ	nocgo
-#endif
-#endif
-#endif
-load_g_tls:
 	MOVQ	TLS, R12
 	MOVQ	0(R12)(TLS*1), R14
+	JMP	load_g_done
 
-nocgo:
-#ifdef GOOS_cosmo
-	POPQ	R12
-#endif
-	RET
-
-#ifdef GOOS_cosmo
 load_g_darwin:
 	MOVQ	0x30(GS), R14
-	JMP	nocgo
+	JMP	load_g_done
 
 load_g_windows:
 	MOVQ	runtime·tls_g(SB), R12
 	MOVQ	0(R12)(GS*1), R14
-	JMP	nocgo
+
+load_g_done:
+#else
+	MOVQ	TLS, R12
+	MOVQ	0(R12)(TLS*1), R14
 #endif
+	POPQ	R12
+	RET
 
 TEXT runtime·save_g(SB),NOSPLIT,$0
+	PUSHQ	R12
 #ifdef GOOS_cosmo
-	MOVL	runtime·libc___hostos(SB), R11
-	TESTL	$_HOSTXNU, R11
+	MOVL	runtime·libc___hostos(SB), R12
+	TESTL	$_HOSTXNU, R12
 	JNZ	save_g_darwin
-	TESTL	$_HOSTWINDOWS, R11
+	TESTL	$_HOSTWINDOWS, R12
 	JNZ	save_g_windows
-	MOVQ	runtime·tls_g(SB), CX
-	CMPQ	CX, $16
+	MOVQ	runtime·tls_g(SB), R12
+	CMPQ	R12, $16
 	JNE	save_g_windows
-	JMP	save_g_tls
+	MOVQ	TLS, R12
+	MOVQ	R14, 0(R12)(TLS*1)
+	JMP	save_g_done
 
-save_g_non_darwin:
-#endif
-#ifndef GOOS_darwin
-#ifndef GOOS_plan9
-#ifndef GOOS_windows
-	MOVB	runtime·iscgo(SB), R11
-	CMPB	R11, $0
-	JEQ	savenocgo
-#endif
-#endif
-#endif
-save_g_tls:
-	MOVQ	TLS, BX
-	MOVQ	R14, 0(BX)(TLS*1)
-
-savenocgo:
-	RET
-
-#ifdef GOOS_cosmo
 save_g_darwin:
 	MOVQ	R14, 0x30(GS)
-	RET
+	JMP	save_g_done
 
 save_g_windows:
-	MOVQ	runtime·tls_g(SB), CX
-	MOVQ	R14, 0(CX)(GS*1)
-	RET
+	MOVQ	runtime·tls_g(SB), R12
+	MOVQ	R14, 0(R12)(GS*1)
+
+save_g_done:
+#else
+	MOVQ	TLS, R12
+	MOVQ	R14, 0(R12)(TLS*1)
 #endif
+	POPQ	R12
+	RET

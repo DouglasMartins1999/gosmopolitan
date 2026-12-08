@@ -1080,10 +1080,22 @@ wintls_set:
 
 TEXT runtime·osyield(SB),NOSPLIT,$0
 	MOVL	runtime·libc___hostos(SB), CX
+	TESTL	$_HOSTWINDOWS, CX
+	JNZ	osyield_windows
 	CMPL	CX, $_HOSTXNU
 	JEQ	osyield_darwin
 	MOVL	$SYS_sched_yield, AX
 	SYSCALL
+	RET
+osyield_windows:
+	// A raw Linux syscall is fatal under x64 emulation on Windows ARM64
+	// (xtajit fail-fasts with c0000409). Use the Win32 equivalent instead.
+	MOVQ	SP, BX
+	ANDQ	$~15, SP
+	SUBQ	$32, SP
+	MOVQ	runtime·_SwitchToThread(SB), AX
+	CALL	AX
+	MOVQ	BX, SP
 	RET
 osyield_darwin:
 	// macOS: sched_yield is BSD class 0x2000000 | 336.
@@ -1270,17 +1282,28 @@ TEXT runtime·syslib_call2_trampoline<ABI0>(SB),NOSPLIT,$0
 	// callee-saved in the SysV ABI, and use the push to keep SP aligned
 	// before calling into Darwin/libSystem.
 	PUSHQ	BX
+	// asmcgocall enters with RSP%16 == 0 (SysV); PUSHQ leaves it at 8.
+	// libSystem is not a raw syscall: it may use aligned SSE stores such
+	// as movaps on the caller frame (posix_spawn+78), which faults with
+	// #GP -> EXC_I386_GPFLT unless RSP is 16-byte aligned at CALL.
+	SUBQ	$8, SP
 	MOVQ	DI, BX		// arg pointer into BX (callee-saved)
 	MOVQ	(BX), AX	// fn
 	MOVQ	8(BX), DI	// a1
 	MOVQ	16(BX), SI	// a2
 	CALL	AX
 	MOVQ	AX, 24(BX)	// store return value into call.r0
+	ADDQ	$8, SP
 	POPQ	BX
 	RET
 
 TEXT runtime·syslib_call3_trampoline<ABI0>(SB),NOSPLIT,$0
 	PUSHQ	BX
+	// asmcgocall enters with RSP%16 == 0 (SysV); PUSHQ leaves it at 8.
+	// libSystem is not a raw syscall: it may use aligned SSE stores such
+	// as movaps on the caller frame (posix_spawn+78), which faults with
+	// #GP -> EXC_I386_GPFLT unless RSP is 16-byte aligned at CALL.
+	SUBQ	$8, SP
 	MOVQ	DI, BX		// arg pointer into BX (callee-saved)
 	MOVQ	(BX), AX	// fn
 	MOVQ	8(BX), DI	// a1
@@ -1288,11 +1311,17 @@ TEXT runtime·syslib_call3_trampoline<ABI0>(SB),NOSPLIT,$0
 	MOVQ	24(BX), DX	// a3
 	CALL	AX
 	MOVQ	AX, 32(BX)	// store return value into call.r0
+	ADDQ	$8, SP
 	POPQ	BX
 	RET
 
 TEXT runtime·syslib_call6_trampoline<ABI0>(SB),NOSPLIT,$0
 	PUSHQ	BX
+	// asmcgocall enters with RSP%16 == 0 (SysV); PUSHQ leaves it at 8.
+	// libSystem is not a raw syscall: it may use aligned SSE stores such
+	// as movaps on the caller frame (posix_spawn+78), which faults with
+	// #GP -> EXC_I386_GPFLT unless RSP is 16-byte aligned at CALL.
+	SUBQ	$8, SP
 	MOVQ	DI, BX		// arg pointer into BX (callee-saved)
 	MOVQ	(BX), AX	// fn
 	MOVQ	8(BX), DI	// a1
@@ -1303,11 +1332,24 @@ TEXT runtime·syslib_call6_trampoline<ABI0>(SB),NOSPLIT,$0
 	MOVQ	48(BX), R9	// a6
 	CALL	AX
 	MOVQ	AX, 56(BX)	// store return value into call.r0
+	ADDQ	$8, SP
 	POPQ	BX
 	RET
 
+GLOBL runtime·syslib_call2_trampoline_addr(SB), RODATA, $8
+DATA runtime·syslib_call2_trampoline_addr(SB)/8, $runtime·syslib_call2_trampoline<ABI0>(SB)
+GLOBL runtime·syslib_call3_trampoline_addr(SB), RODATA, $8
+DATA runtime·syslib_call3_trampoline_addr(SB)/8, $runtime·syslib_call3_trampoline<ABI0>(SB)
+GLOBL runtime·syslib_call6_trampoline_addr(SB), RODATA, $8
+DATA runtime·syslib_call6_trampoline_addr(SB)/8, $runtime·syslib_call6_trampoline<ABI0>(SB)
+
 TEXT runtime·cosmo_darwin_clock_gettime_trampoline<ABI0>(SB),NOSPLIT,$0
 	PUSHQ	BX
+	// asmcgocall enters with RSP%16 == 0 (SysV); PUSHQ leaves it at 8.
+	// libSystem is not a raw syscall: it may use aligned SSE stores such
+	// as movaps on the caller frame (posix_spawn+78), which faults with
+	// #GP -> EXC_I386_GPFLT unless RSP is 16-byte aligned at CALL.
+	SUBQ	$8, SP
 	MOVQ	DI, BX
 	MOVL	0(BX), DI
 	MOVQ	8(BX), SI
@@ -1315,6 +1357,7 @@ TEXT runtime·cosmo_darwin_clock_gettime_trampoline<ABI0>(SB),NOSPLIT,$0
 	MOVQ	24(AX), AX
 	CALL	AX
 	MOVQ	AX, 16(BX)
+	ADDQ	$8, SP
 	POPQ	BX
 	RET
 
@@ -1346,32 +1389,50 @@ TEXT runtime·cosmoDarwinNanosleepABI(SB),NOSPLIT,$0-24
 
 TEXT runtime·cosmo_darwin_dlsym_trampoline<ABI0>(SB),NOSPLIT,$0
 	PUSHQ	BX
+	// asmcgocall enters with RSP%16 == 0 (SysV); PUSHQ leaves it at 8.
+	// libSystem is not a raw syscall: it may use aligned SSE stores such
+	// as movaps on the caller frame (posix_spawn+78), which faults with
+	// #GP -> EXC_I386_GPFLT unless RSP is 16-byte aligned at CALL.
+	SUBQ	$8, SP
 	MOVQ	DI, BX
 	MOVQ	0(BX), DI
 	MOVQ	8(BX), SI
 	MOVQ	cosmoDarwinDlsymFn(SB), AX
 	CALL	AX
 	MOVQ	AX, 16(BX)
+	ADDQ	$8, SP
 	POPQ	BX
 	RET
 
 TEXT runtime·cosmo_darwin_pthread_key_create_trampoline<ABI0>(SB),NOSPLIT,$0
 	PUSHQ	BX
+	// asmcgocall enters with RSP%16 == 0 (SysV); PUSHQ leaves it at 8.
+	// libSystem is not a raw syscall: it may use aligned SSE stores such
+	// as movaps on the caller frame (posix_spawn+78), which faults with
+	// #GP -> EXC_I386_GPFLT unless RSP is 16-byte aligned at CALL.
+	SUBQ	$8, SP
 	MOVQ	DI, BX
 	MOVQ	0(BX), DI
 	MOVQ	8(BX), SI
 	MOVQ	cosmoDarwinTLSKeyCreateFn(SB), AX
 	CALL	AX
+	ADDQ	$8, SP
 	POPQ	BX
 	RET
 
 TEXT runtime·cosmo_darwin_pthread_setspecific_trampoline<ABI0>(SB),NOSPLIT,$0
 	PUSHQ	BX
+	// asmcgocall enters with RSP%16 == 0 (SysV); PUSHQ leaves it at 8.
+	// libSystem is not a raw syscall: it may use aligned SSE stores such
+	// as movaps on the caller frame (posix_spawn+78), which faults with
+	// #GP -> EXC_I386_GPFLT unless RSP is 16-byte aligned at CALL.
+	SUBQ	$8, SP
 	MOVQ	DI, BX
 	MOVQ	0(BX), DI
 	MOVQ	8(BX), SI
 	MOVQ	cosmoDarwinTLSSetspecificFn(SB), AX
 	CALL	AX
+	ADDQ	$8, SP
 	POPQ	BX
 	RET
 
@@ -1554,6 +1615,67 @@ TEXT runtime·dispatch_walltime(SB),NOSPLIT|NOFRAME,$0-16
 	MOVQ	AX, ret+8(FP)
 	RET
 
+// func cosmoStdcallC(call *cosmoHostCall)
+// Same as cosmoStdcall but follows the cosmo host calling convention used by
+// asmcgocall (argument in DI) so it can be invoked through cgocall. That
+// releases the P for the duration of the call, which matters for blocking
+// operations (pipe reads, process waits) that would otherwise pin every P and
+// deadlock the scheduler.
+TEXT runtime·cosmoStdcallC(SB),NOSPLIT,$16-0
+	MOVQ	DI, CX		// call pointer (asmcgocall passes arg in DI)
+	MOVQ	SP, AX
+	ANDQ	$~15, SP
+	MOVQ	AX, 8(SP)
+	MOVQ	CX, 0(SP)
+
+	MOVQ	cosmoHostCall_Fn(CX), AX
+	MOVQ	cosmoHostCall_Args(CX), SI
+	MOVQ	cosmoHostCall_N(CX), CX
+	MOVQ	SI, R10
+
+	SUBQ	$(42*8), SP
+
+	CMPL	CX, $0
+	JE	cosmoC_0args
+	CMPL	CX, $1
+	JE	cosmoC_1args
+	CMPL	CX, $2
+	JE	cosmoC_2args
+	CMPL	CX, $3
+	JE	cosmoC_3args
+	CMPL	CX, $4
+	JE	cosmoC_4args
+
+	CMPL	CX, $42
+	JLE	2(PC)
+	INT	$3
+
+	SUBQ	$4, CX
+	LEAQ	32(SP), DI
+	LEAQ	32(R10), SI
+	CLD
+	REP; MOVSQ
+	MOVQ	R10, SI
+
+cosmoC_4args:
+	MOVQ	24(SI), R9
+cosmoC_3args:
+	MOVQ	16(SI), R8
+cosmoC_2args:
+	MOVQ	8(SI), DX
+cosmoC_1args:
+	MOVQ	0(SI), CX
+cosmoC_0args:
+	CALL	AX
+	ADDQ	$(42*8), SP
+	MOVQ	0(SP), CX
+	MOVQ	8(SP), SP
+	MOVQ	AX, cosmoHostCall_R1(CX)
+	MOVQ	0x30(GS), DX	// TEB pointer
+	MOVL	0x68(DX), DX	// TEB.LastErrorValue
+	MOVQ	DX, cosmoHostCall_Err(CX)
+	RET
+
 // func cosmoStdcall(call *cosmoHostCall)
 TEXT runtime·cosmoStdcall(SB),NOSPLIT,$16-8
 	MOVQ	call+0(FP), CX
@@ -1605,6 +1727,12 @@ cosmo_0args:
 	MOVQ	0(SP), CX
 	MOVQ	8(SP), SP
 	MOVQ	AX, cosmoHostCall_R1(CX)
+	// Capture GetLastError before returning to Go: the value lives in the
+	// thread's TEB and the goroutine may be preempted and resume on another
+	// M before Go code can query it.
+	MOVQ	0x30(GS), DX	// TEB pointer
+	MOVL	0x68(DX), DX	// TEB.LastErrorValue
+	MOVQ	DX, cosmoHostCall_Err(CX)
 	RET
 
 // func cosmoHostThreadStart() uintptr

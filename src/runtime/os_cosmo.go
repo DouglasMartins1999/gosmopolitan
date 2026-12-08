@@ -351,7 +351,15 @@ func osinit() {
 	if pageSize, ok := cosmoHostPageSize(); ok {
 		physPageSize = pageSize
 	}
-	if (cosmoIsDarwin() || cosmoIsWindows()) && goarch.GOARCH == "amd64" {
+	// Async preemption has never worked reliably on the cosmo runtime.
+	// Darwin needed three plumbing fixes to deliver a preemption signal at
+	// all (m.procid must be pthread_self, signalM must translate to the host
+	// signal numbers, and arm64's mcontext __es is 16 bytes), and even with
+	// them a request can still be lost: preemptM sets signalPending=1 and
+	// the target M never runs the handler, so the GC waits forever for a
+	// safe point (reproducer: many goroutines compiling regexps). Rely on
+	// cooperative preemption instead, as darwin amd64 already did.
+	if cosmoIsDarwin() || (cosmoIsWindows() && goarch.GOARCH == "amd64") {
 		debug.asyncpreemptoff = 1
 	}
 	if cosmoIsDarwin() {
@@ -406,11 +414,16 @@ func minit() {
 	if cosmoIsDarwin() {
 		minitSignalStack()
 		minitSignalMaskCosmo()
+		// Darwin signals threads by pthread_t (pthread_kill/__pthread_kill),
+		// never by the kernel thread id returned by thread_selfid.  Storing
+		// the latter here made every preemption signal fail with ESRCH, which
+		// disabled async preemption and left the mutator unable to reach a
+		// GC safe point (hangs in gcMarkDone/forEachP).
+		getg().m.procid = uint64(cosmoDarwinPthreadSelf())
 	} else {
 		minitSignals()
+		getg().m.procid = uint64(gettid())
 	}
-
-	getg().m.procid = uint64(gettid())
 }
 
 func gettid() uint32
@@ -469,6 +482,17 @@ func rtsigprocmask(how int32, new, old *sigset, size int32)
 //go:nosplit
 //go:nowritebarrierrec
 func sigprocmask(how int32, new, old *sigset) {
+	if cosmoIsWindows() {
+		// Windows has no sigprocmask. The amd64 runtime previously fell
+		// through to the raw Linux rt_sigprocmask syscall here, which is
+		// fatal under x64 emulation on Windows ARM64 (the emulator only
+		// accepts `syscall` from its own thunk page and fail-fasts with
+		// c0000409 otherwise). Report an empty mask and keep going.
+		if old != nil {
+			*old = sigset{}
+		}
+		return
+	}
 	if cosmoIsDarwin() {
 		var dnew, dold uint32
 		var pnew, pold *uint32
@@ -628,6 +652,22 @@ func tgkill(tgid, tid, sig int)
 
 // signalM sends a signal to mp.
 func signalM(mp *m, sig int) {
+	if cosmoIsDarwin() {
+		// Signals are numbered differently on the Darwin host: 23 is
+		// SIGINFO there, while the runtime's SIGURG (sigPreempt) is 16.
+		// Delivering the cosmo number made the handler translate it back
+		// to a different signal, so preemption was never processed.
+		dsig, ok := sigToDarwinHost(uint32(sig))
+		if !ok {
+			return
+		}
+		// The raw __pthread_kill syscall (328) wants a Mach thread port,
+		// so passing a pthread_t fails with ESRCH and the preemption signal
+		// is silently dropped. The libc wrapper resolves a non-current
+		// pthread_t through the pthread list and then enters the kernel.
+		cosmoDarwinPthreadKill(mp.procid, int(dsig))
+		return
+	}
 	tgkill(getpid(), int(mp.procid), sig)
 }
 
