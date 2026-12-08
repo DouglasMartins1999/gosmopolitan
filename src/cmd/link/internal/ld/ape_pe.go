@@ -319,7 +319,7 @@ func (b *embeddedPEBuilder) defaultSections() []embeddedPESection {
 		}
 		appendRange(name, rng, ch)
 	}
-	add(".text", &Segtext, pe.IMAGE_SCN_CNT_CODE|pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_MEM_EXECUTE|pe.IMAGE_SCN_MEM_READ)
+	add(".text", &Segtext, pe.IMAGE_SCN_CNT_CODE|pe.IMAGE_SCN_MEM_EXECUTE|pe.IMAGE_SCN_MEM_READ)
 	add(".rdata", &Segrodata, pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_MEM_READ)
 	add(".rdata", &Segrelrodata, pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_MEM_READ)
 	add(".data", &Segdata, pe.IMAGE_SCN_CNT_INITIALIZED_DATA|pe.IMAGE_SCN_MEM_READ|pe.IMAGE_SCN_MEM_WRITE)
@@ -730,7 +730,11 @@ func (b *embeddedPEBuilder) build() ([]byte, error) {
 		PointerToSymbolTable: 0,
 		NumberOfSymbols:      0,
 		SizeOfOptionalHeader: uint16(binary.Size(pe.OptionalHeader64{})),
-		Characteristics:      pe.IMAGE_FILE_EXECUTABLE_IMAGE | pe.IMAGE_FILE_LARGE_ADDRESS_AWARE,
+		// The image is mapped at a fixed base and carries no base
+		// relocations, so DYNAMIC_BASE is off. Declare that honestly:
+		// a PE without .reloc and without RELOCS_STRIPPED is an internally
+		// inconsistent header (and a well-known packer heuristic).
+		Characteristics: pe.IMAGE_FILE_EXECUTABLE_IMAGE | pe.IMAGE_FILE_LARGE_ADDRESS_AWARE | pe.IMAGE_FILE_RELOCS_STRIPPED,
 	}
 	if err := binary.Write(buf, binary.LittleEndian, &fh); err != nil {
 		return nil, err
@@ -758,7 +762,7 @@ func (b *embeddedPEBuilder) build() ([]byte, error) {
 		CheckSum:                    0,
 		Subsystem:                   pe.IMAGE_SUBSYSTEM_WINDOWS_CUI,
 		DllCharacteristics:          pe.IMAGE_DLLCHARACTERISTICS_TERMINAL_SERVER_AWARE | pe.IMAGE_DLLCHARACTERISTICS_NX_COMPAT,
-		SizeOfStackReserve:          0x10000,
+		SizeOfStackReserve:          0x200000, // match the stock Go windows/amd64 PE
 		SizeOfStackCommit:           0x1000,
 		SizeOfHeapReserve:           0x100000,
 		SizeOfHeapCommit:            0x1000,
@@ -769,9 +773,21 @@ func (b *embeddedPEBuilder) build() ([]byte, error) {
 	if err := binary.Write(buf, binary.LittleEndian, &oh); err != nil {
 		return nil, err
 	}
-	for _, sect := range b.sections {
+	// PE section names are expected to be unique; repeating ".rdata" three
+	// times looks like a hand-assembled/packed image to scanners (and to some
+	// debuggers). Disambiguate the duplicates with the classic "/n" form.
+	sectionName := func(i int) string {
+		name := b.sections[i].name
+		for j := 0; j < i; j++ {
+			if b.sections[j].name == name {
+				return fmt.Sprintf("/%d", 4+i)
+			}
+		}
+		return name
+	}
+	for i, sect := range b.sections {
 		var hdr [40]byte
-		copy(hdr[:8], []byte(sect.name))
+		copy(hdr[:8], []byte(sectionName(i)))
 		binary.LittleEndian.PutUint32(hdr[8:], sect.virtualSize)
 		binary.LittleEndian.PutUint32(hdr[12:], sect.virtualAddress)
 		binary.LittleEndian.PutUint32(hdr[16:], sect.sizeOfRawData)

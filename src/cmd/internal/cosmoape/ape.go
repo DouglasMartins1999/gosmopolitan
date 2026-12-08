@@ -2318,9 +2318,10 @@ func writeShellPreamble(script *shellBuilder, loaders DarwinLoaders) {
 	script.line("case \"$o\" in /*) ;; *) d=${o%/*}; b=${o##*/}; [ \"$d\" = \"$o\" ] && d=.; q=$(cd \"$d\" 2>/dev/null && pwd -P) && o=$q/$b ;; esac")
 	script.line("m=$(uname -m 2>/dev/null) || m=x86_64")
 	script.line("k=$(uname -s 2>/dev/null) || k=unknown")
-	if hasDarwinLoader(loaders) {
-		script.line("[ x\"$1\" != x--assimilate ] && [ x\"$k\" != xDarwin ] && type ape >/dev/null 2>&1 && exec ape \"$o\" \"$@\"")
-	}
+	// Cosmo payloads are static PIE (ET_DYN) carrying PT_INTERP and
+	// PT_DYNAMIC, which the canonical Cosmopolitan ape loader rejects.
+	// Never delegate to a system "ape"; the bundled Unix loader is
+	// extracted by the dispatch below and accepts PIE.
 	if hasDarwinLoader(loaders) {
 		script.line("t=\"${TMPDIR:-${HOME:-.}}/.ape-" + apeCacheVersion + "\"")
 	}
