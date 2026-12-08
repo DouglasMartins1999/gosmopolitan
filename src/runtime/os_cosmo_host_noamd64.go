@@ -12,3 +12,9 @@ package runtime
 func cosmoStdcall(call *cosmoHostCall) {
 	call.R1 = 0
 }
+
+// cosmoStdcallBlocking has no host ABI to call on !amd64; keep the symbol for
+// the syscall package's linkname.
+func cosmoStdcallBlocking(fn stdFunction, args ...uintptr) (uintptr, uintptr) {
+	return cosmoStdcallNoGErr(fn, args...)
+}

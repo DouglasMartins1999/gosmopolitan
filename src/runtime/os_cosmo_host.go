@@ -55,6 +55,7 @@ type cosmoHostCall struct {
 	N    uintptr
 	Args uintptr
 	R1   uintptr
+	Err  uintptr // Win32 GetLastError value captured right after the call
 }
 
 type cosmoHostSystemInfo struct {
@@ -131,6 +132,45 @@ func cosmoStdcallNoG(fn stdFunction, args ...uintptr) uintptr {
 //go:linkname syscall_runtimeCosmoStdcallNoG syscall.runtimeCosmoStdcallNoG
 func syscall_runtimeCosmoStdcallNoG(fn stdFunction, args ...uintptr) uintptr {
 	return cosmoStdcallNoG(fn, args...)
+}
+
+// cosmoStdcallNoGErr is like cosmoStdcallNoG but also returns the Win32
+// GetLastError value captured immediately after the foreign call, before the
+// goroutine can be preempted and resumed on another OS thread. Win32 last
+// error is per-thread, so querying it with a separate call is racy once the
+// goroutine migrates between Ms.
+//
+//go:nosplit
+//go:nowritebarrierrec
+func cosmoStdcallNoGErr(fn stdFunction, args ...uintptr) (uintptr, uintptr) {
+	if len(args) > 16 {
+		throw("too many arguments to cosmoStdcallNoGErr")
+	}
+	var argv [16]uintptr
+	for i := range args {
+		argv[i] = args[i]
+	}
+	call := cosmoHostCall{
+		Fn: uintptr(unsafe.Pointer(fn)),
+		N:  uintptr(len(args)),
+	}
+	if len(args) > 0 {
+		call.Args = uintptr(abi.NoEscape(unsafe.Pointer(&argv[0])))
+	}
+	systemstack(func() {
+		cosmoStdcall(&call)
+	})
+	return call.R1, call.Err
+}
+
+//go:linkname syscall_runtimeCosmoStdcallErr syscall.runtimeCosmoStdcallErr
+func syscall_runtimeCosmoStdcallErr(fn stdFunction, args ...uintptr) (uintptr, uintptr) {
+	return cosmoStdcallNoGErr(fn, args...)
+}
+
+//go:linkname syscall_runtimeCosmoStdcallBlockingErr syscall.runtimeCosmoStdcallBlockingErr
+func syscall_runtimeCosmoStdcallBlockingErr(fn stdFunction, args ...uintptr) (uintptr, uintptr) {
+	return cosmoStdcallBlocking(fn, args...)
 }
 
 //go:nosplit

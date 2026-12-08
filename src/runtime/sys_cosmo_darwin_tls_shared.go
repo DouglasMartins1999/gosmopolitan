@@ -7,7 +7,6 @@
 package runtime
 
 import (
-	"internal/abi"
 	"internal/goarch"
 	"internal/runtime/sys"
 	"unsafe"
@@ -155,6 +154,13 @@ func syslib_call6_trampoline()
 var cosmo_darwin_pthread_key_create_trampoline_addr uintptr
 var cosmo_darwin_pthread_setspecific_trampoline_addr uintptr
 
+// Trampoline entry points live in data symbols (GLOBL/DATA in the assembly):
+// abi.FuncPCABI0 on a body-less declaration yields no entry point on some
+// architectures, which made asmcgocall jump to address 0.
+var syslib_call2_trampoline_addr uintptr
+var syslib_call3_trampoline_addr uintptr
+var syslib_call6_trampoline_addr uintptr
+
 //go:nosplit
 func cosmoLibcCall(fn, arg unsafe.Pointer) {
 	gp := getg()
@@ -211,21 +217,21 @@ func g0_cosmoDarwinSysctlbyname(name, oldp, oldlenp, newp, newlen uintptr) uintp
 //go:nosplit
 func syslibCall2(fn, a1, a2 uintptr) uintptr {
 	call := syslibCall2Args{fn: fn, a1: a1, a2: a2}
-	cosmoLibcCall(unsafe.Pointer(abi.FuncPCABI0(syslib_call2_trampoline)), unsafe.Pointer(&call))
+	cosmoLibcCall(unsafe.Pointer(syslib_call2_trampoline_addr), unsafe.Pointer(&call))
 	return call.r0
 }
 
 //go:nosplit
 func syslibCall3(fn, a1, a2, a3 uintptr) uintptr {
 	call := syslibCall3Args{fn: fn, a1: a1, a2: a2, a3: a3}
-	cosmoLibcCall(unsafe.Pointer(abi.FuncPCABI0(syslib_call3_trampoline)), unsafe.Pointer(&call))
+	cosmoLibcCall(unsafe.Pointer(syslib_call3_trampoline_addr), unsafe.Pointer(&call))
 	return call.r0
 }
 
 //go:nosplit
 func syslibCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
 	call := syslibCall6Args{fn: fn, a1: a1, a2: a2, a3: a3, a4: a4, a5: a5, a6: a6}
-	cosmoLibcCall(unsafe.Pointer(abi.FuncPCABI0(syslib_call6_trampoline)), unsafe.Pointer(&call))
+	cosmoLibcCall(unsafe.Pointer(syslib_call6_trampoline_addr), unsafe.Pointer(&call))
 	return call.r0
 }
 

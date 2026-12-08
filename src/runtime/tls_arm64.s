@@ -17,6 +17,12 @@
 
 TEXT runtime·load_g(SB),NOSPLIT,$0
 #ifdef GOOS_cosmo
+	// The host-OS check below needs R1, and the TLS read needs R0.  Both are
+	// argument registers for callers (notably asmcgocall, which keeps the
+	// callee address in R1), so save and restore them: load_g is supposed to
+	// be transparent to everything except g (R28).
+	MOVD	R0, R12
+	MOVD	R1, R13
 	MOVW	runtime·libc___hostos(SB), R1
 	ANDS	$_HOSTXNU, R1, ZR
 	BEQ	load_g_non_darwin
@@ -25,9 +31,13 @@ TEXT runtime·load_g(SB),NOSPLIT,$0
 	AND	$0xfffffffffffffff8, R0
 	MOVD	runtime·tls_g_darwin(SB), R27
 	MOVD	(R0)(R27), g
+	MOVD	R12, R0
+	MOVD	R13, R1
 	RET
 
 load_g_non_darwin:
+	MOVD	R12, R0
+	MOVD	R13, R1
 #endif
 #ifndef GOOS_darwin
 #ifndef GOOS_openbsd
@@ -51,6 +61,8 @@ nocgo:
 
 TEXT runtime·save_g(SB),NOSPLIT,$0
 #ifdef GOOS_cosmo
+	MOVD	R0, R12
+	MOVD	R1, R13
 	MOVW	runtime·libc___hostos(SB), R1
 	ANDS	$_HOSTXNU, R1, ZR
 	BEQ	save_g_non_darwin
@@ -59,9 +71,13 @@ TEXT runtime·save_g(SB),NOSPLIT,$0
 	AND	$0xfffffffffffffff8, R0
 	MOVD	runtime·tls_g_darwin(SB), R27
 	MOVD	g, (R0)(R27)
+	MOVD	R12, R0
+	MOVD	R13, R1
 	RET
 
 save_g_non_darwin:
+	MOVD	R12, R0
+	MOVD	R13, R1
 #endif
 #ifndef GOOS_darwin
 #ifndef GOOS_openbsd

@@ -76,19 +76,66 @@ func cosmoDarwinSemacreate(mp *m) {
 	}
 	// Create a pipe for this M's semaphore.
 	// Pipe is async-signal-safe and works regardless of which thread receives signals.
-	r, w, errno := pipe2(_O_CLOEXEC)
+	r, w, errno := pipe2(0)
 	if errno != 0 {
 		throw("pipe2 failed in semacreate")
 	}
+	// pipe2's Darwin path ignores its flags argument, so set close-on-exec
+	// explicitly; closeonexec uses the same values on every host.
+	closeonexec(r)
+	closeonexec(w)
 	mp.darwinPipeRead = r
 	mp.darwinPipeWrite = w
 	// Keep both ends non-blocking so semasleep never depends on toggling
 	// descriptor state while another M is concurrently issuing wakeups.
-	fcntl(r, _F_SETFL, _O_NONBLOCK)
-	// Make write end non-blocking.
-	fcntl(w, _F_SETFL, _O_NONBLOCK)
+	//
+	// Note that this must use the host's O_NONBLOCK value: the _O_NONBLOCK
+	// constant in defs_cosmo_*.go is the Linux value (0x800) because a single
+	// binary runs on every host, but Darwin uses 0x4. Left blocking, the
+	// read in semasleep blocks until a byte arrives and the timed loop below
+	// can never observe its deadline, hanging any goroutine that waits on a
+	// semaphore with a timeout.
+	cosmoDarwinSetNonblock(r)
+	cosmoDarwinSetNonblock(w)
 	mp.darwinSemaCount = 0
 	mp.initialized = true
+}
+
+// cosmoDarwinSetNonblock marks fd non-blocking using the O_NONBLOCK value of
+// the host we are actually running on.
+//
+//go:nosplit
+func cosmoDarwinSetNonblock(fd int32) {
+	if cosmoIsDarwin() {
+		fcntl(fd, _F_SETFL, cosmoDarwinONonblock)
+	} else {
+		fcntl(fd, _F_SETFL, _O_NONBLOCK)
+	}
+}
+
+// cosmoDarwinPthreadSelf returns the host pthread_t of the calling thread.
+//
+// Darwin delivers thread-directed signals through pthread_kill, which compares
+// its argument against pthread_self()/TPIDRRO_EL0 rather than against the
+// kernel thread id from thread_selfid.  The runtime stores this value in
+// m.procid so signalM/preemptM can reach the thread.
+//
+//go:nosplit
+func cosmoDarwinPthreadSelf() uintptr {
+	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
+	if syslib == nil || syslib.pthreadSelf == 0 {
+		return uintptr(gettid())
+	}
+	return syslibCall2(syslib.pthreadSelf, 0, 0)
+}
+
+//go:nosplit
+func cosmoDarwinPthreadKill(procid uint64, sig int) int32 {
+	syslib := (*cosmoSyslib)(unsafe.Pointer(CosmoSyslib()))
+	if syslib == nil || syslib.pthreadKill == 0 {
+		return -1
+	}
+	return int32(syslibCall2(syslib.pthreadKill, uintptr(procid), uintptr(sig)))
 }
 
 //go:nosplit
@@ -119,8 +166,10 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 
 	// Use read on pipe with short timeouts.
 	// This is interruptible by signals and works regardless of which thread receives the signal.
+	// ns < 0 means "no timeout": keep sleeping until a wakeup arrives.
+	timed := ns >= 0
 	var deadline int64
-	if ns >= 0 {
+	if timed {
 		deadline = nanotime() + ns
 	}
 
@@ -132,7 +181,7 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 			return 0
 		}
 
-		if ns >= 0 {
+		if timed {
 			remaining := deadline - nanotime()
 			if remaining <= 0 {
 				return -1
@@ -159,7 +208,7 @@ func cosmoDarwinSemasleep(ns int64) int32 {
 		// Sleep for the timeout using nanosleep.
 		cosmoDarwinNanosleep(ns)
 
-		if ns >= 0 && nanotime() >= deadline {
+		if timed && nanotime() >= deadline {
 			return -1
 		}
 	}

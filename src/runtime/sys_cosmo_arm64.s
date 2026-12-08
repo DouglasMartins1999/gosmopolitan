@@ -252,6 +252,7 @@ TEXT runtime·write1(SB),NOSPLIT|NOFRAME,$0-28
 	B	write_done
 write1_darwin_err:
 	NEG	R0, R0
+	B	write_done
 linux_write:
 	MOVD	$SYS_write, R8
 	SVC
@@ -269,6 +270,13 @@ TEXT runtime·read(SB),NOSPLIT|NOFRAME,$0-28
 	// macOS: read via raw syscall
 	MOVD	$SYS_darwin_read, R16
 	WORD	$0xd4001001
+	BCS	read_darwin_err
+	B	read_done
+read_darwin_err:
+	// Darwin reports errors with the carry flag set and the errno in R0.
+	// Return -errno, matching the amd64 convention; otherwise EAGAIN (35)
+	// would look like a successful 35-byte read.
+	NEG	R0, R0
 	B	read_done
 linux_read:
 	MOVD	$SYS_read, R8

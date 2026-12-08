@@ -23,8 +23,14 @@ type darwinSigctxtRegsArm64 struct {
 	__pad uint32
 }
 
+// darwinSigctxtMcontextArm64 mirrors __darwin_mcontext64 as laid out by the
+// Darwin host: __es is __darwin_arm_exception_state64 (far uint64 + esr
+// uint32 + exception uint32 = 16 bytes), so __ss starts at offset 16.  Using
+// [4]uint64 here shifted every register by 16 bytes, which made sigpc() read
+// pc out of the NEON state (always 0) and the kernel never inject the
+// asyncPreempt call.
 type darwinSigctxtMcontextArm64 struct {
-	es [4]uint64
+	es [16]byte
 	ss darwinSigctxtRegsArm64
 	ns [66]uint64
 }
