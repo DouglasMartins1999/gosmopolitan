@@ -194,7 +194,7 @@ func handleInotifySyscall(trap, a1, a2, a3 uintptr) (uintptr, uintptr, Errno) {
 	case SYS_INOTIFY_INIT1:
 		return emulatedInotifyInit1(int(a1))
 	case SYS_INOTIFY_ADD_WATCH:
-		return emulatedInotifyAddWatch(int(a1), a2, uint32(a3))
+		return emulatedInotifyAddWatch(int(a1), unsafe.Pointer(a2), uint32(a3))
 	case SYS_INOTIFY_RM_WATCH:
 		return emulatedInotifyRmWatch(int(a1), uint32(a2))
 	}
@@ -271,7 +271,7 @@ func emulatedInotifyInit1(flags int) (uintptr, uintptr, Errno) {
 
 // emulatedInotifyAddWatch adds a watch to an inotify instance.
 // This is called from Syscall6 (non-nosplit context).
-func emulatedInotifyAddWatch(fd int, pathname uintptr, mask uint32) (uintptr, uintptr, Errno) {
+func emulatedInotifyAddWatch(fd int, pathname unsafe.Pointer, mask uint32) (uintptr, uintptr, Errno) {
 	inst := inotifyLookup(fd)
 	if inst == nil {
 		return 0, 0, EBADF
@@ -859,15 +859,15 @@ func absPath(path string) string {
 }
 
 // goString converts a C string pointer to a Go string.
-func goString(p uintptr) string {
-	if p == 0 {
+func goString(p unsafe.Pointer) string {
+	if p == nil {
 		return ""
 	}
 	n := 0
-	for *(*byte)(unsafe.Pointer(p + uintptr(n))) != 0 {
+	for *(*byte)(unsafe.Add(p, n)) != 0 {
 		n++
 	}
-	return string(unsafe.Slice((*byte)(unsafe.Pointer(p)), n))
+	return string(unsafe.Slice((*byte)(p), n))
 }
 
 // setNonblock sets the O_NONBLOCK flag on a file descriptor.

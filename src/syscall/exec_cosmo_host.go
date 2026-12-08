@@ -11,7 +11,11 @@ import (
 	"unsafe"
 )
 
-const darwinPOSIXSpawnSetpgroup = 0x0002
+const (
+	darwinPOSIXSpawnSetpgroup      = 0x0002
+	darwinPOSIXSpawnSetsid         = 0x0400
+	darwinPOSIXSpawnCloexecDefault = 0x4000
+)
 
 func cosmoHostExecAPE(path *byte, argv, envv []*byte) error {
 	shPath, err := BytePtrFromString("/bin/sh")
@@ -45,11 +49,13 @@ func validateDarwinHostProcAttr(attr *ProcAttr, sys *SysProcAttr) error {
 	case sys.Ptrace:
 		return errorspkg.New("syscall: Ptrace not supported on Darwin host")
 	case sys.Setsid:
-		return errorspkg.New("syscall: Setsid not supported on Darwin host")
+		if !darwinHostSupportsSpawnAttrFlags() {
+			return errorspkg.New("syscall: Setsid not supported on Darwin host")
+		}
+		return nil
 	case sys.Setpgid || sys.Pgid != 0:
-		initDarwinHostSymbols()
-		if !darwinHostSymbolUsable(darwinSpawnReqFn) && !darwinHostSupportsSpawnAttrSetpgroup() {
-			return errorspkg.New("syscall: Setpgid/Pgid not supported on Darwin host (gosmo_posix_spawn unavailable)")
+		if !darwinHostSupportsSpawnAttrFlags() {
+			return errorspkg.New("syscall: Setpgid/Pgid not supported on Darwin host")
 		}
 		return nil
 	case sys.Setctty:
@@ -95,12 +101,8 @@ func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAt
 
 	initDarwinHostSymbols()
 
-	var dirErr error
-	if dir != nil && darwinSpawnReqFn == 0 && darwinPosixSpawnAddchdirNPFn == 0 {
-		dirErr = errorspkg.New("syscall: Dir requires posix_spawn_file_actions_addchdir_np on Darwin host")
-	}
-	if dirErr != nil {
-		return 0, dirErr
+	if dir != nil && !darwinHostSymbolUsable(darwinPosixSpawnAddchdirNPFn) {
+		return 0, errorspkg.New("syscall: Dir requires posix_spawn_file_actions_addchdir_np on Darwin host")
 	}
 
 	fd := make([]int, len(attr.Files))
@@ -150,31 +152,6 @@ func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAt
 	}
 
 	var pid32 int32
-	if darwinHostSymbolUsable(darwinSpawnReqFn) {
-		cfds := make([]_C_int, len(fd))
-		for i, nfd := range fd {
-			cfds[i] = _C_int(nfd)
-		}
-		req := darwinSpawnReq{
-			pid:  uintptr(unsafe.Pointer(&pid32)),
-			path: uintptr(unsafe.Pointer(spawnPath)),
-			fds:  uintptr(unsafe.Pointer(&cfds[0])),
-			nfds: uintptr(len(fd)),
-			dir:  uintptr(unsafe.Pointer(dir)),
-			argv: uintptr(unsafe.Pointer(&spawnArgv[0])),
-			envp: uintptr(unsafe.Pointer(&envv[0])),
-		}
-		if sys != nil && sys.Setpgid {
-			req.setpgid = 1
-		}
-		if sys != nil {
-			req.pgid = int32(sys.Pgid)
-		}
-		if errno := darwinSpawnReqCall(&req); errno != 0 {
-			return 0, errno
-		}
-		return int(pid32), nil
-	}
 
 	actionsBuf := make([]byte, darwinPosixSpawnActionsSize)
 	actions := unsafe.Pointer(&actionsBuf[0])
@@ -210,24 +187,42 @@ func forkExecDarwinHost(argv0 *byte, argv, envv []*byte, dir *byte, attr *ProcAt
 	}
 
 	var spawnAttr unsafe.Pointer
-	if sys != nil && (sys.Setpgid || sys.Pgid != 0) {
-		if !darwinHostSupportsSpawnAttrSetpgroup() && !darwinHostSymbolUsable(darwinSpawnReqFn) {
-			return 0, errorspkg.New("syscall: Setpgid/Pgid requires gosmo_posix_spawn on Darwin host")
+	needSetpgid := sys != nil && (sys.Setpgid || sys.Pgid != 0)
+	needSetsid := sys != nil && sys.Setsid
+	if darwinHostSupportsSpawnAttrFlags() {
+		// macOS does not implement close-on-exec for posix_spawn: descriptors
+		// marked FD_CLOEXEC leak into the child (only fork/exec honours the
+		// flag). POSIX_SPAWN_CLOEXEC_DEFAULT is the documented escape hatch:
+		// it closes every descriptor above stderr that is not mentioned in the
+		// file actions. Without it a spawned child inherits the runtime's
+		// epoll/kqueue/pipe descriptors and keeps them open, which deadlocks
+		// any parent that waits for EOF on those pipes.
+		if needSetpgid && !darwinHostSymbolUsable(darwinPosixSpawnAttrSetpgroupFn) {
+			return 0, errorspkg.New("syscall: Setpgid/Pgid not supported on Darwin host")
 		}
-		if darwinHostSupportsSpawnAttrSetpgroup() {
-			attrBuf := make([]byte, darwinPosixSpawnAttrSize)
-			spawnAttr = unsafe.Pointer(&attrBuf[0])
-			if errno := darwinSpawnAttrInit(spawnAttr); errno != 0 {
-				return 0, errno
-			}
-			defer darwinSpawnAttrDestroy(spawnAttr)
-			if errno := darwinSpawnAttrSetflags(spawnAttr, darwinPOSIXSpawnSetpgroup); errno != 0 {
-				return 0, errno
-			}
+		attrBuf := make([]byte, darwinPosixSpawnAttrSize)
+		spawnAttr = unsafe.Pointer(&attrBuf[0])
+		if errno := darwinSpawnAttrInit(spawnAttr); errno != 0 {
+			return 0, errno
+		}
+		defer darwinSpawnAttrDestroy(spawnAttr)
+		flags := int16(darwinPOSIXSpawnCloexecDefault)
+		if needSetpgid {
+			flags |= darwinPOSIXSpawnSetpgroup
+		}
+		if needSetsid {
+			flags |= darwinPOSIXSpawnSetsid
+		}
+		if errno := darwinSpawnAttrSetflags(spawnAttr, flags); errno != 0 {
+			return 0, errno
+		}
+		if needSetpgid {
 			if errno := darwinSpawnAttrSetpgroup(spawnAttr, int32(sys.Pgid)); errno != 0 {
 				return 0, errno
 			}
 		}
+	} else if needSetpgid || needSetsid {
+		return 0, errorspkg.New("syscall: Setpgid/Setsid not supported on Darwin host")
 	}
 	var errno Errno
 	if spawnAttr != nil {

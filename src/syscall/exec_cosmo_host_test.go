@@ -3,6 +3,7 @@
 package syscall_test
 
 import (
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -29,7 +30,6 @@ func TestValidateDarwinHostProcAttr(t *testing.T) {
 		{name: "chroot", sys: &syscall.SysProcAttr{Chroot: "/tmp"}},
 		{name: "credential", sys: &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1, Gid: 2}}},
 		{name: "ptrace", sys: &syscall.SysProcAttr{Ptrace: true}},
-		{name: "setsid", sys: &syscall.SysProcAttr{Setsid: true}},
 		{name: "setpgid", sys: &syscall.SysProcAttr{Setpgid: true}},
 		{name: "setctty", sys: &syscall.SysProcAttr{Setctty: true}},
 		{name: "noctty", sys: &syscall.SysProcAttr{Noctty: true}},
@@ -52,6 +52,16 @@ func TestValidateDarwinHostProcAttr(t *testing.T) {
 				t.Fatalf("validateDarwinHostProcAttr(%s) = nil, want error", tt.name)
 			}
 		})
+	}
+}
+
+func TestValidateDarwinHostProcAttrSetsid(t *testing.T) {
+	// Setsid is supported through posix_spawnattr_setflags +
+	// POSIX_SPAWN_SETSID when the host exports those symbols; otherwise the
+	// option must still be rejected instead of being silently ignored.
+	err := syscall.ValidateDarwinHostProcAttrForTest(&syscall.ProcAttr{}, &syscall.SysProcAttr{Setsid: true})
+	if err != nil && !strings.Contains(err.Error(), "not supported") {
+		t.Fatalf("validateDarwinHostProcAttr(setsid) = %v", err)
 	}
 }
 

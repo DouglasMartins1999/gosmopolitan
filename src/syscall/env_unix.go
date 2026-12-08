@@ -9,7 +9,9 @@
 package syscall
 
 import (
+	"internal/cosmo"
 	"runtime"
+	"strings"
 	"sync"
 )
 
@@ -49,15 +51,41 @@ var copyenv = sync.OnceFunc(func() {
 	}
 })
 
+// envLookupLocked returns the index of key in env.  Windows environment
+// variable names are case-insensitive, but the names reported by the
+// Cosmopolitan libc keep the spelling used by the parent process (for
+// example "Path" instead of "PATH"), so fall back to a case-insensitive
+// scan when running on a Windows host.
+//
+// envLock must be held.
+func envLookupLocked(key string) (int, bool) {
+	if i, ok := env[key]; ok {
+		return i, true
+	}
+	if runtime.GOOS != "cosmo" || !cosmo.IsWindows() {
+		return 0, false
+	}
+	for k, i := range env {
+		if strings.EqualFold(k, key) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 func Unsetenv(key string) error {
 	copyenv()
 
 	envLock.Lock()
 	defer envLock.Unlock()
 
-	if i, ok := env[key]; ok {
+	if i, ok := envLookupLocked(key); ok {
 		envs[i] = ""
-		delete(env, key)
+		for k, v := range env {
+			if v == i || runtime.GOOS == "cosmo" && cosmo.IsWindows() && strings.EqualFold(k, key) {
+				delete(env, k)
+			}
+		}
 	}
 	runtimeUnsetenv(key)
 	return nil
@@ -72,7 +100,7 @@ func Getenv(key string) (value string, found bool) {
 	envLock.RLock()
 	defer envLock.RUnlock()
 
-	i, ok := env[key]
+	i, ok := envLookupLocked(key)
 	if !ok {
 		return "", false
 	}
@@ -107,14 +135,23 @@ func Setenv(key, value string) error {
 	envLock.Lock()
 	defer envLock.Unlock()
 
-	i, ok := env[key]
-	kv := key + "=" + value
+	i, ok := envLookupLocked(key)
 	if ok {
-		envs[i] = kv
-	} else {
-		i = len(envs)
-		envs = append(envs, kv)
+		// Preserve the spelling already present in the environment:
+		// Windows variable names are case-insensitive.
+		name := key
+		if s := envs[i]; s != "" {
+			if j := strings.IndexByte(s, '='); j >= 0 {
+				name = s[:j]
+			}
+		}
+		envs[i] = name + "=" + value
+		env[name] = i
+		runtimeSetenv(name, value)
+		return nil
 	}
+	i = len(envs)
+	envs = append(envs, key+"="+value)
 	env[key] = i
 	runtimeSetenv(key, value)
 	return nil

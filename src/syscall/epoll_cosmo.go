@@ -100,10 +100,11 @@ func handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6 uintptr) (uintptr, uintptr,
 		return emulatedEpollCreate1(int(a1))
 	}
 	if trap == SYS_EPOLL_CTL {
-		return emulatedEpollCtl(int(a1), int(a2), int(a3), a4)
+		// Convert while still nosplit; see the note in cosmoHostIoctlDispatch.
+		return emulatedEpollCtl(int(a1), int(a2), int(a3), unsafe.Pointer(a4))
 	}
 	if isEpollWaitTrap(trap) {
-		return emulatedEpollWait(int(a1), a2, int(a3), int(a4))
+		return emulatedEpollWait(int(a1), unsafe.Pointer(a2), int(a3), int(a4))
 	}
 	return 0, 0, ENOSYS
 }
@@ -134,7 +135,7 @@ func emulatedEpollCreate1(flags int) (uintptr, uintptr, Errno) {
 	return uintptr(epfd), 0, 0
 }
 
-func emulatedEpollCtl(epfd int, op int, fd int, eventPtr uintptr) (uintptr, uintptr, Errno) {
+func emulatedEpollCtl(epfd int, op int, fd int, eventPtr unsafe.Pointer) (uintptr, uintptr, Errno) {
 	inst := epollLookup(epfd)
 	if inst == nil || atomic.LoadUint32(&inst.closed) != 0 {
 		return 0, 0, EBADF
@@ -148,13 +149,13 @@ func emulatedEpollCtl(epfd int, op int, fd int, eventPtr uintptr) (uintptr, uint
 
 	switch op {
 	case EPOLL_CTL_ADD:
-		if eventPtr == 0 {
+		if eventPtr == nil {
 			return 0, 0, EINVAL
 		}
 		if _, ok := inst.watches[fd]; ok {
 			return 0, 0, EEXIST
 		}
-		ev := *(*EpollEvent)(unsafe.Pointer(eventPtr))
+		ev := *(*EpollEvent)(eventPtr)
 		inst.watches[fd] = epollWatch{data: ev.Fd, events: ev.Events}
 		return 0, 0, 0
 	case EPOLL_CTL_DEL:
@@ -164,13 +165,13 @@ func emulatedEpollCtl(epfd int, op int, fd int, eventPtr uintptr) (uintptr, uint
 		delete(inst.watches, fd)
 		return 0, 0, 0
 	case EPOLL_CTL_MOD:
-		if eventPtr == 0 {
+		if eventPtr == nil {
 			return 0, 0, EINVAL
 		}
 		if _, ok := inst.watches[fd]; !ok {
 			return 0, 0, ENOENT
 		}
-		ev := *(*EpollEvent)(unsafe.Pointer(eventPtr))
+		ev := *(*EpollEvent)(eventPtr)
 		inst.watches[fd] = epollWatch{data: ev.Fd, events: ev.Events}
 		return 0, 0, 0
 	default:
@@ -178,12 +179,12 @@ func emulatedEpollCtl(epfd int, op int, fd int, eventPtr uintptr) (uintptr, uint
 	}
 }
 
-func emulatedEpollWait(epfd int, eventsPtr uintptr, maxEvents int, timeoutMs int) (uintptr, uintptr, Errno) {
+func emulatedEpollWait(epfd int, eventsPtr unsafe.Pointer, maxEvents int, timeoutMs int) (uintptr, uintptr, Errno) {
 	inst := epollLookup(epfd)
 	if inst == nil || atomic.LoadUint32(&inst.closed) != 0 {
 		return 0, 0, EBADF
 	}
-	if eventsPtr == 0 || maxEvents <= 0 {
+	if eventsPtr == nil || maxEvents <= 0 {
 		return 0, 0, EINVAL
 	}
 	if cosmoHostWindows() {
@@ -232,7 +233,7 @@ func emulatedEpollWait(epfd int, eventsPtr uintptr, maxEvents int, timeoutMs int
 			return 0, 0, 0
 		}
 
-		out := unsafe.Slice((*EpollEvent)(unsafe.Pointer(eventsPtr)), maxEvents)
+		out := unsafe.Slice((*EpollEvent)(eventsPtr), maxEvents)
 		n := 0
 		for fd, watch := range watches {
 			if n >= maxEvents {
@@ -276,7 +277,7 @@ func emulatedEpollWait(epfd int, eventsPtr uintptr, maxEvents int, timeoutMs int
 	}
 }
 
-func emulatedEpollWaitWindows(inst *epollInstance, eventsPtr uintptr, maxEvents int, timeoutMs int) (uintptr, uintptr, Errno) {
+func emulatedEpollWaitWindows(inst *epollInstance, eventsPtr unsafe.Pointer, maxEvents int, timeoutMs int) (uintptr, uintptr, Errno) {
 	remainingNs := int64(timeoutMs) * 1_000_000
 	for {
 		if atomic.LoadUint32(&inst.closed) != 0 {
@@ -289,7 +290,7 @@ func emulatedEpollWaitWindows(inst *epollInstance, eventsPtr uintptr, maxEvents 
 		}
 		inst.mu.Unlock()
 
-		out := unsafe.Slice((*EpollEvent)(unsafe.Pointer(eventsPtr)), maxEvents)
+		out := unsafe.Slice((*EpollEvent)(eventsPtr), maxEvents)
 		n := 0
 		for fd, watch := range watches {
 			if n >= maxEvents {

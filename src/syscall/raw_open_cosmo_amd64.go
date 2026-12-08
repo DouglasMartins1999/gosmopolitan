@@ -9,6 +9,15 @@ import (
 
 const cosmoHasDistinctOpen = true
 
+// Pointer arguments arrive as uintptr (that is the shape of syscall.Syscall).
+// Every dispatcher in this file is //go:nosplit. That is what makes the
+// uintptr -> unsafe.Pointer conversions below safe: a nosplit function cannot
+// move, so a pointer derived from a raw argument is still valid when it is
+// handed to the (splittable) Windows implementation, and the callee's pointer
+// arguments are adjusted if the stack grows later. A non-nosplit dispatcher
+// would convert *after* its own stack copy and write into the abandoned stack
+// (that is exactly how TIOCGWINSZ used to answer 0x0).
+//
 //go:nosplit
 func cosmoRawFileLifecycle(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno, ok bool) {
 	if _cosmo_hostOS&cosmo.HOSTWINDOWS == 0 {
@@ -95,6 +104,7 @@ func cosmoRawFileLifecycle(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno,
 	}
 }
 
+//go:nosplit
 func cosmoRawOpen(trap, a1, a2, a3, a4 uintptr) (r1, r2 uintptr, err Errno, ok bool) {
 	const linuxRawOLargefile = 0x8000
 
@@ -138,6 +148,7 @@ func cosmoRawOpen(trap, a1, a2, a3, a4 uintptr) (r1, r2 uintptr, err Errno, ok b
 	return r1, r2, Errno(darwinErrnoToCosmo(Errno(hostErr))), true
 }
 
+//go:nosplit
 func cosmoRawStat(trap, a1, a2, a3, a4 uintptr) (r1, r2 uintptr, err Errno, ok bool) {
 	if _cosmo_hostOS&cosmo.HOSTWINDOWS == 0 {
 		return 0, 0, 0, false
@@ -170,11 +181,21 @@ func cosmoRawStat(trap, a1, a2, a3, a4 uintptr) (r1, r2 uintptr, err Errno, ok b
 	return 0, 0, 0, true
 }
 
+//go:nosplit
 func cosmoRawFileIO(trap, a1, a2, a3, a4 uintptr) (r1, r2 uintptr, err Errno, ok bool) {
 	if _cosmo_hostOS&cosmo.HOSTWINDOWS == 0 {
 		return 0, 0, 0, false
 	}
 	switch trap {
+	case SYS_LSEEK:
+		off, errno, ok := cosmoHostSeek(int(a1), int64(a2), int(a3))
+		if !ok {
+			return 0, 0, 0, false
+		}
+		if errno != 0 {
+			return ^uintptr(0), 0, errno, true
+		}
+		return uintptr(off), 0, 0, true
 	case SYS_PREAD64, SYS_PWRITE64:
 		if a3 > uintptr(^uint(0)>>1) || a2 == 0 && a3 != 0 {
 			return ^uintptr(0), 0, EFAULT, true
