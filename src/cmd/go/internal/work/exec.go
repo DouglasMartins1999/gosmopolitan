@@ -2131,6 +2131,8 @@ var objectMagic = [][]byte{
 	{0x00, 0x61, 0x73, 0x6D},                  // WASM
 	{0x01, 0xDF},                              // XCOFF 32bit
 	{0x01, 0xF7},                              // XCOFF 64bit
+	{'M', 'Z', 'q', 'F', 'p', 'D', '=', '\''}, // APE (Cosmopolitan) executable, canonical loader
+	{'j', 'a', 'r', 't', 's', 'r', '=', '\''}, // APE executable with the gosmopolitan loader prologue
 }
 
 func isObject(s string) bool {
