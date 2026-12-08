@@ -210,6 +210,11 @@ func CosmoDarwinHost() bool {
 	return cosmoRefreshHostState()&cosmo.HOSTXNU != 0
 }
 
+// CosmoWindowsHost reports whether the program is running on a Windows host.
+func CosmoWindowsHost() bool {
+	return cosmoRefreshHostState()&cosmo.HOSTWINDOWS != 0
+}
+
 func darwinSignalFromCosmo(sig Signal) Signal {
 	switch sig {
 	case SIGBUS:
@@ -593,6 +598,14 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 			return handleInotifySyscall(trap, a1, a2, a3)
 		case SYS_EPOLL_CREATE1, SYS_EPOLL_CTL:
 			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
+		case SYS_UNAME:
+			// x/sys/unix and a few deps (gosnowflake, uuid libs) call uname(2)
+			// directly instead of going through os. Provide the Windows utsname
+			// instead of falling through to the fatal raw SYSCALL path.
+			if buf := (*Utsname)(unsafe.Pointer(a1)); buf != nil {
+				windowsFillUname(buf)
+			}
+			return 0, 0, 0
 		}
 	}
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
@@ -818,6 +831,14 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 		}
 	}
 	var errno uintptr
+	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 {
+		// Nothing below handles this trap on the Windows host. The remaining
+		// implementation is cosmo.Syscall6, which issues a raw Linux SYSCALL —
+		// fatal under the Windows-on-ARM x64 emulator (xtajit64 fail-fasts with
+		// c0000409). Native Windows reports unsupported POSIX syscalls as
+		// errors, so return ENOSYS and let callers fall back or degrade.
+		return ^uintptr(0), 0, ENOSYS
+	}
 	r1, r2, errno = cosmo.Syscall6(trap, a1, a2, a3, a4, a5, a6)
 	err = Errno(errno)
 	return
@@ -900,12 +921,12 @@ func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 		return
 	}
 	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 && trap == SYS_GETCWD {
-		if r1, r2, err, ok := cosmoHostGetcwd(a1, a2); ok {
+		if r1, r2, err, ok := cosmoHostGetcwd(unsafe.Pointer(a1), a2); ok {
 			return r1, r2, err
 		}
 	}
 	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 && trap == SYS_GETRANDOM {
-		if r1, r2, err, ok := cosmoHostGetrandom(a1, a2, a3); ok {
+		if r1, r2, err, ok := cosmoHostGetrandom(unsafe.Pointer(a1), a2, a3); ok {
 			return r1, r2, err
 		}
 	}
@@ -920,6 +941,9 @@ func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 			return handleEpollSyscall(trap, a1, 0, 0, 0, 0, 0)
 		case SYS_EPOLL_CTL:
 			return handleEpollSyscall(trap, a1, a2, a3, 0, 0, 0)
+		}
+		if r1, r2, err, ok := cosmoHostIoctlDispatch(trap, a1, a2, a3); ok {
+			return r1, r2, err
 		}
 	}
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
@@ -971,12 +995,12 @@ func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) 
 		}
 	}
 	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 && trap == SYS_GETCWD {
-		if r1, r2, err, ok := cosmoHostGetcwd(a1, a2); ok {
+		if r1, r2, err, ok := cosmoHostGetcwd(unsafe.Pointer(a1), a2); ok {
 			return r1, r2, err
 		}
 	}
 	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 && trap == SYS_GETRANDOM {
-		if r1, r2, err, ok := cosmoHostGetrandom(a1, a2, a3); ok {
+		if r1, r2, err, ok := cosmoHostGetrandom(unsafe.Pointer(a1), a2, a3); ok {
 			return r1, r2, err
 		}
 	}
@@ -989,6 +1013,22 @@ func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) 
 			return handleInotifySyscall(trap, a1, a2, a3)
 		case SYS_EPOLL_CREATE1, SYS_EPOLL_CTL:
 			return handleEpollSyscall(trap, a1, a2, a3, a4, a5, a6)
+		case SYS_UNAME:
+			// See the matching case in RawSyscall6: x/sys/unix calls uname(2)
+			// directly, so serve the Windows utsname instead of a raw SYSCALL.
+			if buf := (*Utsname)(unsafe.Pointer(a1)); buf != nil {
+				windowsFillUname(buf)
+			}
+			return 0, 0, 0
+		case SYS_COPY_FILE_RANGE, SYS_SENDFILE:
+			// Not available on the Windows host; let callers fall back to
+			// the generic read/write copy paths.
+			return 0, 0, ENOSYS
+		case SYS_SPLICE:
+			return 0, 0, EINVAL
+		}
+		if r1, r2, err, ok := cosmoHostIoctlDispatch(trap, a1, a2, a3); ok {
+			return r1, r2, err
 		}
 	}
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
@@ -1014,6 +1054,12 @@ func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) 
 		}
 	}
 	runtime_entersyscall()
+	if _cosmo_hostOS&cosmo.HOSTWINDOWS != 0 {
+		// Unhandled trap on the Windows host; see the matching guard in
+		// RawSyscall6. Never fall through to the raw SYSCALL path.
+		runtime_exitsyscall()
+		return ^uintptr(0), 0, ENOSYS
+	}
 	r1, r2, err = RawSyscall6(trap, a1, a2, a3, a4, a5, a6)
 	runtime_exitsyscall()
 	return
@@ -1083,6 +1129,20 @@ func Faccessat(dirfd int, path string, mode uint32, flags int) (err error) {
 //sys	fchmodat(dirfd int, path string, mode uint32, flags int) (err error) = SYS_FCHMODAT
 
 func Fchmodat(dirfd int, path string, mode uint32, flags int) error {
+	// Windows has no POSIX mode bits. cosmoHostChmod already accepts a no-op
+	// override on the Windows host, so keep the observable behaviour (nil on
+	// success) while avoiding a raw fchmodat(2) that would hit the emulator's
+	// unsupported SYSCALL.
+	if CosmoHostWindows() {
+		errno, ok := cosmoHostChmod(path, mode)
+		if !ok {
+			return ENOSYS
+		}
+		if errno != 0 {
+			return errnoErr(errno)
+		}
+		return nil
+	}
 	if CosmoDarwinHost() {
 		_p0, err := BytePtrFromString(path)
 		if err != nil {
@@ -1542,6 +1602,15 @@ func Mknodat(dirfd int, path string, mode uint32, dev int) error {
 }
 
 func Fchownat(dirfd int, path string, uid int, gid int, flags int) error {
+	// Windows has no POSIX ownership. A raw fchownat(2) here would reach the
+	// Linux SYSCALL instruction, which the Windows-on-ARM x64 emulator
+	// (xtajit64) rejects with a fail-fast (c0000409). Match the native Windows
+	// behaviour of os.Chown: report the operation as unsupported, but do not
+	// crash. Several programs (minify --preserve, archive restorers) call
+	// Chown right after writing an output file.
+	if CosmoHostWindows() {
+		return ENOSYS
+	}
 	if CosmoDarwinHost() {
 		_p0, err := BytePtrFromString(path)
 		if err != nil {

@@ -42,10 +42,16 @@ var (
 	_GetExitCodeProcess                stdFunction
 	_GetFileAttributesW                stdFunction
 	_GetFileInformationByHandle        stdFunction
+	_GetConsoleMode                    stdFunction
+	_GetConsoleScreenBufferInfo        stdFunction
+	_GetNumberOfConsoleInputEvents     stdFunction
+	_SetConsoleMode                    stdFunction
+	_WriteConsoleW                     stdFunction
 	_GetLastError                      stdFunction
 	_GetModuleFileNameW                stdFunction
 	_GetStdHandle                      stdFunction
 	_GetSystemTimeAsFileTime           stdFunction
+	_GetTempPathW                      stdFunction
 	_QueryPerformanceCounter           stdFunction
 	_QueryPerformanceFrequency         stdFunction
 	_InitializeProcThreadAttributeList stdFunction
@@ -55,6 +61,7 @@ var (
 	_OpenFileMappingW                  stdFunction
 	_PeekNamedPipe                     stdFunction
 	_ReadFile                          stdFunction
+	_ReadConsoleW                      stdFunction
 	_RemoveDirectoryW                  stdFunction
 	_SetEndOfFile                      stdFunction
 	_SetFileTime                       stdFunction
@@ -73,6 +80,7 @@ var (
 	_WriteFile                         stdFunction
 	_ProcessPrng                       stdFunction
 	_GetAdaptersInfo                   stdFunction
+	_GetNetworkParams                  stdFunction
 	_accept                            stdFunction
 	_bind                              stdFunction
 	_closesocket                       stdFunction
@@ -99,6 +107,12 @@ func runtimeCosmoStdcall5NoG(fn stdFunction, a0, a1, a2, a3, a4 uintptr) uintptr
 
 //go:uintptrescapes
 func runtimeCosmoStdcall10NoG(fn stdFunction, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9 uintptr) uintptr
+
+//go:uintptrescapes
+func runtimeCosmoStdcallErr(fn stdFunction, args ...uintptr) (uintptr, uintptr)
+
+//go:uintptrescapes
+func runtimeCosmoStdcallBlockingErr(fn stdFunction, args ...uintptr) (uintptr, uintptr)
 
 func runtimeCosmoLoadSystemLibraryProc(lib *uint16, name *byte) uintptr
 func runtimeCosmoNetpollReady(fd uintptr, mode int32)
@@ -144,10 +158,24 @@ const (
 	winWSAESHUTDOWN                  Errno = 10058
 	winGenericRead                         = 0x80000000
 	winGenericWrite                        = 0x40000000
+	winFileAppendData                      = 0x00000004
 	winFileWriteAttributes                 = 0x00000100
 	winFileShareRead                       = 0x00000001
 	winFileShareWrite                      = 0x00000002
 	winFileShareDelete                     = 0x00000004
+	winEnableProcessedInput                = 0x0001
+	winEnableLineInput                     = 0x0002
+	winEnableEchoInput                     = 0x0004
+	winEnableWindowInput                   = 0x0008
+	winEnableMouseInput                    = 0x0010
+	winEnableInsertMode                    = 0x0020
+	winEnableQuickEditMode                 = 0x0040
+	winEnableExtendedFlags                 = 0x0080
+	winEnableVirtualTerminalInput          = 0x0200
+	winEnableProcessedOutput               = 0x0001
+	winEnableWrapAtEolOutput               = 0x0002
+	winEnableVirtualTerminalProcessing     = 0x0004
+	winDisableNewlineAutoReturn            = 0x0008
 	winCreateNew                           = 1
 	winCreateAlways                        = 2
 	winOpenExisting                        = 3
@@ -228,10 +256,16 @@ var (
 	getExitCodeProcessName                = [...]byte{'G', 'e', 't', 'E', 'x', 'i', 't', 'C', 'o', 'd', 'e', 'P', 'r', 'o', 'c', 'e', 's', 's', 0}
 	getFileAttributesWName                = [...]byte{'G', 'e', 't', 'F', 'i', 'l', 'e', 'A', 't', 't', 'r', 'i', 'b', 'u', 't', 'e', 's', 'W', 0}
 	getFileInformationByHandleName        = [...]byte{'G', 'e', 't', 'F', 'i', 'l', 'e', 'I', 'n', 'f', 'o', 'r', 'm', 'a', 't', 'i', 'o', 'n', 'B', 'y', 'H', 'a', 'n', 'd', 'l', 'e', 0}
+	getConsoleModeName                    = [...]byte{'G', 'e', 't', 'C', 'o', 'n', 's', 'o', 'l', 'e', 'M', 'o', 'd', 'e', 0}
+	getConsoleScreenBufferInfoName        = [...]byte{'G', 'e', 't', 'C', 'o', 'n', 's', 'o', 'l', 'e', 'S', 'c', 'r', 'e', 'e', 'n', 'B', 'u', 'f', 'f', 'e', 'r', 'I', 'n', 'f', 'o', 0}
+	getNumberOfConsoleInputEventsName     = [...]byte{'G', 'e', 't', 'N', 'u', 'm', 'b', 'e', 'r', 'O', 'f', 'C', 'o', 'n', 's', 'o', 'l', 'e', 'I', 'n', 'p', 'u', 't', 'E', 'v', 'e', 'n', 't', 's', 0}
+	setConsoleModeName                    = [...]byte{'S', 'e', 't', 'C', 'o', 'n', 's', 'o', 'l', 'e', 'M', 'o', 'd', 'e', 0}
+	writeConsoleWName                     = [...]byte{'W', 'r', 'i', 't', 'e', 'C', 'o', 'n', 's', 'o', 'l', 'e', 'W', 0}
 	getLastErrorName                      = [...]byte{'G', 'e', 't', 'L', 'a', 's', 't', 'E', 'r', 'r', 'o', 'r', 0}
 	getModuleFileNameWName                = [...]byte{'G', 'e', 't', 'M', 'o', 'd', 'u', 'l', 'e', 'F', 'i', 'l', 'e', 'N', 'a', 'm', 'e', 'W', 0}
 	getStdHandleName                      = [...]byte{'G', 'e', 't', 'S', 't', 'd', 'H', 'a', 'n', 'd', 'l', 'e', 0}
 	getSystemTimeAsFileTimeName           = [...]byte{'G', 'e', 't', 'S', 'y', 's', 't', 'e', 'm', 'T', 'i', 'm', 'e', 'A', 's', 'F', 'i', 'l', 'e', 'T', 'i', 'm', 'e', 0}
+	getTempPathWName                      = [...]byte{'G', 'e', 't', 'T', 'e', 'm', 'p', 'P', 'a', 't', 'h', 'W', 0}
 	queryPerformanceCounterName           = [...]byte{'Q', 'u', 'e', 'r', 'y', 'P', 'e', 'r', 'f', 'o', 'r', 'm', 'a', 'n', 'c', 'e', 'C', 'o', 'u', 'n', 't', 'e', 'r', 0}
 	queryPerformanceFrequencyName         = [...]byte{'Q', 'u', 'e', 'r', 'y', 'P', 'e', 'r', 'f', 'o', 'r', 'm', 'a', 'n', 'c', 'e', 'F', 'r', 'e', 'q', 'u', 'e', 'n', 'c', 'y', 0}
 	initializeProcThreadAttributeListName = [...]byte{'I', 'n', 'i', 't', 'i', 'a', 'l', 'i', 'z', 'e', 'P', 'r', 'o', 'c', 'T', 'h', 'r', 'e', 'a', 'd', 'A', 't', 't', 'r', 'i', 'b', 'u', 't', 'e', 'L', 'i', 's', 't', 0}
@@ -241,6 +275,7 @@ var (
 	openFileMappingWName                  = [...]byte{'O', 'p', 'e', 'n', 'F', 'i', 'l', 'e', 'M', 'a', 'p', 'p', 'i', 'n', 'g', 'W', 0}
 	peekNamedPipeName                     = [...]byte{'P', 'e', 'e', 'k', 'N', 'a', 'm', 'e', 'd', 'P', 'i', 'p', 'e', 0}
 	readFileName                          = [...]byte{'R', 'e', 'a', 'd', 'F', 'i', 'l', 'e', 0}
+	readConsoleWName                      = [...]byte{'R', 'e', 'a', 'd', 'C', 'o', 'n', 's', 'o', 'l', 'e', 'W', 0}
 	removeDirectoryWName                  = [...]byte{'R', 'e', 'm', 'o', 'v', 'e', 'D', 'i', 'r', 'e', 'c', 't', 'o', 'r', 'y', 'W', 0}
 	setEndOfFileName                      = [...]byte{'S', 'e', 't', 'E', 'n', 'd', 'O', 'f', 'F', 'i', 'l', 'e', 0}
 	setFileTimeName                       = [...]byte{'S', 'e', 't', 'F', 'i', 'l', 'e', 'T', 'i', 'm', 'e', 0}
@@ -259,6 +294,7 @@ var (
 	writeFileName                         = [...]byte{'W', 'r', 'i', 't', 'e', 'F', 'i', 'l', 'e', 0}
 	processPrngName                       = [...]byte{'P', 'r', 'o', 'c', 'e', 's', 's', 'P', 'r', 'n', 'g', 0}
 	getAdaptersInfoName                   = [...]byte{'G', 'e', 't', 'A', 'd', 'a', 'p', 't', 'e', 'r', 's', 'I', 'n', 'f', 'o', 0}
+	getNetworkParamsName                  = [...]byte{'G', 'e', 't', 'N', 'e', 't', 'w', 'o', 'r', 'k', 'P', 'a', 'r', 'a', 'm', 's', 0}
 	acceptName                            = [...]byte{'a', 'c', 'c', 'e', 'p', 't', 0}
 	bindName                              = [...]byte{'b', 'i', 'n', 'd', 0}
 	closesocketName                       = [...]byte{'c', 'l', 'o', 's', 'e', 's', 'o', 'c', 'k', 'e', 't', 0}
@@ -331,17 +367,51 @@ var cosmoHostProcHandles = make(map[int]uintptr)
 var cosmoHostProcSignals = make(map[int]Signal)
 var cosmoHostSignalBits *uint64
 var cosmoHostWindowsRoot string
+var cosmoHostWindowsTemp string
 var cosmoHostLockMu sync.Mutex
 var cosmoHostLocks = make(map[int][]cosmoHostFileLock)
 
+type cosmoHostDirentEntry struct {
+	name  string
+	isDir bool
+}
+
+type cosmoHostCoord struct {
+	X int16
+	Y int16
+}
+
+type cosmoHostSmallRect struct {
+	Left   int16
+	Top    int16
+	Right  int16
+	Bottom int16
+}
+
+type cosmoHostConsoleScreenBufferInfo struct {
+	Size              cosmoHostCoord
+	CursorPosition    cosmoHostCoord
+	Attributes        uint16
+	Window            cosmoHostSmallRect
+	MaximumWindowSize cosmoHostCoord
+}
+
 type cosmoHostFileState struct {
-	path        string
-	mode        uint32
-	isDir       bool
-	isNull      bool
-	direntRead  bool
-	direntIndex uint64
-	offset      int64
+	path         string
+	mode         uint32
+	isDir        bool
+	isNull       bool
+	isConsole    bool
+	consoleIn    uintptr
+	consoleOut   uintptr
+	consoleHeld  bool
+	consolePoll  bool
+	nonblock     bool
+	direntRead   bool
+	direntLoaded bool
+	direntIndex  uint64
+	dirents      []cosmoHostDirentEntry
+	offset       int64
 }
 
 type cosmoHostMmapState struct {
@@ -418,6 +488,18 @@ type cosmoHostIPAdapterInfo struct {
 	SecondaryWinsServer cosmoHostIPAddrString
 	LeaseObtained       int64
 	LeaseExpires        int64
+}
+
+type cosmoHostFixedInfo struct {
+	HostName         [132]byte
+	DomainName       [132]byte
+	CurrentDnsServer *cosmoHostIPAddrString
+	DnsServerList    cosmoHostIPAddrString
+	NodeType         uint32
+	ScopeId          [260]byte
+	EnableRouting    uint32
+	EnableProxy      uint32
+	EnableDns        uint32
 }
 
 type cosmoHostByHandleFileInformation struct {
@@ -964,7 +1046,17 @@ func cosmoHostSockaddrFromHost(rsa *RawSockaddrAny) {
 }
 
 func cosmoHostSetNonblockSocket(fd int, nonblocking bool) (Errno, bool) {
-	if !cosmoHostWindows() || !cosmoHostIsSocket(fd) {
+	if !cosmoHostWindows() {
+		return 0, false
+	}
+	if st, ok := cosmoHostFileStateFor(fd); ok && st.isConsole {
+		// Console handles have no overlapped/non-blocking mode. Report
+		// success so os.newFile leaves the descriptor in blocking mode;
+		// the read path polls the input queue itself and can be
+		// interrupted through VMIN=0.
+		return 0, true
+	}
+	if !cosmoHostIsSocket(fd) {
 		return 0, false
 	}
 	var v uint32
@@ -1115,6 +1207,11 @@ func cosmoHostClose(fd int) (Errno, bool) {
 	if st == nil {
 		if fd <= 2 {
 			return 0, false
+		}
+		if fileState, ok := cosmoHostFileStateFor(fd); ok && fileState.isConsole {
+			cosmoHostUnregisterFile(fd)
+			cosmoHostConsoleClose(fileState)
+			return 0, true
 		}
 		cosmoHostUnregisterFile(fd)
 		if !cosmoHostLoadKernel32Proc(&_CloseHandle, &closeHandleName[0]) {
@@ -1362,6 +1459,12 @@ func cosmoHostDuplicateDescriptor(fd int) (int, Errno) {
 			cosmoHostSetSocketPeer(int(dup), peer)
 		}
 	} else if st, ok := cosmoHostFileStateFor(fd); ok {
+		if st.isConsole {
+			if cosmoHostLoadKernel32Proc(&_CloseHandle, &closeHandleName[0]) {
+				runtimeCosmoStdcallNoG(_CloseHandle, dup)
+			}
+			return cosmoHostDuplicateConsole(st)
+		}
 		cosmoHostRegisterFile(int(dup), st)
 	}
 	return int(dup), 0
@@ -1730,25 +1833,55 @@ func cosmoHostReadFile(fd int, p []byte) (int, Errno, bool) {
 			return 0, EBADF, true
 		}
 	}
-	if st, ok := cosmoHostFileStateFor(fd); ok && st.isNull {
+	st, tracked := cosmoHostFileStateFor(fd)
+	if tracked && st.isNull {
 		return 0, 0, true
 	}
-	st, tracked := cosmoHostFileStateFor(fd)
-	if !cosmoHostLoadKernel32Proc(&_ReadFile, &readFileName[0]) {
-		return 0, ENOSYS, true
+	if tracked && st.isConsole {
+		h = st.consoleIn
+		if h == 0 {
+			return 0, EIO, true
+		}
+		// Console handles do not support overlapped I/O, so they cannot be
+		// registered with the netpoller, and a blocking ReadFile could never
+		// be interrupted: tcell's devTty.Drain relies on VMIN/VTIME, which
+		// Win32 does not have. Wait on the input queue instead (it becomes
+		// signaled as soon as records are available) and honor the POSIX
+		// polling mode that the termios translation records.
+		if len(p) == 0 {
+			return 0, 0, true
+		}
+		if !cosmoHostWaitConsoleInput(fd, h) {
+			return 0, EAGAIN, true
+		}
+		return cosmoHostConsoleReadUTF8(h, p)
 	}
+	if fd == 0 && cosmoHostConsoleIsConsole(h) {
+		// stdin connected to the console but not opened through /dev/tty:
+		// same encoding problem, same translation (bubbletea reads os.Stdin
+		// directly when it already is a terminal).
+		if len(p) == 0 {
+			return 0, 0, true
+		}
+		return cosmoHostConsoleReadUTF8(h, p)
+	}
+	cosmoHostLoadKernel32Proc(&_ReadFile, &readFileName[0])
+	cosmoHostLoadKernel32Proc(&_GetLastError, &getLastErrorName[0])
 	var ptr unsafe.Pointer
 	if len(p) != 0 {
 		ptr = unsafe.Pointer(&p[0])
 	}
 	var done uint32
-	if runtimeCosmoStdcallNoG(_ReadFile, h, uintptr(ptr), uintptr(len(p)), uintptr(unsafe.Pointer(&done)), 0) == 0 {
-		if cosmoHostLastFileErr() == EPIPE {
+	r1, werr := runtimeCosmoStdcallBlockingErr(_ReadFile, h, uintptr(ptr), uintptr(len(p)), uintptr(unsafe.Pointer(&done)), 0)
+	if r1 == 0 {
+		// A synchronous anonymous pipe reports ERROR_BROKEN_PIPE when the
+		// last writer closed; that is EOF, not an error.
+		if cosmoHostErrnoFromWin32(werr) == EPIPE {
 			return 0, 0, true
 		}
-		return 0, EIO, true
+		return 0, cosmoHostErrnoFromWin32(werr), true
 	}
-	if done != 0 && tracked {
+	if done != 0 && tracked && !st.isConsole {
 		cosmoHostOverlayMmaps(fd, p[:done], st.offset)
 		cosmoHostUpdateFileState(fd, func(cur *cosmoHostFileState) {
 			cur.offset = st.offset + int64(done)
@@ -1758,11 +1891,38 @@ func cosmoHostReadFile(fd int, p []byte) (int, Errno, bool) {
 }
 
 func cosmoHostWriteFile(fd int, p []byte) (int, Errno, bool) {
-	if !cosmoHostWindows() || cosmoHostIsSocket(fd) || fd <= 2 {
+	if !cosmoHostWindows() || cosmoHostIsSocket(fd) {
 		return 0, 0, false
 	}
-	if st, ok := cosmoHostFileStateFor(fd); ok && st.isNull {
+	if fd <= 2 {
+		// Standard output is not backed by a tracked descriptor, but it is
+		// frequently a console. WriteFile() would encode the UTF-8 bytes with
+		// the console code page and mangle every box-drawing character, so
+		// use WriteConsoleW there as well.
+		h := cosmoHostProcFileHandle(uintptr(fd))
+		if h != 0 && h != winInvalidSocket && cosmoHostConsoleIsConsole(h) {
+			cosmoHostConsoleEnableOutputVT(h)
+			if n, errno := cosmoHostConsoleWriteBytes(h, p); errno == 0 {
+				return n, 0, true
+			}
+		}
+		return 0, 0, false
+	}
+	st, tracked := cosmoHostFileStateFor(fd)
+	if tracked && st.isNull {
 		return len(p), 0, true
+	}
+	h := uintptr(fd)
+	if tracked && st.isConsole {
+		h = st.consoleOut
+		if h == 0 {
+			return 0, EIO, true
+		}
+		cosmoHostConsoleEnableOutputVT(h)
+		if n, errno := cosmoHostConsoleWriteBytes(h, p); errno == 0 {
+			return n, 0, true
+		}
+		// Fall back to WriteFile when the handle is not a real console.
 	}
 	if !cosmoHostLoadKernel32Proc(&_WriteFile, &writeFileName[0]) {
 		return 0, ENOSYS, true
@@ -1772,10 +1932,11 @@ func cosmoHostWriteFile(fd int, p []byte) (int, Errno, bool) {
 		ptr = unsafe.Pointer(&p[0])
 	}
 	var done uint32
-	if runtimeCosmoStdcallNoG(_WriteFile, uintptr(fd), uintptr(ptr), uintptr(len(p)), uintptr(unsafe.Pointer(&done)), 0) == 0 {
-		return 0, EIO, true
+	r1, werr := runtimeCosmoStdcallBlockingErr(_WriteFile, h, uintptr(ptr), uintptr(len(p)), uintptr(unsafe.Pointer(&done)), 0)
+	if r1 == 0 {
+		return 0, cosmoHostErrnoFromWin32(werr), true
 	}
-	if done != 0 {
+	if done != 0 && !(tracked && st.isConsole) {
 		cosmoHostUpdateFileState(fd, func(cur *cosmoHostFileState) {
 			cur.offset += int64(done)
 		})
@@ -1783,11 +1944,14 @@ func cosmoHostWriteFile(fd int, p []byte) (int, Errno, bool) {
 	return int(done), 0, true
 }
 
-func cosmoHostGetcwd(buf, size uintptr) (uintptr, uintptr, Errno, bool) {
+// cosmoHostGetcwd copies the current directory into buf.
+//
+// buf is unsafe.Pointer, not uintptr: see the note in cosmoHostIoctlDispatch.
+func cosmoHostGetcwd(buf unsafe.Pointer, size uintptr) (uintptr, uintptr, Errno, bool) {
 	if !cosmoHostWindows() {
 		return 0, 0, 0, false
 	}
-	if buf == 0 || size == 0 {
+	if buf == nil || size == 0 {
 		return 0, 0, EINVAL, true
 	}
 	if !cosmoHostLoadKernel32Proc(&_GetCurrentDirectoryW, &getCurrentDirectoryWName[0]) {
@@ -1802,7 +1966,7 @@ func cosmoHostGetcwd(buf, size uintptr) (uintptr, uintptr, Errno, bool) {
 	if uintptr(len(path)+1) > size {
 		return 0, 0, ERANGE, true
 	}
-	dst := unsafe.Slice((*byte)(unsafe.Pointer(buf)), len(path)+1)
+	dst := unsafe.Slice((*byte)(buf), len(path)+1)
 	copy(dst, path)
 	dst[len(path)] = 0
 	return uintptr(len(path) + 1), 0, 0, true
@@ -1810,12 +1974,12 @@ func cosmoHostGetcwd(buf, size uintptr) (uintptr, uintptr, Errno, bool) {
 
 func cosmoHostWindowsPathToAPE(wpath []uint16) string {
 	s := string(utf16.Decode(wpath))
-	if root := cosmoHostWindowsRoot; root != "" {
-		if len(s) >= len(root) && cosmoHostWindowsPathEqualFold(s[:len(root)], root) && (len(s) == len(root) || s[len(root)] == '\\' || s[len(root)] == '/') {
-			if len(s) == len(root) {
+	if temp := cosmoHostWindowsTemp; temp != "" {
+		if len(s) >= len(temp) && cosmoHostWindowsPathEqualFold(s[:len(temp)], temp) && (len(s) == len(temp) || s[len(temp)] == '\\' || s[len(temp)] == '/') {
+			if len(s) == len(temp) {
 				return "/tmp"
 			}
-			s = "/tmp" + s[len(root):]
+			s = "/tmp" + s[len(temp):]
 		}
 	}
 	out := make([]byte, 0, len(s)+2)
@@ -1860,6 +2024,128 @@ func cosmoHostSetWindowsRoot() {
 	cosmoHostWindowsRoot = s
 }
 
+func cosmoHostSetWindowsTemp() {
+	if !cosmoHostWindows() {
+		return
+	}
+	if !cosmoHostLoadKernel32Proc(&_GetTempPathW, &getTempPathWName[0]) {
+		return
+	}
+	var wbuf [4096]uint16
+	n := runtimeCosmoStdcallNoG(_GetTempPathW, uintptr(len(wbuf)), uintptr(unsafe.Pointer(&wbuf[0])))
+	if n == 0 || n >= uintptr(len(wbuf)) {
+		return
+	}
+	s := string(utf16.Decode(wbuf[:n]))
+	for len(s) > 3 && (s[len(s)-1] == '\\' || s[len(s)-1] == '/') {
+		s = s[:len(s)-1]
+	}
+	cosmoHostWindowsTemp = s
+}
+
+// cosmoHostDNSServers returns the IPv4 name servers configured on the
+// Windows host, using GetNetworkParams(FIXED_INFO).
+func cosmoHostDNSServers() []string {
+	if !cosmoHostWindows() {
+		return nil
+	}
+	if !cosmoHostLoadIphlpapiProc(&_GetNetworkParams, &getNetworkParamsName[0]) {
+		return nil
+	}
+	var size uint32
+	r := runtimeCosmoStdcallNoG(_GetNetworkParams, 0, uintptr(unsafe.Pointer(&size)))
+	if size == 0 {
+		size = 8 << 10
+	}
+	if r != 0 && Errno(r) != winErrorBufferOverflow && Errno(r) != winErrorInsufficientBuffer {
+		return nil
+	}
+	buf := make([]byte, size)
+	r = runtimeCosmoStdcallNoG(_GetNetworkParams, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+	if r != 0 {
+		return nil
+	}
+	fi := (*cosmoHostFixedInfo)(unsafe.Pointer(&buf[0]))
+	var out []string
+	seen := make(map[string]bool, 4)
+	for p := &fi.DnsServerList; p != nil; p = p.Next {
+		ip := cosmoHostByteString(p.IPAddress[:])
+		if ip == "" || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		out = append(out, ip)
+		if len(out) == 3 {
+			break
+		}
+	}
+	return out
+}
+
+var (
+	cosmoHostResolvConfOnce sync.Once
+	cosmoHostResolvConfWin  string
+)
+
+// cosmoHostWindowsResolvConfPath lazily materializes the host name servers
+// as a resolv.conf-compatible file and returns its Windows path.  Programs
+// that read /etc/resolv.conf directly (instead of using package net) then
+// work on Windows as they do on Unix.
+func cosmoHostWindowsResolvConfPath() string {
+	cosmoHostResolvConfOnce.Do(func() {
+		if !cosmoHostWindows() || cosmoHostWindowsTemp == "" {
+			return
+		}
+		servers := cosmoHostDNSServers()
+		if len(servers) == 0 {
+			return
+		}
+		var b []byte
+		for _, s := range servers {
+			b = append(b, "nameserver "...)
+			b = append(b, s...)
+			b = append(b, '\n')
+		}
+		p := cosmoHostWindowsTemp + `\cosmo-resolv.conf`
+		wpath, errno := cosmoHostAPEPathToWindows(p)
+		if errno != 0 {
+			return
+		}
+		if !cosmoHostWriteFileWindows(wpath, b) {
+			return
+		}
+		cosmoHostResolvConfWin = p
+	})
+	return cosmoHostResolvConfWin
+}
+
+func cosmoHostWriteFileWindows(wpath []uint16, data []byte) bool {
+	if !cosmoHostLoadKernel32Proc(&_CreateFileW, &createFileWName[0]) ||
+		!cosmoHostLoadKernel32Proc(&_WriteFile, &writeFileName[0]) ||
+		!cosmoHostLoadKernel32Proc(&_CloseHandle, &closeHandleName[0]) {
+		return false
+	}
+	h := runtimeCosmoStdcallNoG(
+		_CreateFileW,
+		uintptr(unsafe.Pointer(&wpath[0])),
+		winGenericWrite,
+		winFileShareRead|winFileShareWrite|winFileShareDelete,
+		0,
+		winCreateAlways,
+		winFileAttributeNormal,
+		0,
+	)
+	if h == winInvalidSocket {
+		return false
+	}
+	defer runtimeCosmoStdcallNoG(_CloseHandle, h)
+	var done uint32
+	if runtimeCosmoStdcallNoG(_WriteFile, h, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), uintptr(unsafe.Pointer(&done)), 0) == 0 {
+		return false
+	}
+	return int(done) == len(data)
+}
+
 func cosmoHostWindowsPathEqualFold(a, b string) bool {
 	if len(a) != len(b) {
 		return false
@@ -1894,6 +2180,21 @@ func cosmoHostRootedWindowsPath(path string) string {
 	}
 }
 
+// cosmoHostWindowsTempPath maps the virtual "/tmp" tree onto the Windows
+// per-user temporary directory.  Unlike the startup directory, %TEMP% is
+// stable across processes, so paths derived from it (notably GOROOT and
+// GOPATH computed by the Go toolchain) remain valid in child processes.
+func cosmoHostWindowsTempPath(path string) string {
+	temp := cosmoHostWindowsTemp
+	if temp == "" {
+		return cosmoHostRootedWindowsPath(path)
+	}
+	if path == "/tmp" {
+		return temp
+	}
+	return temp + path[4:]
+}
+
 func cosmoHostReadlinkat(dirfd int, path string, buf []byte) (int, Errno, bool) {
 	if !cosmoHostWindows() {
 		return 0, 0, false
@@ -1924,6 +2225,10 @@ func cosmoHostReadlinkat(dirfd int, path string, buf []byte) (int, Errno, bool) 
 func cosmoHostOpenat(dirfd int, path string, flags int, mode uint32) (int, Errno, bool) {
 	if !cosmoHostWindows() {
 		return -1, 0, false
+	}
+	switch path {
+	case "/dev/tty", "/dev/console", "/dev/tty0", "CONIN$", "CONOUT$":
+		return cosmoHostOpenConsole(path, flags, mode)
 	}
 	var stdfd int
 	switch path {
@@ -1973,6 +2278,16 @@ func cosmoHostOpenat(dirfd int, path string, flags int, mode uint32) (int, Errno
 	case O_RDWR:
 		access = winGenericRead | winGenericWrite
 	}
+	if flags&O_APPEND != 0 {
+		// FILE_APPEND_DATA makes every WriteFile append at end-of-file,
+		// which is what O_APPEND means. Using GENERIC_WRITE alone would
+		// start at offset 0 and overwrite existing content.
+		if flags&O_ACCMODE == O_RDWR {
+			access = winGenericRead | winFileAppendData
+		} else {
+			access = winFileAppendData
+		}
+	}
 	createMode := uintptr(winOpenExisting)
 	if flags&O_CREAT != 0 {
 		if flags&O_EXCL != 0 {
@@ -2008,9 +2323,23 @@ func cosmoHostOpenat(dirfd int, path string, flags int, mode uint32) (int, Errno
 		path:   resolved,
 		mode:   mode,
 		isDir:  isDir,
-		isNull: path == "NUL",
+		isNull: isNullPath(path),
 	})
 	return int(h), 0, true
+}
+
+// isNullPath reports whether path names the Windows NUL device. The open path
+// rewrites "/dev/null" to `\\.\NUL`, so comparing against "NUL" alone never
+// matched and the null device was registered as a regular file. That made
+// os.Open("/dev/null") fall through to fstat/GetFileInformationByHandle (which
+// fails for device handles) and then register the handle with the IOCP
+// netpoller, which only understands sockets.
+func isNullPath(path string) bool {
+	switch path {
+	case "/dev/null", "NUL", `\\.\NUL`:
+		return true
+	}
+	return false
 }
 
 func cosmoHostRenameat(olddirfd int, oldpath string, newdirfd int, newpath string) (Errno, bool) {
@@ -2173,6 +2502,10 @@ func cosmoHostFstat(fd int, stat *Stat_t) (Errno, bool) {
 	}
 	if st.isNull {
 		*stat = Stat_t{Nlink: 1, Blksize: 4096, Mode: S_IFREG | 0666}
+		return 0, true
+	}
+	if st.isConsole {
+		*stat = Stat_t{Nlink: 1, Blksize: 4096, Mode: S_IFCHR | 0666, Rdev: 1}
 		return 0, true
 	}
 	if !cosmoHostLoadKernel32Proc(&_GetFileInformationByHandle, &getFileInformationByHandleName[0]) {
@@ -2666,8 +2999,15 @@ func cosmoHostMmap(addr uintptr, length uintptr, prot int, flags int, fd int, of
 			}
 			cosmoHostReleaseMappedView(old)
 		}
+		// Fill the region while it is writable, then apply the requested
+		// protection.  mprotect(PROT_READ) would otherwise make the
+		// copy/pread below fault.
+		fillProt := prot
 		if prot != PROT_NONE {
-			if err := cosmoHostMprotect(addr, length, prot); err != nil {
+			if prot != PROT_READ|PROT_WRITE {
+				fillProt = PROT_READ | PROT_WRITE
+			}
+			if err := cosmoHostMprotect(addr, length, fillProt); err != nil {
 				return 0, err
 			}
 		}
@@ -2677,7 +3017,9 @@ func cosmoHostMmap(addr uintptr, length uintptr, prot int, flags int, fd int, of
 			if errno != 0 {
 				return 0, errno
 			}
-			copy(buf, unsafe.Slice((*byte)(unsafe.Pointer(mappingView+mappingDelta)), int(length)))
+			if prot != PROT_NONE {
+				copy(buf, unsafe.Slice((*byte)(unsafe.Pointer(mappingView+mappingDelta)), int(length)))
+			}
 			cosmoHostMmapMu.Lock()
 			cosmoHostFixedMmaps[addr] = cosmoHostMmapState{
 				fd: fd, path: fileState.path, offset: offset, length: length, remain: length,
@@ -2713,19 +3055,35 @@ func cosmoHostMmap(addr uintptr, length uintptr, prot int, flags int, fd int, of
 			cosmoHostVirtualRelease(ptr)
 			return 0, errno
 		}
-		copy(buf, unsafe.Slice((*byte)(unsafe.Pointer(mappingView+mappingDelta)), int(length)))
-	} else if fileBacked {
-		n, errno, ok := cosmoHostPreadFile(fd, buf, offset)
-		if !ok || errno != 0 {
-			cosmoHostVirtualRelease(ptr)
-			if !ok {
-				return 0, ENOSYS
-			}
-			return 0, errno
+		if prot != PROT_NONE {
+			copy(buf, unsafe.Slice((*byte)(unsafe.Pointer(mappingView+mappingDelta)), int(length)))
 		}
-		clear(buf[n:])
+	} else if fileBacked {
+		if prot != PROT_NONE {
+			n, errno, ok := cosmoHostPreadFile(fd, buf, offset)
+			if !ok || errno != 0 {
+				cosmoHostVirtualRelease(ptr)
+				if !ok {
+					return 0, ENOSYS
+				}
+				return 0, errno
+			}
+			clear(buf[n:])
+		}
 	} else if prot != PROT_NONE {
 		clear(buf)
+	}
+	if prot != PROT_NONE && allocPage != page {
+		if !cosmoHostLoadKernel32Proc(&_VirtualProtect, &virtualProtectName[0]) {
+			cosmoHostVirtualRelease(ptr)
+			return 0, ENOSYS
+		}
+		var oldProtect uint32
+		if runtimeCosmoStdcallNoG(_VirtualProtect, ptr, length, page, uintptr(unsafe.Pointer(&oldProtect))) == 0 {
+			errno := cosmoHostLastFileErr()
+			cosmoHostVirtualRelease(ptr)
+			return 0, errno
+		}
 	}
 	cosmoHostMmapMu.Lock()
 	cosmoHostMmaps[ptr] = cosmoHostMmapState{
@@ -3047,7 +3405,10 @@ func cosmoHostOverlayMmaps(fd int, dst []byte, offset int64) {
 	}
 }
 
-func cosmoHostGetrandom(buf uintptr, size uintptr, flags uintptr) (uintptr, uintptr, Errno, bool) {
+// cosmoHostGetrandom fills buf with random bytes.
+//
+// buf is unsafe.Pointer, not uintptr: see the note in cosmoHostIoctlDispatch.
+func cosmoHostGetrandom(buf unsafe.Pointer, size uintptr, flags uintptr) (uintptr, uintptr, Errno, bool) {
 	if !cosmoHostWindows() {
 		return 0, 0, 0, false
 	}
@@ -3057,13 +3418,13 @@ func cosmoHostGetrandom(buf uintptr, size uintptr, flags uintptr) (uintptr, uint
 	if size == 0 {
 		return 0, 0, 0, true
 	}
-	if buf == 0 {
+	if buf == nil {
 		return 0, 0, EFAULT, true
 	}
 	if !cosmoHostLoadBcryptPrimitivesProc(&_ProcessPrng, &processPrngName[0]) {
 		return 0, 0, ENOSYS, true
 	}
-	if runtimeCosmoStdcallNoG(_ProcessPrng, buf, size)&0xff == 0 {
+	if runtimeCosmoStdcallNoG(_ProcessPrng, uintptr(buf), size)&0xff == 0 {
 		return 0, 0, EIO, true
 	}
 	return size, 0, 0, true
@@ -3083,12 +3444,48 @@ func cosmoHostReadDirent(fd int, buf []byte) (int, Errno, bool) {
 	if st.direntRead {
 		return 0, 0, true
 	}
+	if !st.direntLoaded {
+		entries, errno := cosmoHostReadDirAll(st.path)
+		if errno != 0 {
+			return 0, errno, true
+		}
+		st.dirents = entries
+		st.direntLoaded = true
+	}
+	off := 0
+	index := st.direntIndex
+	for int(index) < len(st.dirents) {
+		e := st.dirents[index]
+		n, ok := cosmoHostAppendDirent(buf[off:], index+1, e.name, e.isDir)
+		if !ok {
+			if off == 0 {
+				return 0, EINVAL, true
+			}
+			break
+		}
+		off += n
+		index++
+	}
+	done := int(index) >= len(st.dirents)
+	cosmoHostUpdateFileState(fd, func(cur *cosmoHostFileState) {
+		cur.direntIndex = index
+		cur.direntLoaded = true
+		cur.dirents = st.dirents
+		cur.direntRead = done
+	})
+	return off, 0, true
+}
+
+// cosmoHostReadDirAll enumerates a whole directory through FindFirstFileW.
+// The result is cached in the fd state so that a caller with a small getdents
+// buffer can drain it over several calls instead of losing the tail.
+func cosmoHostReadDirAll(path string) ([]cosmoHostDirentEntry, Errno) {
 	if !cosmoHostLoadKernel32Proc(&_FindFirstFileW, &findFirstFileWName[0]) ||
 		!cosmoHostLoadKernel32Proc(&_FindNextFileW, &findNextFileWName[0]) ||
 		!cosmoHostLoadKernel32Proc(&_FindClose, &findCloseName[0]) {
-		return 0, ENOSYS, true
+		return nil, ENOSYS
 	}
-	search := st.path
+	search := path
 	if search == "" {
 		search = "."
 	}
@@ -3098,58 +3495,38 @@ func cosmoHostReadDirent(fd int, buf []byte) (int, Errno, bool) {
 	search += "*"
 	wpath, errno := cosmoHostAPEPathToWindows(search)
 	if errno != 0 {
-		return 0, errno, true
+		return nil, errno
 	}
 	var data cosmoHostFindData
 	h := runtimeCosmoStdcallNoG(_FindFirstFileW, uintptr(unsafe.Pointer(&wpath[0])), uintptr(unsafe.Pointer(&data)))
 	if h == winInvalidSocket {
-		return 0, cosmoHostLastFileErr(), true
+		return nil, cosmoHostLastFileErr()
 	}
 	defer runtimeCosmoStdcallNoG(_FindClose, h)
 
-	off := 0
-	index := st.direntIndex
-	emitted := make(map[string]bool)
-	emit := func(name string, isDir bool) bool {
-		if emitted[name] {
-			return true
+	var entries []cosmoHostDirentEntry
+	seen := make(map[string]bool)
+	emit := func(name string, isDir bool) {
+		if name == "" || seen[name] {
+			return
 		}
-		n, ok := cosmoHostAppendDirent(buf[off:], index+1, name, isDir)
-		if !ok {
-			return false
-		}
-		off += n
-		index++
-		emitted[name] = true
-		return true
+		seen[name] = true
+		entries = append(entries, cosmoHostDirentEntry{name: name, isDir: isDir})
 	}
 	for _, name := range [...]string{".", "..", "src", "testdata"} {
 		var entry Stat_t
-		errno, _ := cosmoHostStat(st.path+"/"+name, &entry)
-		if errno == 0 && !emit(name, entry.Mode&S_IFDIR != 0) {
-			cosmoHostUpdateFileState(fd, func(cur *cosmoHostFileState) {
-				cur.direntRead = true
-				cur.direntIndex = index
-			})
-			return off, 0, true
+		errno, _ := cosmoHostStat(path+"/"+name, &entry)
+		if errno == 0 {
+			emit(name, entry.Mode&S_IFDIR != 0)
 		}
 	}
 	for {
-		name := cosmoHostUTF16ToString(data.FileName[:])
-		if name != "" {
-			if !emit(name, data.FileAttributes&winFileAttributeDirectory != 0) {
-				break
-			}
-		}
+		emit(cosmoHostUTF16ToString(data.FileName[:]), data.FileAttributes&winFileAttributeDirectory != 0)
 		if runtimeCosmoStdcallNoG(_FindNextFileW, h, uintptr(unsafe.Pointer(&data))) == 0 {
 			break
 		}
 	}
-	cosmoHostUpdateFileState(fd, func(cur *cosmoHostFileState) {
-		cur.direntRead = true
-		cur.direntIndex = index
-	})
-	return off, 0, true
+	return entries, 0
 }
 
 func cosmoHostAppendDirent(buf []byte, ino uint64, name string, isDir bool) (int, bool) {
@@ -3180,8 +3557,12 @@ func cosmoHostSeek(fd int, offset int64, whence int) (int64, Errno, bool) {
 	if !cosmoHostWindows() || cosmoHostIsSocket(fd) || fd <= 2 {
 		return 0, 0, false
 	}
-	if _, ok := cosmoHostFileStateFor(fd); !ok {
+	st, ok := cosmoHostFileStateFor(fd)
+	if !ok {
 		return 0, 0, false
+	}
+	if st.isConsole {
+		return 0, ESPIPE, true
 	}
 	if !cosmoHostLoadKernel32Proc(&_SetFilePointerEx, &setFilePointerExName[0]) {
 		return 0, ENOSYS, true
@@ -3227,7 +3608,19 @@ func cosmoHostSleepNs(ns int64) Errno {
 }
 
 func cosmoHostPipeReadable(fd int) (bool, Errno, bool) {
-	if !cosmoHostWindows() || cosmoHostIsSocket(fd) || fd <= 2 {
+	if !cosmoHostWindows() || cosmoHostIsSocket(fd) {
+		return false, 0, false
+	}
+	if st, ok := cosmoHostFileStateFor(fd); ok && st.isConsole {
+		return cosmoHostConsoleReadable(st.consoleIn), 0, true
+	}
+	if fd <= 2 {
+		// Console input redirected to fd 0 still needs a readiness source
+		// for the epoll emulation (bubbletea's cancel reader polls it).
+		h := cosmoHostProcFileHandle(uintptr(fd))
+		if fd == 0 && h != 0 && h != winInvalidSocket && cosmoHostConsoleIsConsole(h) {
+			return cosmoHostConsoleReadable(h), 0, true
+		}
 		return false, 0, false
 	}
 	if _, ok := cosmoHostFileStateFor(fd); !ok {
@@ -3269,23 +3662,29 @@ func cosmoHostAPEPathToWindows(path string) ([]uint16, Errno) {
 		s = string([]byte{c, ':'}) + path[2:]
 	case path == "/etc/hosts":
 		s = `C:\Windows\System32\drivers\etc\hosts`
+	case path == "/etc/resolv.conf":
+		if p := cosmoHostWindowsResolvConfPath(); p != "" {
+			s = p
+		} else {
+			s = cosmoHostRootedWindowsPath(path)
+		}
 	case path == "/tmp" || len(path) > 5 && path[:5] == "/tmp/":
-		s = cosmoHostRootedWindowsPath(path)
+		s = cosmoHostWindowsTempPath(path)
 	case path[0] == '/':
 		s = cosmoHostRootedWindowsPath(path)
 	default:
 		s = path
 	}
-	out := make([]uint16, 0, len(s)+1)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == '/' {
-			c = '\\'
+	// The path is UTF-8, so it must be decoded to UTF-16 properly: copying
+	// bytes into uint16 values turns any non-ASCII name (e.g. "Impressão")
+	// into mojibake, and the resulting Win32 call fails with ENOENT.
+	b := []byte(s)
+	for i := range b {
+		if b[i] == '/' {
+			b[i] = '\\'
 		}
-		out = append(out, uint16(c))
 	}
-	out = append(out, 0)
-	return out, 0
+	return cosmoHostUTF16FromString(string(b))
 }
 
 func cosmoHostResolveAPEPath(dirfd int, path string) (string, Errno) {
@@ -3827,6 +4226,7 @@ func cosmoHostSignalProcess(pid int, sig Signal) Errno {
 func init() {
 	if cosmoHostWindows() {
 		cosmoHostSetWindowsRoot()
+		cosmoHostSetWindowsTemp()
 		cosmoHostStartSignalWorker()
 	}
 }
@@ -3900,7 +4300,7 @@ func cosmoHostWait4(pid int, options int) (int, WaitStatus, error, bool) {
 	if options&WNOHANG != 0 {
 		timeout = 0
 	}
-	ret := runtimeCosmoStdcallNoG(_WaitForSingleObject, handle, timeout)
+	ret, _ := runtimeCosmoStdcallBlockingErr(_WaitForSingleObject, handle, timeout)
 	if ret == uintptr(winWaitTimeout) {
 		return 0, 0, nil, true
 	}
@@ -4126,7 +4526,7 @@ func CosmoHostWaitProcess(handle uintptr) (uint32, error) {
 		!cosmoHostLoadKernel32Proc(&_GetExitCodeProcess, &getExitCodeProcessName[0]) {
 		return 0, ENOSYS
 	}
-	ret := runtimeCosmoStdcallNoG(_WaitForSingleObject, handle, winInfinite)
+	ret, _ := runtimeCosmoStdcallBlockingErr(_WaitForSingleObject, handle, winInfinite)
 	if ret == winWaitFailed {
 		return 0, errnoErr(cosmoHostLastFileErr())
 	}
@@ -4193,7 +4593,12 @@ func cosmoHostLastFileErr() Errno {
 	if !cosmoHostLoadKernel32Proc(&_GetLastError, &getLastErrorName[0]) {
 		return EIO
 	}
-	switch runtimeCosmoStdcallNoG(_GetLastError) {
+	return cosmoHostErrnoFromWin32(runtimeCosmoStdcallNoG(_GetLastError))
+}
+
+// cosmoHostErrnoFromWin32 maps a raw Win32 error code to an Errno.
+func cosmoHostErrnoFromWin32(werr uintptr) Errno {
+	switch werr {
 	case 0:
 		return 0
 	case winErrorFileNotFound, winErrorPathNotFound:
