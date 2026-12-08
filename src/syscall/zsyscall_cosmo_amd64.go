@@ -555,6 +555,12 @@ func Fchown(fd int, uid int, gid int) (err error) {
 }
 
 func Fdatasync(fd int) (err error) {
+	if errno, ok := cosmoHostFsync(fd); ok {
+		if errno != 0 {
+			err = errnoErr(errno)
+		}
+		return
+	}
 	_, _, e1 := Syscall(SYS_FDATASYNC, uintptr(fd), 0, 0)
 	if e1 != 0 {
 		err = errnoErr(e1)

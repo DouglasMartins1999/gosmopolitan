@@ -422,6 +422,7 @@ type cosmoHostMmapState struct {
 	remain        uintptr
 	shared        bool
 	write         bool
+	direct        bool
 	mappingHandle uintptr
 	mappingView   uintptr
 	mappingDelta  uintptr
@@ -2791,6 +2792,38 @@ type cosmoHostOverlapped struct {
 	Event        uintptr
 }
 
+// cosmoHostFlock emulates flock(2) on top of the Windows byte-range locks
+// already used for fcntl(F_SETLK).  Databases such as bbolt open their file
+// with LOCK_EX|LOCK_NB; without this mapping the trap falls through to the
+// unsupported-syscall guard and the open fails with ENOSYS.
+func cosmoHostFlock(fd int, how int) (Errno, bool) {
+	if !cosmoHostWindows() || cosmoHostIsSocket(fd) || fd <= 2 {
+		return 0, false
+	}
+	if how&^(LOCK_SH|LOCK_EX|LOCK_UN|LOCK_NB) != 0 {
+		return EINVAL, true
+	}
+	var lk Flock_t
+	switch {
+	case how&LOCK_UN != 0:
+		lk.Type = F_UNLCK
+	case how&LOCK_EX != 0:
+		lk.Type = F_WRLCK
+	case how&LOCK_SH != 0:
+		lk.Type = F_RDLCK
+	default:
+		return EINVAL, true
+	}
+	lk.Whence = 0
+	lk.Start = 0
+	lk.Len = 0 // to EOF, i.e. the whole file
+	cmd := F_SETLKW
+	if how&LOCK_NB != 0 {
+		cmd = F_SETLK
+	}
+	return cosmoHostFcntlLock(fd, cmd, &lk)
+}
+
 func cosmoHostFcntlLock(fd int, cmd int, lk *Flock_t) (Errno, bool) {
 	if !cosmoHostWindows() || cosmoHostIsSocket(fd) || fd <= 2 {
 		return 0, false
@@ -3027,21 +3060,52 @@ func cosmoHostMmap(addr uintptr, length uintptr, prot int, flags int, fd int, of
 				mappingHandle: mappingHandle, mappingView: mappingView, mappingDelta: mappingDelta,
 			}
 			cosmoHostMmapMu.Unlock()
+			if fillProt != prot {
+				if err := cosmoHostMprotect(addr, length, prot); err != nil {
+					return 0, err
+				}
+			}
 			return addr, nil
 		}
-		clear(buf)
-		if prot == PROT_NONE {
+		if prot != PROT_NONE {
+			clear(buf)
+		}
+		if fillProt != prot {
 			if err := cosmoHostMprotect(addr, length, prot); err != nil {
 				return 0, err
 			}
 		}
 		return addr, nil
 	}
+	if addr == 0 && fileBacked && flags&MAP_SHARED != 0 && flags&MAP_PRIVATE == 0 && prot&PROT_WRITE == 0 {
+		// Read-only shared mappings can back the address space with the file
+		// itself.  Copying the file into private memory would hide later
+		// writes (bbolt writes meta pages with WriteAt and then reads them
+		// through this mapping), so map the file view directly.
+		mappingHandle, mappingView, mappingDelta, errno := cosmoHostMapFileView(fd, offset, length, false)
+		if errno != 0 {
+			return 0, errno
+		}
+		ptr := mappingView + mappingDelta
+		cosmoHostMmapMu.Lock()
+		cosmoHostMmaps[ptr] = cosmoHostMmapState{
+			fd: fd, path: fileState.path, offset: offset, length: length, remain: length,
+			shared: true, write: false, direct: true,
+			mappingHandle: mappingHandle, mappingView: mappingView, mappingDelta: mappingDelta,
+		}
+		cosmoHostMmapMu.Unlock()
+		return ptr, nil
+	}
 	allocType := uintptr(winMemCommit | winMemReserve)
+	allocPage := page
 	if prot == PROT_NONE {
 		allocType = winMemReserve
+	} else if page != winPageReadWrite {
+		// The region is filled (copy/pread/clear) before it is exposed to the
+		// caller, so it must be writable even for read-only mappings.
+		allocPage = winPageReadWrite
 	}
-	ptr := runtimeCosmoStdcallNoG(_VirtualAlloc, 0, length, allocType, page)
+	ptr := runtimeCosmoStdcallNoG(_VirtualAlloc, 0, length, allocType, allocPage)
 	if ptr == 0 {
 		return 0, cosmoHostLastFileErr()
 	}
@@ -3146,6 +3210,19 @@ func cosmoHostMapFileView(fd int, offset int64, length uintptr, write bool) (han
 		!cosmoHostLoadKernel32Proc(&_MapViewOfFile, &mapViewOfFileName[0]) ||
 		!cosmoHostLoadKernel32Proc(&_CloseHandle, &closeHandleName[0]) {
 		return 0, 0, 0, ENOSYS
+	}
+	// POSIX allows a mapping to extend past EOF (the tail reads as zeroes),
+	// but CreateFileMapping with PAGE_READONLY fails with ERROR_ACCESS_DENIED
+	// when the requested size exceeds the file.  Databases do exactly that:
+	// bbolt grows its mmap window ahead of the file and maps it read-only.
+	// Extend the file to cover the mapping, which is the portable behaviour.
+	var info Stat_t
+	if errno, _ := cosmoHostFstat(fd, &info); errno == 0 {
+		if need := offset + int64(length); need > info.Size {
+			// Extend the file; ignore a failure so that a read-only handle
+			// still gets the real CreateFileMapping error below.
+			cosmoHostFtruncate(fd, need)
+		}
 	}
 	protect := uintptr(winPageReadOnly)
 	access := uintptr(winFileMapRead)
@@ -3319,6 +3396,25 @@ func cosmoHostMunmap(addr uintptr, length uintptr) error {
 	cosmoHostMmapMu.Unlock()
 	if base == 0 {
 		return EINVAL
+	}
+	if st.direct {
+		// The address space IS the file view; there is no VirtualAlloc
+		// region to decommit.  Whole-mapping unmap releases the view;
+		// partial unmaps adjust the bookkeeping and keep the view.
+		cosmoHostMmapMu.Lock()
+		st = cosmoHostMmaps[base]
+		release := length >= st.remain
+		if release {
+			delete(cosmoHostMmaps, base)
+		} else {
+			st.remain -= length
+			cosmoHostMmaps[base] = st
+		}
+		cosmoHostMmapMu.Unlock()
+		if release {
+			cosmoHostReleaseMappedView(st)
+		}
+		return nil
 	}
 	if st.shared && st.write {
 		data := unsafe.Slice((*byte)(unsafe.Pointer(addr)), int(length))

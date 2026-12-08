@@ -606,6 +606,20 @@ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errn
 				windowsFillUname(buf)
 			}
 			return 0, 0, 0
+		case SYS_FLOCK:
+			// x/sys/unix calls flock(2) directly (bbolt opens its data file
+			// with LOCK_EX|LOCK_NB), bypassing the syscall.Flock wrapper.
+			if errno, ok := cosmoHostFlock(int(a1), int(a2)); ok {
+				if errno != 0 {
+					return ^uintptr(0), 0, errno
+				}
+				return 0, 0, 0
+			}
+			return ^uintptr(0), 0, ENOSYS
+		case SYS_MADVISE:
+			// No Windows equivalent and purely advisory; the mmap emulation
+			// keeps the mapping valid without it.
+			return 0, 0, 0
 		}
 	}
 	if _cosmo_hostOS&cosmo.HOSTXNU != 0 {
@@ -941,6 +955,18 @@ func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
 			return handleEpollSyscall(trap, a1, 0, 0, 0, 0, 0)
 		case SYS_EPOLL_CTL:
 			return handleEpollSyscall(trap, a1, a2, a3, 0, 0, 0)
+		case SYS_FLOCK:
+			// Handle before runtime_entersyscall: cosmoHostFlock can grow the
+			// stack, which is not allowed between entersyscall and exitsyscall.
+			if errno, ok := cosmoHostFlock(int(a1), int(a2)); ok {
+				if errno != 0 {
+					return ^uintptr(0), 0, errno
+				}
+				return 0, 0, 0
+			}
+			return ^uintptr(0), 0, ENOSYS
+		case SYS_MADVISE:
+			return 0, 0, 0
 		}
 		if r1, r2, err, ok := cosmoHostIoctlDispatch(trap, a1, a2, a3); ok {
 			return r1, r2, err
@@ -1024,6 +1050,16 @@ func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) 
 			// Not available on the Windows host; let callers fall back to
 			// the generic read/write copy paths.
 			return 0, 0, ENOSYS
+		case SYS_FLOCK:
+			if errno, ok := cosmoHostFlock(int(a1), int(a2)); ok {
+				if errno != 0 {
+					return ^uintptr(0), 0, errno
+				}
+				return 0, 0, 0
+			}
+			return ^uintptr(0), 0, ENOSYS
+		case SYS_MADVISE:
+			return 0, 0, 0
 		case SYS_SPLICE:
 			return 0, 0, EINVAL
 		}
