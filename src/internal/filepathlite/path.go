@@ -63,6 +63,7 @@ func (b *lazybuf) string() string {
 
 // Clean is filepath.Clean.
 func Clean(path string) string {
+	path = windowsHostPath(path)
 	originalPath := path
 	volLen := volumeNameLen(path)
 	path = path[volLen:]
@@ -139,7 +140,7 @@ func Clean(path string) string {
 
 // IsLocal is filepath.IsLocal.
 func IsLocal(path string) bool {
-	return isLocal(path)
+	return isLocal(windowsHostPath(path))
 }
 
 func unixIsLocal(path string) bool {
@@ -175,7 +176,7 @@ func Localize(path string) (string, error) {
 // ToSlash is filepath.ToSlash.
 func ToSlash(path string) string {
 	if Separator == '/' {
-		return path
+		return windowsHostPath(path)
 	}
 	return replaceStringByte(path, Separator, '/')
 }
@@ -203,6 +204,7 @@ func replaceStringByte(s string, old, new byte) string {
 
 // Split is filepath.Split.
 func Split(path string) (dir, file string) {
+	path = windowsHostPath(path)
 	vol := VolumeName(path)
 	i := len(path) - 1
 	for i >= len(vol) && !IsPathSeparator(path[i]) {
@@ -213,6 +215,7 @@ func Split(path string) (dir, file string) {
 
 // Ext is filepath.Ext.
 func Ext(path string) string {
+	path = windowsHostPath(path)
 	for i := len(path) - 1; i >= 0 && !IsPathSeparator(path[i]); i-- {
 		if path[i] == '.' {
 			return path[i:]
@@ -223,6 +226,7 @@ func Ext(path string) string {
 
 // Base is filepath.Base.
 func Base(path string) string {
+	path = windowsHostPath(path)
 	if path == "" {
 		return "."
 	}
@@ -249,6 +253,7 @@ func Base(path string) string {
 
 // Dir is filepath.Dir.
 func Dir(path string) string {
+	path = windowsHostPath(path)
 	vol := VolumeName(path)
 	i := len(path) - 1
 	for i >= len(vol) && !IsPathSeparator(path[i]) {
@@ -264,6 +269,7 @@ func Dir(path string) string {
 
 // VolumeName is filepath.VolumeName.
 func VolumeName(path string) string {
+	path = windowsHostPath(path)
 	return FromSlash(path[:volumeNameLen(path)])
 }
 

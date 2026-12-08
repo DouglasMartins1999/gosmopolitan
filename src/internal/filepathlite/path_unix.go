@@ -33,7 +33,8 @@ func localize(path string) (string, error) {
 
 // IsAbs reports whether the path is absolute.
 func IsAbs(path string) bool {
-	return stringslite.HasPrefix(path, "/")
+	path = windowsHostPath(path)
+	return stringslite.HasPrefix(path, "/") || isWindowsDevicePath(path)
 }
 
 // volumeNameLen returns length of the leading volume name on Windows.

@@ -7,6 +7,8 @@
 package filepath
 
 import (
+	"internal/cosmo"
+	"runtime"
 	"strings"
 )
 
@@ -22,7 +24,38 @@ func splitList(path string) []string {
 	if path == "" {
 		return []string{}
 	}
+	if runtime.GOOS == "cosmo" && cosmo.IsWindows() {
+		return splitListWindows(path)
+	}
 	return strings.Split(path, string(ListSeparator))
+}
+
+// splitListWindows splits a PATH/GOPATH-style list using Windows semantics:
+// elements are separated by ';' and may be quoted to embed a separator.
+func splitListWindows(path string) []string {
+	var l []string
+	for path != "" {
+		var elem string
+		if path[0] == '"' {
+			path = path[1:]
+			if i := strings.IndexByte(path, '"'); i >= 0 {
+				elem, path = path[:i], path[i+1:]
+			} else {
+				elem, path = path, ""
+			}
+			if i := strings.IndexByte(path, ';'); i >= 0 {
+				path = path[i+1:]
+			} else {
+				path = ""
+			}
+		} else if i := strings.IndexByte(path, ';'); i >= 0 {
+			elem, path = path[:i], path[i+1:]
+		} else {
+			elem, path = path, ""
+		}
+		l = append(l, elem)
+	}
+	return l
 }
 
 func abs(path string) (string, error) {
