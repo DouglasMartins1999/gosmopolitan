@@ -1,7 +1,9 @@
-//go:build !cosmo
+//go:build !cosmo && unix
 
 package syscall
 
 func cmsghdrLen(l int) Cmsghdr {
-	return Cmsghdr{Len: uint32(l)}
+	var h Cmsghdr
+	h.SetLen(l)
+	return h
 }

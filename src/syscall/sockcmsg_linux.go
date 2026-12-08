@@ -4,7 +4,7 @@
 
 // Socket control messages
 
-//go:build !cosmo
+//go:build linux && !cosmo
 
 package syscall
 

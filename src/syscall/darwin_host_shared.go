@@ -234,14 +234,18 @@ func darwinSpawnReqCall(req *darwinSpawnReq) Errno {
 	return darwinHostErrno(darwinHostCall2(darwinSpawnReqFn, uintptr(unsafe.Pointer(req)), 0))
 }
 
-func darwinHostSupportsSpawnAttrSetpgroup() bool {
+func darwinHostSupportsSpawnAttrFlags() bool {
 	initDarwinHostOptionalSymbols()
 	return darwinHostSymbolUsable(darwinPosixSpawnFn) &&
 		darwinHostSymbolUsable(darwinPosixSpawnAttrInitFn) &&
 		darwinHostSymbolUsable(darwinPosixSpawnAttrDestroyFn) &&
 		darwinHostSymbolUsable(darwinPosixSpawnAttrSetflagsFn) &&
-		darwinHostSymbolUsable(darwinPosixSpawnAttrSetpgroupFn) &&
 		darwinPosixSpawnAttrSize != 0
+}
+
+func darwinHostSupportsSpawnAttrSetpgroup() bool {
+	return darwinHostSupportsSpawnAttrFlags() &&
+		darwinHostSymbolUsable(darwinPosixSpawnAttrSetpgroupFn)
 }
 
 func darwinSpawnAttrInit(attr unsafe.Pointer) Errno {

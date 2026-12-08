@@ -28,6 +28,12 @@ var origRlimitNofile atomic.Pointer[Rlimit]
 // Code that really wants Go to leave the limit alone can set the hard limit,
 // which Go of course has no choice but to respect.
 func init() {
+	// Cosmopolitan builds run on many hosts; there is no rlimit to raise on
+	// the Windows host, and the amd64 host path would fall through to a raw
+	// Linux getrlimit syscall, which is fatal under x64 emulation. Skip it.
+	if CosmoHostWindows() {
+		return
+	}
 	var lim Rlimit
 	if err := Getrlimit(RLIMIT_NOFILE, &lim); err == nil && lim.Max > 0 && lim.Cur < lim.Max-1 {
 		origRlimitNofile.Store(&lim)
